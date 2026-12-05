@@ -1,0 +1,274 @@
+# =============================================================================
+# src/cli/cmd_fetch.sh — pull a .gguf into the shared folder, in parallel.
+#
+# Why not let the engine download it? A Hugging Face client fetches a file over
+# ONE connection. On a route that drops packets a single stream crawls (measured
+# here on a bad link: 34 KB/s) while several streams saturate the line (57 MB/s).
+# So cadger fetches in parallel and stores the result in the folder every GGUF
+# engine already shares: the engine then loads a local file and never touches the
+# network at startup.
+#
+# Three properties this file is careful about, because a download that is 99%
+# right is a corrupted model that fails much later:
+#   1. Resumable — an interrupted fetch keeps every byte it has. The part folder
+#      is named after the file AND its size, and each part's length says exactly
+#      where to continue, so nothing is downloaded twice.
+#   2. Never duplicated — curl writes each ATTEMPT to its own file, and the
+#      attempt is appended to the part only after its length is verified. A
+#      transient failure plus curl's own --retry can therefore never append the
+#      same byte range twice (appending straight into the part file with '>>'
+#      made that possible).
+#   3. Verified when the source gives us something to verify against — the
+#      content hash Hugging Face publishes for the file (its LFS ETag is the
+#      sha256). No hash available => it says so instead of pretending.
+# =============================================================================
+# shellcheck shell=bash
+
+HF_HOST="${CADGER_HF_HOST:-https://huggingface.co}"
+
+fetch_usage() {
+    cat <<'EOF'
+cadger fetch - download a .gguf into the shared folder, in parallel.
+
+  cadger fetch <repo>[:quant]        e.g. cadger fetch Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q8_0
+  cadger fetch <repo>[:quant] --parts 8
+  cadger fetch --url <url> --name file.gguf [--sha256 <hash>]
+
+A single connection to a distant CDN is often capped; several are not. The file
+lands in the folder shared by every GGUF engine and is then loaded locally:
+
+  cadger try --engine llamacpp file:<file.gguf>
+
+An interrupted fetch keeps what it already has: run the same command again and it
+resumes where it stopped. The file is verified against the hash published by the
+source when there is one.
+
+The source is Hugging Face. When that route is slow, point it at a mirror: the
+whole path changes, and a mirror is often several times faster.
+
+  CADGER_HF_HOST=https://hf-mirror.com cadger fetch <repo>[:quant]
+  CADGER_FETCH_PARTS=4 cadger fetch <repo>[:quant]     # for a CDN that refuses 6
+EOF
+}
+
+# The content hash of the file, when the source publishes one: Hugging Face
+# answers a HEAD on a resolve URL with the LFS object id as the ETag. Empty when
+# the source gives nothing usable (then nothing is verified, and it says so).
+fetch_remote_sha256() {  # fetch_remote_sha256 URL
+    local url="$1" etag
+    etag="$(curl -sIL -m 30 "$url" 2>/dev/null \
+            | awk 'BEGIN{IGNORECASE=1}/^etag:/{v=$2} END{gsub(/[\r"]/,"",v); sub(/^W\//,"",v); print v}')"
+    case "$etag" in
+        *[!0-9a-fA-F]*) : ;;
+        *) [ "${#etag}" -eq 64 ] && printf '%s' "$etag" ;;
+    esac
+}
+
+# The size of the file. A mirror that answers a HEAD without a length (ModelScope
+# does) is asked for one byte: Content-Range still says how long the whole file
+# is, and needs no API call.
+fetch_remote_size() {  # fetch_remote_size URL
+    local url="$1" size
+    size="$(curl -sIL -m 30 "$url" 2>/dev/null \
+            | awk 'BEGIN{IGNORECASE=1}/^content-length:/{v=$2} END{gsub(/\r/,"",v); print v}')"
+    case "$size" in
+        ''|*[!0-9]*)
+            size="$(curl -sL -m 30 -r 0-0 -o /dev/null -D - "$url" 2>/dev/null \
+                    | awk 'BEGIN{IGNORECASE=1}/^content-range:/{n=split($0,a,"/"); v=a[n]}
+                           END{gsub(/[^0-9]/,"",v); print v}')"
+            ;;
+    esac
+    case "$size" in ''|*[!0-9]*) printf '' ;; *) printf '%s' "$size" ;; esac
+}
+
+# One part, one attempt file. Returns 0 when the part is complete, 1 when it is
+# still short (the caller decides: keep the bytes and let the user re-run).
+fetch_part() {  # fetch_part URL PARTS_DIR INDEX CHUNK SIZE HAVE
+    local url="$1" dir="$2" i="$3" chunk="$4" size="$5" have="$6"
+    local start end want attempt
+    start=$((i * chunk)); end=$((start + chunk - 1))
+    [ "$end" -ge "$size" ] && end=$((size - 1))
+    [ "$start" -gt "$end" ] && return 0
+    want=$((end - start + 1))
+    [ "$have" -ge "$want" ] && return 0
+    attempt="$dir/.attempt.$i.$$"
+    # HTTP/1.1 on purpose: on a lossy route HTTP/2's multiplexing makes things
+    # worse and the CDN resets streams (observed: "HTTP/2 stream reset by server").
+    # The speed guard drops a stalled connection so that one crawling part cannot
+    # hold up the whole file.
+    curl -fsSL --http1.1 --retry 5 --retry-delay 2 \
+         --speed-limit 30000 --speed-time 30 -m 7200 \
+         -r "$((start + have))-$end" "$url" -o "$attempt" || true
+    local got=0
+    [ -s "$attempt" ] && got="$(stat -c %s "$attempt")"
+    if [ "$got" -gt "$((want - have))" ]; then
+        # More bytes than the range asked for: the source ignored the range and
+        # sent the whole file (some mirrors do). Keeping them would corrupt the
+        # result, so this fails with the reason instead.
+        rm -f "$attempt"
+        log_warn "part $i: the source ignores range requests ($got > $((want - have)) bytes)"
+        return 2
+    fi
+    if [ "$got" -gt 0 ]; then
+        cat "$attempt" >> "$dir/part.$i"
+    fi
+    rm -f "$attempt"
+    have=$((have + got))
+    [ "$have" -ge "$want" ] && return 0
+    return 1
+}
+
+cmd_fetch() {
+    local repo="" quant="" url="" name="" sha="" parts="${CADGER_FETCH_PARTS:-6}" force=0
+    local -a pass_sha=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --parts)  parts="${2:-6}"; shift 2 ;;
+            --parts=*) parts="${1#*=}"; shift ;;
+            --url)    url="${2:-}"; shift 2 ;;
+            --url=*)  url="${1#*=}"; shift ;;
+            --name)   name="${2:-}"; shift 2 ;;
+            --name=*) name="${1#*=}"; shift ;;
+            --sha256) sha="${2:-}"; shift 2 ;;
+            --sha256=*) sha="${1#*=}"; shift ;;
+            --force)  force=1; shift ;;
+            -h|--help) fetch_usage; return 0 ;;
+            -*) cadger_die "unknown option: $1 (see: cadger fetch --help)" ;;
+            *)  repo="$1"; shift ;;
+        esac
+    done
+    case "$parts" in ''|*[!0-9]*) cadger_die "--parts takes a whole number" ;; esac
+    { [ "$parts" -ge 1 ] && [ "$parts" -le 32 ]; } || cadger_die "--parts must be between 1 and 32"
+    [ -n "$url" ] || [ -n "$repo" ] || { fetch_usage; return 2; }
+
+    require_state_dir
+    mkdir -p "$CADGER_GGUF_DIR" 2>/dev/null || cadger_die "cannot create $CADGER_GGUF_DIR"
+    command -v curl >/dev/null 2>&1 || cadger_die "curl is required"
+
+    if [ -z "$url" ]; then
+        case "$repo" in *:*) quant="${repo##*:}"; repo="${repo%:*}";; esac
+        local files
+        files="$(curl -fsSL -m 30 "$HF_HOST/api/models/$repo" 2>/dev/null \
+                 | tr ',' '\n' | sed -n 's/.*"rfilename":"\([^"]*\.gguf\)".*/\1/p')"
+        [ -n "$files" ] || cadger_die "no .gguf in '$repo' (or that repository does not exist)"
+        if [ -n "$quant" ]; then
+            # -F: the quant is a pattern the user typed, not a regular expression.
+            # Without it, 'Q4' happily matches 'IQ4_XS' and you get another model.
+            name="$(printf '%s\n' "$files" | grep -iF -m1 -- "$quant" || true)"
+            [ -n "$name" ] || cadger_die "nothing matching '$quant' in $repo. It has:
+$(printf '%s\n' "$files" | sed 's/^/  /')"
+        else
+            name="$(printf '%s\n' "$files" | head -1)"
+        fi
+        url="$HF_HOST/$repo/resolve/main/$name"
+    fi
+    [ -n "$name" ] || name="$(basename "${url%%\?*}")"
+    local base; base="$(basename "$name")"
+    valid_slug "$base" || cadger_die "refusing that file name: $base"
+
+    local dest="$CADGER_GGUF_DIR/$base"
+    if [ -s "$dest" ] && [ "$force" = 0 ]; then
+        printf 'already fetched: %s (%s)\n' "$base" "$(du -h "$dest" 2>/dev/null | cut -f1)"
+        printf 'run it:  cadger try file:%s\n' "$base"
+        return 0
+    fi
+
+    log_step "Fetching $base"
+    local size; size="$(fetch_remote_size "$url")"
+    [ -n "$size" ] || cadger_die "could not read the size of $url (no Content-Length, and no Content-Range for a one-byte range request)"
+    local remote_sha="$sha"
+    [ -n "$remote_sha" ] || remote_sha="$(fetch_remote_sha256 "$url")"
+    printf '  %s, %s parts, %s\n' \
+        "$(awk -v s="$size" 'BEGIN{printf "%.2f GB", s/1073741824}')" "$parts" \
+        "$([ -n "$remote_sha" ] && echo "sha256 ${remote_sha:0:16}…" || echo 'no published hash')"
+
+    # The part folder is named after the file AND its size, and is deliberately
+    # NOT shared between files: adopting another file's parts would look like
+    # progress and then fail the size check at the end.
+    local tmp="$CADGER_GGUF_DIR/.fetch.$base.$size"
+    mkdir -p "$tmp" || cadger_die "cannot write in $CADGER_GGUF_DIR"
+    # A leftover attempt file can only come from a killed run: it is not a part,
+    # it is scratch, so it is removed before starting.
+    rm -f "$tmp"/.attempt.* 2>/dev/null || true
+
+    local chunk=$(( (size + parts - 1) / parts ))
+    local i=0 have=0 want_i=0 rc=0 failed=0
+    local -a pids=()
+    while [ "$i" -lt "$parts" ]; do
+        # The exact length this part must have. The last part is shorter when the
+        # size is not a multiple of --parts, so the comparison is against THIS
+        # part's length and never against the nominal chunk.
+        want_i="$chunk"
+        [ $((i * chunk + want_i)) -gt "$size" ] && want_i=$((size - i * chunk))
+        have="$(stat -c %s "$tmp/part.$i" 2>/dev/null || echo 0)"
+        case "$have" in ''|*[!0-9]*) have=0 ;; esac
+        if [ "$have" -gt "$want_i" ]; then
+            # Longer than its range: those bytes are not ours (a fetch left
+            # running, say). Trusting them would stitch two writers' streams into
+            # a file that passes the size check while being wrong.
+            log_warn "part $i is $have bytes, longer than its $want_i-byte range — starting it over"
+            rm -f "$tmp/part.$i"; have=0
+        fi
+        if [ "$have" -gt 0 ] && [ "$have" -lt "$want_i" ]; then
+            printf '  part %d: resuming at %d%%\n' "$i" "$((have * 100 / want_i))"
+        fi
+        fetch_part "$url" "$tmp" "$i" "$chunk" "$size" "$have" &
+        pids+=("$!")
+        i=$((i + 1))
+    done
+    for i in "${!pids[@]}"; do
+        rc=0; wait "${pids[$i]}" || rc=$?
+        [ "$rc" = 0 ] || failed=1
+    done
+    [ "$failed" = 0 ] || log_warn "some parts did not complete; what arrived is kept"
+
+    # Verify every part against its exact expected length, then reassemble. A part
+    # longer than its range means something else wrote into it (a fetch left
+    # running, say): those bytes are not ours, and stitching them in would produce
+    # a file that passes the size check while being wrong.
+    local n=0 got=0 want=0 start=0 end=0
+    while [ "$n" -lt "$parts" ]; do
+        start=$((n * chunk)); end=$((start + chunk - 1)); [ "$end" -ge "$size" ] && end=$((size - 1))
+        if [ "$start" -le "$end" ]; then
+            want=$((end - start + 1))
+            have="$(stat -c %s "$tmp/part.$n" 2>/dev/null || echo 0)"
+            case "$have" in ''|*[!0-9]*) have=0 ;; esac
+            if [ "$have" -ne "$want" ]; then
+                printf '%s\n' "part $n is $have/$want bytes — re-run the same command to resume (nothing is lost)." >&2
+                return 1
+            fi
+            got=$((got + have))
+        fi
+        n=$((n + 1))
+    done
+    [ "$got" = "$size" ] || { log_warn "got $got bytes, expected $size — re-run to resume"; return 1; }
+
+    n=0; : > "$tmp/all"
+    while [ "$n" -lt "$parts" ]; do
+        [ -e "$tmp/part.$n" ] && cat "$tmp/part.$n" >> "$tmp/all"
+        n=$((n + 1))
+    done
+    if [ -n "$remote_sha" ]; then
+        local local_sha
+        local_sha="$(sha256sum "$tmp/all" | cut -d' ' -f1)"
+        if [ "$local_sha" != "$remote_sha" ]; then
+            log_warn "checksum mismatch: got $local_sha, expected $remote_sha"
+            log_warn "the file was NOT installed. The parts are kept in $tmp — re-run to fetch them again."
+            rm -f "$tmp/all"
+            return 1
+        fi
+        log_ok "sha256 verified"
+    else
+        log_warn "no hash was published by the source: the file's contents were not verified"
+    fi
+
+    mv -f "$tmp/all" "$dest" || { rm -rf "$tmp"; cadger_die "cannot move the file into $CADGER_GGUF_DIR"; }
+    rm -rf "$tmp"
+    # Group-writable so the store stays manageable without root.
+    chmod 0664 "$dest" 2>/dev/null || true
+    chgrp "$CADGER_GROUP" "$dest" 2>/dev/null || true
+
+    printf 'done: %s (%s)\n' "$base" "$(du -h "$dest" | cut -f1)"
+    printf 'run it:  cadger try --engine %s file:%s\n' \
+        "$(kv_get "$CADGER_SETTINGS_CONF" ENGINE | { read -r e; echo "${e:-llamacpp}"; })" "$base"
+}

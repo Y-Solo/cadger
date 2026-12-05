@@ -1,0 +1,140 @@
+# =============================================================================
+# src/installer/lib/deploy.sh — putting the files where they belong.
+#
+# Three groups of files, three different owners, and the distinction matters:
+#   * the build contexts and the container environment file belong to the SERVICE
+#     ACCOUNT (they are inputs to its containers);
+#   * the Quadlets belong to the service account too (they are its user units);
+#   * the CLI, the privileged helper and the uninstaller are ROOT-owned, because
+#     they are what a user runs to talk to the machine — a user-writable CLI would
+#     be a way to run arbitrary code as the next person who types 'cadger'.
+#
+# Nothing is ever copied into /usr except those three files, and /usr/local on an
+# immutable distribution is a symlink into /var, so even they survive OS updates.
+# =============================================================================
+# shellcheck shell=bash
+
+installer_deploy_env() {
+    log_step "Container environment and Quadlets"
+    run install -d -m 0700 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_ENV_DIR"
+    # 0600: this file can hold CLIENT_API_KEY (the token remote clients must
+    # present). The human never needs to read it — settings.conf, which they can
+    # read and edit, carries the values they are allowed to change.
+    run install -m 0600 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
+        "$SELF/config/cadger.env" "$CADGER_ENV_DIR/cadger.env"
+    log_ok "$CADGER_ENV_DIR/cadger.env (0600)"
+}
+
+# The substitution table, in ONE place: the Quadlets and the polkit rule are
+# rendered from it, and a test renders every template with it to prove that no
+# @@PLACEHOLDER@@ is left behind. A template holding an unknown placeholder would
+# otherwise fail at boot, as "service failed to start", far from its cause.
+installer_subst() {   # installer_subst < TEMPLATE > RENDERED
+    sed -e "s|@@LLM_USER@@|$CADGER_LLM_USER|g" \
+        -e "s|@@LLM_HOME@@|$CADGER_LLM_HOME|g" \
+        -e "s|@@STATE_DIR@@|$CADGER_STATE_DIR|g" \
+        -e "s|@@DATA_DIR@@|$CADGER_DATA_DIR|g" \
+        -e "s|@@ENV_FILE@@|$CADGER_ENV_DIR/cadger.env|g" \
+        -e "s|@@LLM_IMAGE@@|$CADGER_LLM_IMAGE|g" \
+        -e "s|@@CONTROLLER_IMAGE@@|$CADGER_CONTROLLER_IMAGE|g" \
+        -e "s|@@PROXY_PORT@@|$PROXY_PORT|g" \
+        -e "s|@@LLM_PORT@@|$LLM_PORT|g" \
+        -e "s|@@GROUP@@|$CADGER_GROUP|g" \
+        -e "s|@@CONTROLLER_UNIT@@|$CADGER_CONTROLLER_UNIT|g" \
+        -e "s|@@LLM_UNIT@@|$CADGER_LLM_UNIT|g"
+}
+
+# Render the Quadlet templates. A template that still holds a @@PLACEHOLDER@@ after
+# rendering is a hard error: podman would refuse the unit, and the failure would
+# appear as "service failed to start" much later.
+installer_render_quadlets() {
+    run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_UNIT_DIR"
+    local tpl name rendered any=0
+    for tpl in "$SELF"/systemd/*.container.in; do
+        [ -e "$tpl" ] || continue
+        name="$(basename "$tpl" .in)"
+        rendered="$(mktemp)"
+        installer_subst < "$tpl" > "$rendered"
+        if grep -q '@@[A-Z_]*@@' "$rendered"; then
+            local left; left="$(grep -o '@@[A-Z_]*@@' "$rendered" | sort -u | tr '\n' ' ')"
+            rm -f "$rendered"
+            cadger_die "$name: unrendered placeholder(s): $left — the installer and the template disagree"
+        fi
+        run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$rendered" "$CADGER_UNIT_DIR/$name"
+        log_ok "unit $name"
+        rm -f "$rendered"
+        any=1
+    done
+    [ "$any" = 1 ] || cadger_die "no Quadlet template in $SELF/systemd (the package is incomplete)"
+}
+
+# The build contexts: what the container images are built FROM. The supervisor is
+# assembled here into a single file, because the image it goes into is an engine
+# image that must receive exactly one script and nothing else.
+installer_deploy_build_context() {
+    log_step "Build contexts (owned by $CADGER_LLM_USER)"
+    local ctl="$CADGER_BUILD_DIR/controller" sup="$CADGER_BUILD_DIR/supervisor"
+    run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$ctl" "$sup"
+    run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/supervisor/MANIFEST" --base "$SELF" \
+        --out "$CADGER_BUILD_DIR/supervisor/supervise.sh" --syntax sh --shebang '#!/bin/sh'
+    run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
+        "$SELF/src/supervisor/Containerfile" "$sup/Containerfile"
+    # The controller is a real Python package (several modules), so its whole
+    # directory tree is copied: the image must build from the same source the
+    # checkout has, module by module.
+    run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
+        "$SELF/src/controller/Containerfile" "$ctl/Containerfile"
+    run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$ctl/ctrl"
+    run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
+        "$SELF"/src/controller/ctrl/*.py "$ctl/ctrl/"
+    log_ok "contexts in $CADGER_BUILD_DIR (supervisor assembled from $(grep -cv '^#\|^$' "$SELF/src/supervisor/MANIFEST") parts)"
+}
+
+# The user-facing tools. Assembled from source every time, so what is installed is
+# exactly what the checkout contains, with the version stamped in.
+installer_install_tools() {
+    log_step "Commands"
+    local tmp; tmp="$(mktemp -d)"
+    run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/cli/MANIFEST" --base "$SELF" \
+        --out "$tmp/cadger" --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$VERSION"
+    run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/admin/MANIFEST" --base "$SELF" \
+        --out "$tmp/cadger-admin" --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$VERSION"
+    run install -d "$CADGER_BIN_DIR" "$CADGER_LIBEXEC_DIR/cadger"
+    run install -m 0755 -o root -g root "$tmp/cadger" "$CADGER_BIN"
+    # The privileged helper is NOT on PATH: /usr/local/libexec is for commands
+    # that only sudo should reach. It is root-owned, so no user can edit it into
+    # something else.
+    run install -m 0755 -o root -g root "$tmp/cadger-admin" "$CADGER_ADMIN_BIN"
+    run install -m 0755 -o root -g root "$SELF/src/installer/uninstall.sh" "$CADGER_UNINSTALL_PATH"
+    rm -rf "$tmp"
+    log_ok "$CADGER_BIN"
+    log_ok "$CADGER_ADMIN_BIN (sudo only), $CADGER_UNINSTALL_PATH"
+}
+
+# The privilege grant. ONE file, written only when the idle power-off is enabled:
+# without it the controller cannot power the machine off, and cadger would leave a
+# gaming PC running all night for nothing.
+installer_install_polkit() {
+    if [ "${POWEROFF_BACKEND:-auto}" = none ]; then
+        log_step "Idle power-off: disabled on request (no polkit rule installed)"
+        return 0
+    fi
+    log_step "Privilege grant (polkit)"
+    if [ ! -d /etc/polkit-1/rules.d ]; then
+        log_warn "polkit is not installed on this system."
+        log_warn "Without it, the idle power-off cannot work. Install polkit, or re-run with --poweroff-backend=none."
+        return 0
+    fi
+    # Rendered, not copied: the rule names the service account, and a rule that
+    # matches nothing is IGNORED by polkitd in silence. Substituting the name here
+    # turns a silent no-op into an impossible state.
+    local rendered; rendered="$(mktemp)"
+    installer_subst < "$SELF/polkit/50-cadger.rules" > "$rendered"
+    if grep -q '@@[A-Z_]*@@' "$rendered"; then
+        rm -f "$rendered"
+        cadger_die "the polkit rule holds an unrendered placeholder — the installer and the rule disagree"
+    fi
+    run install -m 0644 -o root -g root "$rendered" "$CADGER_POLKIT_FILE"
+    rm -f "$rendered"
+    log_ok "$CADGER_POLKIT_FILE"
+}

@@ -1,0 +1,235 @@
+# Security
+
+Plain-language summary first, then the details. Every claim here is checkable
+against the source in this repository; where the code provides no proof, the text
+says so.
+
+## In one paragraph
+
+cadger runs a **local** LLM on your own gaming PC and serves it to the machines you
+choose on your **LAN**. Nothing is exposed to the internet. A single container — the
+controller — is the only thing listening on the network, and it is gated by an **IP
+allowlist** on every route (plus an optional bearer token). The model runs in a
+**separate** container with no access to the system bus and no path to a human's
+home. Installing needs `root` once; day-to-day use (choosing and downloading models,
+changing engine settings) needs **no** privileges at all. The whole host footprint is
+one directory, one service account, one polkit rule and three programs — all of it
+removed by the uninstaller.
+
+## What it listens on
+
+- The only network listener is the controller, on the LAN, bound to **`PROXY_PORT`**
+  (`8081` by default in `config/cadger.env`; the effective value lives in
+  `settings.conf`). It binds `0.0.0.0` **on purpose** — the container runs with
+  `Network=host` so it can see the client's real IP — and it is the **allowlist**,
+  not the bind address, that keeps it private (`src/controller/ctrl/api.py`).
+- **Every** route is checked against the allowlist (`ALLOWED_CLIENTS`). An address
+  that is not listed gets `403`, **including on `GET /health`**. The optional
+  `CLIENT_API_KEY` adds a bearer-token check on the model and relay routes
+  (`/config`, `/models`, `/models/select`, and everything proxied to the engine).
+- `GET /health` deliberately needs **no** token, so a liveness probe can never be
+  mistaken for real use. It also does **not** rearm the idle timer.
+- The token is compared as **bytes** with `hmac.compare_digest`. It is compared
+  against `b"Bearer " + key` after encoding the header as latin-1: a non-ASCII
+  `Authorization` value would otherwise make `compare_digest` raise, and one crafted
+  header would crash the handler instead of being rejected.
+- The allowlist uses the **real** TCP client address (`self.client_address[0]`).
+  Spoofable headers such as `X-Forwarded-For` are never consulted.
+- The engine itself listens on **`127.0.0.1:8080` only** — never on the LAN. The
+  controller relays to it over loopback and adds its own upstream `Authorization`
+  header when one is configured.
+
+## Requests are bounded
+
+- A request body larger than **32 MiB** (`CADGER_MAX_BODY`) is refused with `413`
+  *before* it is read; a malformed or negative `Content-Length` gets `400`, and a
+  body method with no length gets `411`. A client cannot make the controller
+  buffer an unbounded amount (`read_body`).
+- Model names are validated against `^[A-Za-z0-9][A-Za-z0-9._+/:-]{0,127}\Z` before
+  they are written to `models.conf`, a file a shell later reads. `\Z` (not `$`) is
+  used on purpose: with `$`, a name ending in a newline would match and inject a
+  line into that file (`src/controller/ctrl/models.py`).
+- Writes to the control files are **atomic** (write a temp file in the same
+  directory, then rename), so the supervisor never reads a half-written file.
+
+## Isolation
+
+Two containers run on the host, both as the **unprivileged service account `llm`**
+via rootless podman. Their unit definitions are `systemd/cadger-*.container.in`.
+
+- **`cadger-llm`** (the engine). No system bus, no home mounted, `DropCapability=ALL`,
+  `NoNewPrivileges=true`, read-only root filesystem, `tmpfs` for `/tmp` and `/run`.
+  Its only writable volume is the model store (`<state>/data`, mounted at `/data`).
+  It sees the state directory only **read-only** (`/ctrl:ro`) — the controller owns
+  the writes. It is published on `127.0.0.1:8080` only.
+- **`cadger-controller`**. This is the **only** container wired to the system bus
+  (it needs `loginctl`/D-Bus to see who is logged in, and to power the machine off).
+  It is **also** read-only with `DropCapability=ALL` and `NoNewPrivileges=true`, and
+  writes nothing outside `/ctrl` and `/tmp`.
+
+`root` **inside** a container is the unprivileged `llm` account on the host. That
+account owns nothing of the human user's, so a container escape does not land on a
+UID that can read the human's home.
+
+## SELinux: what is actually disabled
+
+`SecurityLabelDisable=true` is set on **both** containers. This is a documented
+compromise, not a hardening, and it should be read that way:
+
+- The state directory is written by the **host user** as well as by the containers.
+  Relabelling it for the container policy (`:z`) would make the host's own writes
+  unreadable inside the container, and the container's writes unreadable on the
+  host. Disabling the label is what lets the shared directory work with **no host
+  configuration at all**.
+- What it means: between the two containers and the parts of the host they touch,
+  there is **no SELinux type enforcement**. The containment that remains is
+  **rootless podman** (the `llm` account maps to an unprivileged UID), the read-only
+  root filesystem, the dropped capabilities and the missing system bus on the engine.
+- What it does **not** do: it does not weaken the LAN-facing allowlist or the token,
+  and it does not grant the containers any capability they were not given elsewhere.
+- If the host runs SELinux **disabled** (check with `getenforce`), the setting is a
+  no-op.
+
+## Privileges
+
+- **Install (root, once)** writes: the `llm` account and the `cadger` group; linger
+  for that account (so the containers start at boot with nobody logged in); two
+  Quadlet definitions and one build context under the service account's home; the
+  shared state directory `/var/lib/cadger`; one polkit rule in `/etc`; the Wake-on-LAN
+  setting (on the existing NetworkManager profile, so **no new file**, or a
+  `/etc/systemd/network/50-cadger-wol.link` fallback only if NetworkManager cannot be
+  asked); and **three programs in `/usr/local`** (the CLI, the privileged helper, the
+  uninstaller). It also adds the human to the `cadger` and `systemd-journal` groups.
+- **The one privilege grant** is a single file,
+  `/etc/polkit-1/rules.d/50-cadger.rules`. It authorizes exactly two things:
+  1. the `llm` account may **power off / reboot** the machine (it has no physical
+     session, so `login1` refuses it otherwise) — this is what makes the idle
+     power-off possible;
+  2. members of the `cadger` group may **start / stop / restart exactly the two
+     cadger units** (`cadger-llm.service`, `cadger-controller.service`) — the unit
+     name and the verb are checked *in the rule*, for no other unit and no other
+     verb. Granting `org.freedesktop.systemd1.manage-units` outright would let a
+     member restart **any** service on the machine; the rule deliberately refuses to.
+     It does **not** grant group members a root shell, a passwordless sudo, or any
+     action outside those two units.
+- **The privileged helper** is `/usr/local/libexec/cadger-admin`: **root-owned**,
+  installed **outside `PATH`** (`/usr/local/libexec` is for commands only `sudo`
+  should reach), and reachable **only** through `sudo`. It is **one file** with a
+  short, fixed list of verbs — `status`, `restart`, `doctor`, `uninstall` — each of
+  which is a privileged action the installer already performs once. Keeping it in a
+  single root-owned file is the point: the privileged surface is one script you can
+  read in a sitting, and a user-writable CLI would otherwise be a way to run
+  arbitrary code as whoever types `cadger` next.
+- **Daily use needs no privileges.** Choosing a model, changing the engine setting,
+  adjusting the idle timeout or the allowlist are edits to group-writable files
+  (`models.conf`, `settings.conf`, `engine.env`) that the controller and supervisor
+  read. The supervisor restarts the engine by itself when those files change
+  (`conf_snapshot`); the controller re-reads `settings.conf` within seconds.
+- **Uninstall** is `cadger uninstall`, which hands to the helper, or plainly
+  `sudo ./uninstall.sh`.
+
+## The "cut": handing the GPU back to a human
+
+When a human logs in at the keyboard, the LLM must stop holding the GPU. cadger does
+this with the smallest possible surface: a **plain file**, `<state>/stop` (i.e.
+`/var/lib/cadger/stop`).
+
+- The controller's watch loop sees a human session (a seated, non-`gdm`, non-`llm`
+  session, read from `login1` over busctl, with a `loginctl` text fallback) and
+  **creates** the file. The supervisor polls for it and **stops** the engine.
+- When nobody is at the keyboard again, the controller **removes** the file (only
+  after a couple of polls, so a fast logout/login does not flap the GPU), and the
+  supervisor **starts** the engine again. No reboot.
+- A second flag, `<state>/try`, is set only while a `cadger try` instance holds the
+  GPU; either flag makes the supervisor stop the engine.
+
+**Why this is a good surface.** There is no socket, no container API and no
+`podman.socket` involved: the lever is a file the supervisor can see on a read-only
+mount, that a shell can read with `[ -e ]`, and that survives a restart of either
+side. It is trivial to inspect and trivial to reason about. Both flags are cleared at
+controller start, so a flag left behind by a crash cannot hold the GPU forever.
+
+**What it does not protect.** It is a **coordination** mechanism, not an access
+control. Anyone who can write the state directory (i.e. the `cadger` group) can cut
+the LLM — that is intended. It does not stop code already running; it only asks the
+supervisor to stop the engine. It also cannot see a human that `login1` does not
+report as seated (a session with no seat, or one whose user is in `NON_HUMAN_USERS`,
+counts as nobody), and the supervisor waits up to 30 seconds for a stale flag before
+starting the engine anyway (`wait_stale_flags`).
+
+## The `cadger` group: an explicit compromise
+
+**Members of the `cadger` group can change the engine and the model.** That means
+they can make the service account **download and execute code**: a model reference
+the engine fetches, or a different engine image the supervisor starts. The service
+account `llm` runs that code.
+
+This is **the model, not an oversight**. The whole point of cadger is that choosing a
+model, or sweeping an engine setting with `cadger try`, needs no root — and a local
+LLM that *loads* a model is a local process that *runs* an engine. Anyone who can pick
+the model can pick what the engine reads. The trust boundary is therefore:
+
+- the **LAN client** cannot reach the engine except through the controller's
+  allowlist and token;
+- the **`cadger` group** is trusted to choose what the engine runs;
+- the contained blast radius is still the unprivileged `llm` account, with no home,
+  no system bus (engine) and a read-only root filesystem.
+
+If you want to run cadger without granting that, do not add users to the `cadger`
+group.
+
+## Supply chain
+
+- **Container images are pinned.** An engine that ships a registry image is pinned by
+  the descriptor to an **`@sha256:` digest** — a flavor tag upstream may rebuild.
+  The installer **refuses** an engine whose descriptor pins a moving `:latest`. The
+  controller base is pinned to a Fedora **release tag** (`fedora:43`), never a bare
+  `:latest`. The installer builds both images **rootless**, as the service account;
+  root never builds anything.
+- **An engine with no image is compiled on your machine**, from a **git commit** the
+  installer resolves, prints and records in `<state>/engines/<name>.built`. A
+  descriptor may ship `BUILD_REF=latest`, which the installer resolves to a concrete
+  release tag at build time; pin an exact tag for a reproducible build. The engine
+  then fetches its own sources at **that commit**, not at the tag (a tag can be moved
+  upstream). The trust anchor there is the commit, not a signature: read the
+  descriptor before you install, the way you would read `install.sh`.
+- **Releases.** cadger's release is expected to ship a `SHA256SUMS` file and a
+  **keyless cosign** signature bundle (Sigstore, GitHub OIDC), produced by the
+  release workflow. Verify the download *before* running it. The expected procedure
+  is to check the blob against its bundle, asserting the project's own workflow as the
+  signer identity and the GitHub Actions OIDC issuer, then check the checksums:
+
+  ```bash
+  # verify the cosign bundle against the project's workflow identity and the
+  # GitHub OIDC issuer, then verify the tarball against the shipped checksums
+  cosign verify-blob \
+    --bundle cadger.tar.gz.bundle \
+    --certificate-identity-regexp '<the project repository URL>' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    cadger.tar.gz
+  sha256sum -c SHA256SUMS
+  ```
+
+  The release workflow builds the tarball, generates `SHA256SUMS`, signs the tarball
+  keyless with `cosign sign-blob --bundle ...`, and publishes all of it on the GitHub
+  release. Pin the workflow's own Actions to full commit SHAs and check out with
+  `persist-credentials: false` if you are reading it. (The release workflow file is
+  not present in this checkout; the verification above is the shape that workflow
+  produces, not a quotation of a file that exists here today.)
+- **The release signature covers cadger's own scripts — never an engine image.**
+
+## Deliberately not included
+
+Kept simple on purpose:
+
+- **No TLS.** The traffic never leaves your LAN, and the engine listens on loopback
+  only. If you do not trust your LAN, put the controller behind a reverse proxy that
+  terminates TLS.
+- **No rate limiting.** Only allowlisted addresses can reach the port at all.
+- **No user accounts / OAuth.** The clients are machines you name, not people.
+
+## Reporting a vulnerability
+
+Open a **private security advisory** on GitHub
+(https://github.com/Y-Solo/cadger/security/advisories/new) rather than a public
+issue. Include what you ran, what you expected, and what happened.

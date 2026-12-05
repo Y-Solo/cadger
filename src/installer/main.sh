@@ -1,0 +1,198 @@
+# =============================================================================
+# src/installer/main.sh — the install sequence, in one readable list.
+#
+# Everything below main() is a step; main() itself is just the order they happen
+# in, so the shape of an install can be read without following any code. It is
+# also the last part of the assembly, which is what makes a truncated download
+# harmless: the whole file is definitions until main() runs at the very bottom.
+# =============================================================================
+# shellcheck shell=bash
+
+USE_WOL=auto
+IDLE_TIMEOUT_ARG=""
+DRY_RUN=0
+
+installer_usage() {
+    cat <<'EOF'
+CADGER installer (must run as root).
+
+Usage: sudo ./install.sh [options]
+
+Options:
+  --engine NAME           engine the background session runs: engines/NAME.conf
+                          (shipped: llamacpp, polystrata). Default: llamacpp
+  --engine-ref REF        source ref to build a source-only engine from
+                          (a tag, or 'latest' = the newest upstream release)
+  --engine-image TAG      override the resolved engine image
+  --idle-timeout SECONDS  power off after SECONDS idle, with nobody logged in
+                          (0 = never). Asked interactively when omitted
+  --poweroff-backend B    auto (default) | polkit | none
+  --no-wol                do not configure Wake-on-LAN
+  --yes                   unattended: never ask a question
+  --dry-run               detect everything, change nothing
+  -h, --help
+
+Both answers asked here can be changed later, without root:
+  cadger set engine <name>   cadger set idle <N>
+EOF
+}
+
+installer_parse_args() {
+    ANSWER_ALL=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --engine)         ENGINE="${2:-}"; ENGINE_ARG_SET=1; shift 2 ;;
+            --engine=*)       ENGINE="${1#*=}"; ENGINE_ARG_SET=1; shift ;;
+            --engine-ref)     ENGINE_REF_ARG="${2:-}"; shift 2 ;;
+            --engine-ref=*)   ENGINE_REF_ARG="${1#*=}"; shift ;;
+            --engine-image)   ENGINE_IMAGE_OVERRIDE="${2:-}"; shift 2 ;;
+            --engine-image=*) ENGINE_IMAGE_OVERRIDE="${1#*=}"; shift ;;
+            --idle-timeout)   IDLE_TIMEOUT_ARG="${2:-}"; shift 2 ;;
+            --idle-timeout=*) IDLE_TIMEOUT_ARG="${1#*=}"; shift ;;
+            --poweroff-backend)   POWEROFF_BACKEND="${2:-}"; shift 2 ;;
+            --poweroff-backend=*) POWEROFF_BACKEND="${1#*=}"; shift ;;
+            --no-wol)         USE_WOL=no; shift ;;
+            --yes|-y)         ANSWER_ALL=1; shift ;;
+            --dry-run)        DRY_RUN=1; shift ;;
+            -h|--help)        installer_usage; exit 0 ;;
+            *) cadger_die "unknown option: $1 (try --help)" ;;
+        esac
+    done
+    case "$IDLE_TIMEOUT_ARG" in
+        '') : ;;
+        *[!0-9]*) cadger_die "--idle-timeout takes a whole number of seconds" ;;
+    esac
+    case "${POWEROFF_BACKEND:-auto}" in
+        auto|polkit|none) : ;;
+        *) cadger_die "--poweroff-backend must be auto, polkit or none" ;;
+    esac
+}
+
+installer_banner() {
+    printf '\n%s' "$C_STEP"
+    printf '  +%s+\n' "$(printf '%*s' 61 '' | tr ' ' '-')"
+    printf '  |%*s|\n' 61 ''
+    printf '  |  %-59s|\n' '    C A D G E R'
+    printf '  |  %-59s|\n' '    ---------'
+    printf '  |  %-59s|\n' '    Cadges A Desktop GPU, Engine Rests'
+    printf '  |%*s|\n' 61 ''
+    printf '  |  %-59s|\n' '    Your gaming PC, quietly moonlighting as an AI server.'
+    printf '  |%*s|\n' 61 ''
+    printf '  +%s+\n' "$(printf '%*s' 61 '' | tr ' ' '-')"
+    printf '%s' "$C_OFF"
+}
+
+installer_intro() {
+    printf '  %sHere is what is about to happen (root, once):%s\n\n' "$C_DIM" "$C_OFF"
+    cat <<'TXT'
+   1. Look at this machine (podman, GPU, driver, network) and say what is missing
+   2. Create a small dedicated service account named "llm"
+   3. Install two container services that run as that account - isolated
+   4. Leave you a tiny helper so you can pick models later, with no root
+   5. Print a ready-to-paste prompt for the agent on your always-on machine
+
+  On this machine it writes:
+    - one polkit rule in /etc      (the only privilege grant: idle power-off)
+    - three programs in /usr/local (the CLI, a root-only helper, an uninstaller)
+    - everything else in one directory: /var/lib/cadger
+
+  Wake-on-LAN is set on your existing NetworkManager profile, so no extra file is
+  created. Uninstalling puts all of it back.
+
+  It asks two things: which engine the AI runs, and after how long of inactivity
+  the PC should power itself off. Both can be changed later, without root.
+TXT
+    printf '\n'
+}
+
+# The engine question. Which engine runs the background session is a real choice
+# with trade-offs, so it is ASKED rather than left to a flag — the same rule as the
+# idle delay: the person installing is the one who can answer it. --engine still
+# overrides it for unattended installs, and each engine describes itself, so the
+# menu is built from the descriptors and adding an engine adds its line, no code.
+installer_ask_engine() {
+    [ "$DRY_RUN" = 1 ] && return 0
+    [ "$ENGINE_ARG_SET" = 1 ] && { log_ok "engine (from --engine): $ENGINE"; return 0; }
+    local names ordered="" n title gist answer
+    names="$(ls "$SELF"/engines/*.conf 2>/dev/null | sed -n 's#.*/##; s#\.conf$##p' | tr '\n' ' ' || true)"
+    [ -n "${names// /}" ] || return 0
+    # The default goes first, so "press Enter" picks the recommended one.
+    for n in $names; do [ "$n" = "$ENGINE" ] && ordered="$ordered $n"; done
+    for n in $names; do [ "$n" = "$ENGINE" ] || ordered="$ordered $n"; done
+    names="${ordered# }"
+    local -a items=()
+    for n in $names; do
+        gist="$(engine_get "$n" GIST)"; [ -n "$gist" ] || gist="$(engine_get "$n" TITLE)"
+        items+=("$n:$gist")
+    done
+    if [ "$ANSWER_ALL" = 1 ]; then
+        log_ok "engine (unattended): $ENGINE"
+        return 0
+    fi
+    answer="$(ui_choose "Which engine should the background session run?" "${items[@]}")"
+    if engine_exists "$answer"; then ENGINE="$answer"; else
+        log_warn "unknown engine '$answer' — keeping '$ENGINE'"
+    fi
+    log_ok "engine -> $ENGINE  (change later: cadger set engine <name>)"
+}
+
+# The idle delay: the second question, asked for the same reason. A gaming PC that
+# wakes on demand and then never goes back to sleep is just a PC that is on.
+installer_ask_timeout() {
+    [ "$DRY_RUN" = 1 ] && return 0
+    [ -n "$IDLE_TIMEOUT_ARG" ] && { log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s (from --idle-timeout)"; return 0; }
+    local current default answer
+    current="$(kv_get "$CADGER_SETTINGS_CONF" IDLE_TIMEOUT)"
+    [ -n "$current" ] || current="$(kv_get "$SELF/config/settings.conf" IDLE_TIMEOUT)"
+    default="${current:-$CADGER_IDLE_TIMEOUT_DEFAULT}"
+    if [ "$ANSWER_ALL" = 1 ] || ! ui_tty_available; then
+        IDLE_TIMEOUT_ARG="$default"
+        log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s (unattended; change later: cadger set idle <N>)"
+        return 0
+    fi
+    answer="$(ui_ask_seconds "After how many seconds of inactivity (nobody logged in) should this PC power itself off? 0 = never" "$default")"
+    IDLE_TIMEOUT_ARG="$answer"
+    log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s  (change later: cadger set idle <seconds>)"
+}
+
+installer_main() {
+    cadger_strict_mode
+    installer_parse_args "$@"
+    [ "$DRY_RUN" = 1 ] || [ "$(id -u)" = 0 ] || cadger_die "run me with sudo"
+    installer_banner
+    installer_intro
+    log_step "cadger ${VERSION:-unknown}"
+    installer_detect_distro
+    installer_check_requirements
+    installer_ask_engine
+    engine_required "$ENGINE"
+    installer_detect_gpu
+    ENGINE_REF="$(installer_resolve_engine_image)"
+    log_ok "engine: $ENGINE  image: ${ENGINE_REF:-built from $(engine_get "$ENGINE" BUILD_URL) @ ${ENGINE_REF_ARG:-$(engine_get "$ENGINE" BUILD_REF)}}"
+    installer_detect_network
+    installer_read_env_config
+    [ "$USE_WOL" = no ] && log_step "Wake-on-LAN: skipped on request" || installer_setup_wol
+
+    if [ "$DRY_RUN" = 1 ]; then
+        log_step "Dry run: nothing was changed."
+        installer_print_prompt
+        return 0
+    fi
+
+    installer_ensure_account
+    installer_ensure_group
+    installer_ask_timeout
+    installer_ensure_state
+    installer_write_settings
+    installer_deploy_env
+    installer_render_quadlets
+    installer_deploy_build_context
+    installer_build_images
+    installer_install_polkit
+    installer_install_tools
+    installer_start_services
+    installer_print_closing
+    installer_print_prompt
+}
+
+installer_main "$@"

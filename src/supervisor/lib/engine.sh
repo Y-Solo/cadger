@@ -1,0 +1,69 @@
+# =============================================================================
+# src/supervisor/lib/engine.sh — starting and stopping the engine process.
+#
+# The supervisor knows NOTHING about any engine: it renders the descriptor's CMD
+# and runs it THROUGH A SHELL (`env ENV... sh -c "$CMD"`). The CMD is one shell
+# line on purpose - it lets an engine do several things at start-up (fetch a
+# checkout, prepare a model, then exec the server) without cadger having to
+# understand any of it. Everything the process needs is in the environment.
+# =============================================================================
+# shellcheck shell=sh
+
+ENGINE=""
+CMD=""
+WORKDIR=""
+CHILD=""     # the engine's PID, empty when it is not running
+
+# start_engine — (re)read the control files, rebuild the environment and launch
+# the engine. Called both at start-up and after every change, so it re-renders
+# CMD each time: a model switch can change {context} inside the command itself,
+# not only the environment.
+start_engine() {
+    cadger_read_settings
+    cadger_read_models
+    read_user_env
+    # {port}: settings.conf wins, then the descriptor's PORT, then the default.
+    [ -n "${PORT:-}" ] || PORT=$(desc "$ENGINE" PORT)
+    [ -n "${PORT:-}" ] || PORT=8080
+    CMD=$(render "$(desc "$ENGINE" CMD)")
+    WORKDIR=$(desc "$ENGINE" WORKDIR)
+    build_env
+
+    cadger_log "starting engine=$ENGINE model=${REF:-?} workdir=${WORKDIR:-<none>}"
+    cadger_log "command: $CMD"
+    cadger_log "environment from descriptor:$ENVV"
+    cadger_log "environment from engine.env:${USER_KEYS:- <none>}"
+
+    [ -n "$WORKDIR" ] && cd "$WORKDIR" 2>/dev/null
+    # shellcheck disable=SC2086
+    # ENVV is intentionally unquoted: it is a list of KEY=VALUE words for `env`.
+    # engine.env keys are already exported, so `env` inherits them too.
+    env $ENVV sh -c "$CMD" &
+    CHILD=$!
+    cadger_log "engine pid $CHILD"
+}
+
+# stop_engine — give the GPU back. TERM first, then a BOUNDED wait: an engine
+# that ignores TERM (a stuck CUDA context, a wedged server) must not freeze the
+# supervisor, or the LLM would never come back and the GPU would stay held. After
+# CADGER_STOP_GRACE seconds it is KILLed, and which one worked is logged so the
+# journal says why a stop was slow.
+stop_engine() {
+    [ -n "$CHILD" ] || return 0
+    cadger_log "the GPU is needed elsewhere -> stopping engine=$ENGINE (pid $CHILD)"
+    kill -TERM "$CHILD" 2>/dev/null
+    i=0
+    while [ "$i" -lt "$CADGER_STOP_GRACE" ] && kill -0 "$CHILD" 2>/dev/null; do
+        sleep 1
+        i=$((i + 1))
+    done
+    if kill -0 "$CHILD" 2>/dev/null; then
+        cadger_warn "engine ignored TERM for ${CADGER_STOP_GRACE}s -> sending KILL"
+        kill -KILL "$CHILD" 2>/dev/null
+        sleep 1
+    else
+        cadger_log "engine stopped on TERM"
+    fi
+    wait "$CHILD" 2>/dev/null
+    CHILD=""
+}
