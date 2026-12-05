@@ -101,6 +101,12 @@ for c in $ctxs; do
         *) t_fail "build context $n is NOT the account's: $c" "the account cannot read it" ;;
     esac
 done
-assert_contains "$(cat "$T/ctx.log")" "install -m 0644 -o llm" "the extra Containerfile is staged for the account"
+staged="$(grep -m1 -F "install -m 0644" "$T/ctx.log")"
+assert_contains "$staged" "extra/Containerfile" \
+    "the staged file is named 'Containerfile': podman looks for nothing else"
+assert_contains "$(cat src/installer/lib/images.sh)" '"$extra/Containerfile"' \
+    "and the source stages it under that name"
+assert_eq 1 "$(printf '%s' "$staged" | grep -c "extra-packages")" \
+    "the file it stages is the repository's own extra Containerfile"
 
 t_summary

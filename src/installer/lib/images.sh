@@ -140,7 +140,11 @@ installer_build_engine_from_source() {
             "engine '$ENGINE' asks for BUILD_PACKAGES but no extra Containerfile ships in engines/"
         extra="$CADGER_BUILD_DIR/extra"
         run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$extra"
-        run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$extra_src" "$extra/"
+        # Named Containerfile, NOT its descriptive name from the repository: 'podman
+        # build <dir>' looks for 'Containerfile' or 'Dockerfile', and nothing else.
+        # Staged under its own name it was invisible to podman, which reported it as
+        # "no Containerfile or Dockerfile specified or found in context directory".
+        run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$extra_src" "$extra/Containerfile"
         ui_spin "adding to the engine image: $packages" \
             run_as_llm podman build --build-arg "ENGINE_IMAGE=$ENGINE_REF" \
                 --build-arg "BUILD_PACKAGES=$packages" \
