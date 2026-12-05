@@ -1,59 +1,98 @@
 #!/bin/sh
-# The diagnostic's own honesty. It raised three false alarms that each sent a real user
-# looking for a problem that did not exist, which is worse than saying nothing:
-#   * a 0600 root-owned file it cannot read was reported as MISSING (re-run the installer);
-#   * an engine whose image is pinned by digest was reported as not pinned, because the
-#     check read the descriptor's TEMPLATE instead of resolving it;
-#   * finding a problem made it exit through the shell's ERR trap, printing the
-#     installer's "nothing is half-done: re-running is safe" over a command that had
-#     simply done its job.
+# The diagnostic's own honesty.
+#
+# The first version of this test drove the whole `cadger doctor` and asserted on its output.
+# It passed on a machine where cadger is installed and failed on a CI runner where it is not
+# - for what looked like a mystery and turned out to be obvious: the doctor stops early on a
+# bare machine (no account, no state), so the sections under test were never reached. A test
+# that only works on an installed machine is not a test. The two sections are now called
+# directly, with the paths they read pointed at a temporary tree, so these assertions hold
+# wherever they run.
 . "$(dirname "$0")/../lib/assert.sh"
 cd "$(dirname "$0")/../.." || exit 2
-CLI=dist/cadger
+# shellcheck source=/dev/null
+. src/shell/log.sh
+# shellcheck source=/dev/null
+. src/shell/paths.sh
+# shellcheck source=/dev/null
+. src/shell/fs.sh
+# shellcheck source=/dev/null
+. src/shell/engine.sh
+# shellcheck source=/dev/null
+. src/shell/ui.sh
+# shellcheck source=/dev/null
+. src/shell/priv.sh
+# shellcheck source=/dev/null
+. src/shell/checks.sh
+
 T="$(t_tmpdir)"
-mkdir -p "$T/state" "$T/env" "$T/unit"
-printf 'X=1\n' > "$T/env/cadger.env"
-chmod 0000 "$T/env"
+CADGER_ENV_DIR="$T/env"
+CADGER_UNIT_DIR="$T/unit"
+CADGER_BIN="$T/bin/cadger"
+CADGER_ADMIN_BIN="$T/bin/cadger-admin"
+export CADGER_ENV_DIR CADGER_UNIT_DIR CADGER_BIN CADGER_ADMIN_BIN
+mkdir -p "$T/env" "$T/unit" "$T/bin"
 
 t_begin "a file it cannot read is not a file that is missing"
-out="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_UNIT_DIR="$T/unit" \
-       CADGER_ENGINES_DIR="$PWD/engines" CADGER_DESCRIPTORS_DIR="$PWD/engines" \
-       "$CLI" doctor 2>&1)"
-rc=$?
-# Measure BEFORE restoring the mode: asked afterwards, the question answers itself and the
-# assertion below would never run (which is exactly how the first version of this passed).
-if [ ! -e "$T/env/cadger.env" ] && [ ! -r "$T/env" ]; then could_hide=1; else could_hide=0; fi
+printf 'X=1\n' > "$T/env/cadger.env"
+chmod 0000 "$T/env"
+# Measured BEFORE restoring the mode: asked afterwards, the question answers itself.
+hidden=0
+if [ ! -e "$T/env/cadger.env" ] && [ ! -r "$T/env" ]; then hidden=1; fi
+out="$(doctor_check_files 2>&1)"
 chmod 0755 "$T/env"
-# The situation has to be REPRODUCED for the assertion to mean anything: on a machine
-# where the unreadable directory does not stop the user - root, or a filesystem that
-# ignores the mode - the doctor would see a plain missing file and be right to say so.
-# Checking that first is what keeps this test honest instead of flaky.
-if [ "$could_hide" = 1 ]; then
+if [ "$hidden" = 1 ]; then
     assert_contains "$out" "cannot check as this user" "reported as uncheckable, honestly"
     assert_not_contains "$out" "cadger.env is MISSING" "and not as missing"
 else
-    t_ok "this environment cannot hide a file from us (uid $(id -u), mode-preserving fs?): the unreadable case is not reproducible here"
+    t_ok "this environment cannot hide a file from us (uid $(id -u)): nothing to assert"
 fi
 
-t_begin "and it exits deliberately, not through the error trap"
+t_begin "a file that really is absent is still reported missing"
+rm -f "$T/env/cadger.env"
+out="$(doctor_check_files 2>&1)"
+assert_contains "$out" "cadger.env is MISSING (re-run: sudo ./install.sh)" "absent means absent"
+
+t_begin "and a file that is there is reported present"
+printf 'X=1\n' > "$T/env/cadger.env"
+out="$(doctor_check_files 2>&1)"
+assert_contains "$out" "[ OK ] $T/env/cadger.env" "present means present"
+
+# The descriptors are written here with their flavour spelled out, so the verdict does not
+# depend on the host resolving a GPU flavour - the version of this test that copied
+# engines/llamacpp.conf passed on a gaming PC and failed on a CI runner with no GPU.
+t_begin "an engine whose image is not pinned is flagged"
+mkdir -p "$T/eng"
+printf 'IMAGE=example.invalid/engine\nCMD=server\n' > "$T/eng/literal.conf"
+out="$(CADGER_ENGINES_DIR="$T/eng" doctor_check_engines 2>&1)"
+assert_contains "$out" "is not digest-pinned" "a literal image with no digest is a warning"
+rm -f "$T/eng/literal.conf"
+
+t_begin "and an engine that resolves to a digest is not"
+printf 'IMAGE=example.invalid/engine:{flavor}@{digest}\nFLAVOR_DEFAULT=envy\nDIGEST_envy=sha256:0123456789abcdef\nCMD=server\n' > "$T/eng/pinned.conf"
+out="$(CADGER_ENGINES_DIR="$T/eng" doctor_check_engines 2>&1)"
+assert_not_contains "$out" "is not digest-pinned" "the IMAGE template is resolved before judging"
+assert_contains "$out" "image digest-pinned" "and it is recognised as pinned"
+rm -f "$T/eng/pinned.conf"
+
+t_begin "and a template that cannot be resolved here is not called unpinned"
+printf 'IMAGE=example.invalid/engine:{flavor}\nCMD=server\n' > "$T/eng/flavorless.conf"
+out="$(CADGER_ENGINES_DIR="$T/eng" doctor_check_engines 2>&1)"
+assert_not_contains "$out" "is not digest-pinned" "a placeholder is not evidence of a missing digest"
+assert_contains "$out" "not resolved for this host" "it says what it cannot know"
+rm -f "$T/eng/flavorless.conf"
+
+t_begin "finding a problem does not look like a crash"
+# The CLI level, where the trap lives: a non-zero summary must be an exit status, not the
+# installer's "cadger stopped at line N / nothing is half-done" printed over a diagnostic
+# that simply reported what it saw.
+mkdir -p "$T/state"
+out="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_UNIT_DIR="$T/unit" \
+       CADGER_ENGINES_DIR="$T/eng" CADGER_DESCRIPTORS_DIR="$T/eng" \
+       dist/cadger doctor 2>&1)"
+rc=$?
 assert_not_contains "$out" "stopped at line" "no crash message"
 assert_not_contains "$out" "Nothing is half-done" "no installer reassurance"
 assert_ne 127 "$rc" "the command ran"
-
-t_begin "a digest-pinned engine is not warned about"
-# Careful: the OK line reads "llamacpp: image digest-pinned", so the assertion is about
-# the WARNING's phrase, not about the word "image" - the first version of this test failed
-# on its own wording.
-assert_not_contains "$out" "is not digest-pinned" "the IMAGE template is resolved before judging"
-# The control case: a descriptor that really is not pinned must still warn, or the check
-# would be silently useless. It uses a LITERAL image with no placeholder, so it does not
-# depend on a GPU being present to resolve a flavor - the first version did, and passed on
-# a gaming PC while failing on a CI runner with no GPU at all.
-mkdir -p "$T/eng"
-cp engines/llamacpp.conf "$T/eng/unpinned.conf"
-sed -i 's|^IMAGE=.*|IMAGE=example.invalid/engine|' "$T/eng/unpinned.conf"
-out2="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_UNIT_DIR="$T/unit" \
-        CADGER_ENGINES_DIR="$T/eng" CADGER_DESCRIPTORS_DIR="$T/eng" "$CLI" doctor 2>&1)"
-assert_contains "$out2" "is not digest-pinned" "an engine with no digest is still flagged"
 
 t_summary

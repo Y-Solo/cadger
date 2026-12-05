@@ -2,3 +2,7 @@ dist/
 *.tmp
 .cadger.tmp.*
 __pycache__/
+
+# A `curl ... | tar xz` run from inside the repository extracts a second copy of the
+# project here. It is checked out, not built, and has no business in a release tarball.
+/cadger/

@@ -224,6 +224,14 @@ doctor_check_engines() {
             doctor_ok "$n: built from $(basename "$url") @ $(engine_built_get "$n" ref || echo 'not built yet')"
         else
             case "$img" in
+                *'{'*|*:@*|*:)
+                    # The resolver could not complete the reference - either a placeholder
+                    # is still standing, or the flavour and digest were substituted with
+                    # nothing, which leaves a tag like "engine:" behind. This host has no
+                    # flavour for this engine in that case, and no digest can be judged:
+                    # calling it "not digest-pinned" claims something the check cannot
+                    # know, which is the same mistake as judging the raw template.
+                    doctor_info "$n: image not resolved for this host ($img)" ;;
                 *:latest)   doctor_fail "$n: pins a MOVING tag ($img) — it can change under you" ;;
                 *@sha256:*) doctor_ok "$n: image digest-pinned" ;;
                 *)          doctor_warn "$n: image $img is not digest-pinned" ;;
