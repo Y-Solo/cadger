@@ -139,8 +139,11 @@ How it behaves (please respect this design):
       - 401: a client token is set on the PC and yours is missing or wrong.
       - 403: your IP is not in the PC's allowlist. A DHCP change is the usual cause
         (the machine that used to be 192.168.10.76 may answer from a new address now).
-    Both are fixed on the PC by the human: cadger set clients <ip,ip,...> (no root
-    needed). Ask for that; a refusal about WHO you are never resolves by retrying.
+    Both are fixed on the PC by the human: cadger set clients <ip|cidr,...> (no root
+    needed). A SUBNET is accepted, and suggesting one is often the right answer - an
+    address that moves with a lease is the normal case, not the exception:
+        cadger set clients 192.168.10.0/24,127.0.0.1,::1
+    Ask for that; a refusal about WHO you are never resolves by retrying.
   * 403/401 are about identity, 503 is about readiness. Do not confuse them.
   * Response header "X-LLM-State":
       - "free" : no human on the PC — the LLM is loading or serving.

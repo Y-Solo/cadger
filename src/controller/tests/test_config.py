@@ -1,7 +1,41 @@
 """Configuration: parsed from the environment, validated once at boot."""
 import unittest
 
-from ctrl.config import Config, ConfigError
+from ctrl.config import Config, ConfigError, client_allowed
+
+class ClientAllowedTests(unittest.TestCase):
+    """One address is not enough on a LAN.
+
+    The client of this LLM is a VM whose address follows its DHCP lease. With an exact
+    allowlist, a rebooted machine is refused - and from its side that is indistinguishable
+    from "still starting up", so it retries, then reports a failure that is really a moved
+    host. A file written by a real client said "a token is required"; there was no token.
+    """
+
+    def test_an_exact_address_matches(self):
+        self.assertTrue(client_allowed("192.168.10.76", ["192.168.10.76"]))
+
+    def test_a_network_covers_the_machine_that_moved(self):
+        self.assertTrue(client_allowed("192.168.10.185", ["192.168.10.0/24"]))
+
+    def test_a_network_does_not_cover_another_network(self):
+        self.assertFalse(client_allowed("192.168.11.185", ["192.168.10.0/24"]))
+
+    def test_ipv6_still_works(self):
+        self.assertTrue(client_allowed("::1", ["::1"]))
+        self.assertFalse(client_allowed("::1", ["127.0.0.1"]))
+
+    def test_a_malformed_entry_matches_nothing_and_raises_nothing(self):
+        for bad in ["", "garbage", "192.168.10.0/33", "300.1.1.1/24", "192.168.10.0/ab"]:
+            self.assertFalse(client_allowed("192.168.10.5", [bad]), bad)
+
+    def test_a_malformed_entry_does_not_poison_the_list(self):
+        self.assertTrue(client_allowed("192.168.10.5", ["garbage", "192.168.10.0/24"]))
+
+    def test_a_non_address_never_matches(self):
+        self.assertFalse(client_allowed("nonsense", ["0.0.0.0/0"]))
+        self.assertFalse(client_allowed("", ["0.0.0.0/0"]))
+
 
 
 class ConfigTests(unittest.TestCase):

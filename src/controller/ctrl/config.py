@@ -6,6 +6,7 @@ mysterious bind failure or, worse, silently keep a default the operator did not
 write. Each set is therefore parsed and range-checked here, and load() raises
 ConfigError - never a bare ValueError - on anything wrong.
 """
+import ipaddress
 import os
 from dataclasses import dataclass
 
@@ -44,8 +45,46 @@ def _int(env, key, default, minimum=None, maximum=None):
     return value
 
 
+def client_allowed(ip, entries):
+    """True when `ip` matches one of the allowlist entries.
+
+    An entry is an exact address, or a network in CIDR form (192.168.10.0/24). The
+    difference matters on a LAN where a machine's address can change: with an exact list,
+    the LLM stops answering a client that merely rebooted and took a new lease - and from
+    the client's side that is indistinguishable from "still starting up" (both are a
+    refused connection), so it polls, then reports a failure that is really a moved host.
+
+    A malformed entry never matches and never raises: a typo must neither lock out the
+    machine it was meant to allow nor open the door to whoever asks.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for entry in entries:
+        entry = (entry or "").strip()
+        if not entry:
+            continue
+        if "/" in entry:
+            try:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                continue
+        elif entry == ip:
+            return True          # exact string, including anything the env preset
+        else:
+            try:
+                if addr == ipaddress.ip_address(entry):
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def _csv(raw):
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
 
 
 @dataclass(frozen=True)

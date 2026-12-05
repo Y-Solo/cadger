@@ -46,6 +46,25 @@ validate_clients() {  # validate_clients "ip,ip,..."
     IFS=',' read -ra toks <<< "$list"
     [ "${#toks[@]}" -gt 0 ] || cadger_die "empty list"
     for tok in "${toks[@]}"; do
+        # A NETWORK, not only an address: on a LAN where a machine's address can change,
+        # allowing the subnet is what keeps a relay working after a DHCP lease moves. The
+        # failure it prevents is nasty because the client cannot tell it apart from
+        # "still starting up" - both are simply a refused connection.
+        case "$tok" in
+            */*)
+                net="${tok%%/*}"; pfx="${tok##*/}"
+                case "$pfx" in ''|*[!0-9]*) cadger_die "not a prefix length: '$tok'" ;; esac
+                if grep -qE "^(${oct}[.]){3}${oct}$" <<< "$net"; then
+                    [ "$pfx" -le 32 ] || cadger_die "prefix out of range for IPv4: '$tok'"
+                    continue
+                fi
+                if grep -qE '^[0-9A-Fa-f:.]+$' <<< "$net" && [ "$(tr -cd ':' <<< "$net" | wc -c)" -ge 2 ]; then
+                    [ "$pfx" -le 128 ] || cadger_die "prefix out of range for IPv6: '$tok'"
+                    continue
+                fi
+                cadger_die "not a network: '$tok'"
+                ;;
+        esac
         if grep -qE "^(${oct}\.){3}${oct}$" <<< "$tok"; then continue; fi   # IPv4
         case "$tok" in *:::) cadger_die "not an IP address: '$tok'" ;; esac   # '::' may not repeat 3 times
         if grep -qE '^[0-9A-Fa-f:.]+$' <<< "$tok" \

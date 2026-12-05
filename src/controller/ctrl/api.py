@@ -13,6 +13,8 @@ import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from .config import client_allowed
+
 from . import proxy
 from .models import valid_name
 
@@ -64,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
         never forward an unauthenticated request to the engine.
         """
         ip = self.client_address[0]
-        if ip not in self.ctx.allowed_clients():
+        if not client_allowed(ip, self.ctx.allowed_clients()):
             log.warning("rejected IP %s", ip)
             self.send_error(403, "forbidden")
             return False
@@ -122,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         # Liveness probe: the IP allowlist still applies, but no token is
         # required and it does NOT rearm the idle timer - a ping must never look
         # like "use".
-        if self.client_address[0] not in self.ctx.allowed_clients():
+        if not client_allowed(self.client_address[0], self.ctx.allowed_clients()):
             log.warning("rejected IP %s (/health)", self.client_address[0])
             self.send_error(403, "forbidden")
             return

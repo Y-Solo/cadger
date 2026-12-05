@@ -36,9 +36,18 @@ for ip in '::1' 'fe80::1' '2001:db8::1' '192.168.10.76,127.0.0.1,::1'; do
     assert_status 0 "$(status_of validate_clients "$ip")" "IPv6/list $ip"
 done
 
-t_begin "validate_clients refuses anything that is not an address"
-for ip in 999.1.1.1 192.168.10 1.2.3.4.5 'a.b.c.d' '192.168.1.1/24' '' '   ' ':::' 'gggg::1'; do
+t_begin "validate_clients refuses anything that is not an address or a network"
+for ip in 999.1.1.1 192.168.10 1.2.3.4.5 'a.b.c.d' '192.168.1.1/33' '192.168.1.0/44' '1.2.3.4/ab' '1.2.3.4/' '' '   ' ':::' 'gggg::1'; do
     assert_ne 0 "$(status_of validate_clients "$ip")" "refused: [$ip]"
+done
+
+t_begin "and accepts a network, because an address that moves is the normal case"
+# 192.168.1.1/24 used to be in the refused list above: a /24 forces the network bits to
+# zero, so it is a network written with a host address in it. On a LAN where the client is a
+# VM whose lease can move, allowing the subnet is the difference between a relay that keeps
+# working and one that reports "a token is required" when there is no token at all.
+for ip in '192.168.1.0/24' '192.168.1.1/24' '10.0.0.0/8' '0.0.0.0/0' '192.168.10.76/32' 'fe80::/10' '::1/128'; do
+    assert_status 0 "$(status_of validate_clients "$ip")" "network $ip"
 done
 
 t_begin "validate_ref accepts the three documented shapes"

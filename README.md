@@ -290,7 +290,7 @@ in your own storage.
 cadger status                  # controller health + models (JSON)
 cadger config                  # the runtime settings (engine, idle timeout, clients)
 cadger set idle <seconds>      # power off after N seconds idle (0 = never)
-cadger set clients <ip,ip>     # addresses allowed to reach the API
+cadger set clients <ip|net,..> # addresses or subnets allowed to reach the API
 cadger set engine <name>       # the engine the background session uses
 cadger doctor                  # check the whole installation
 cadger prompt                  # print the setup task for the agent that will use this PC
