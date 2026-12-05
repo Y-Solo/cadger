@@ -20,9 +20,20 @@ out="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_UNIT_DIR="$T/u
        CADGER_ENGINES_DIR="$PWD/engines" CADGER_DESCRIPTORS_DIR="$PWD/engines" \
        "$CLI" doctor 2>&1)"
 rc=$?
+# Measure BEFORE restoring the mode: asked afterwards, the question answers itself and the
+# assertion below would never run (which is exactly how the first version of this passed).
+if [ ! -e "$T/env/cadger.env" ] && [ ! -r "$T/env" ]; then could_hide=1; else could_hide=0; fi
 chmod 0755 "$T/env"
-assert_contains "$out" "cannot check as this user" "reported as uncheckable, honestly"
-assert_not_contains "$out" "cadger.env is MISSING" "and not as missing"
+# The situation has to be REPRODUCED for the assertion to mean anything: on a machine
+# where the unreadable directory does not stop the user - root, or a filesystem that
+# ignores the mode - the doctor would see a plain missing file and be right to say so.
+# Checking that first is what keeps this test honest instead of flaky.
+if [ "$could_hide" = 1 ]; then
+    assert_contains "$out" "cannot check as this user" "reported as uncheckable, honestly"
+    assert_not_contains "$out" "cadger.env is MISSING" "and not as missing"
+else
+    t_ok "this environment cannot hide a file from us (uid $(id -u), mode-preserving fs?): the unreadable case is not reproducible here"
+fi
 
 t_begin "and it exits deliberately, not through the error trap"
 assert_not_contains "$out" "stopped at line" "no crash message"
@@ -35,10 +46,12 @@ t_begin "a digest-pinned engine is not warned about"
 # on its own wording.
 assert_not_contains "$out" "is not digest-pinned" "the IMAGE template is resolved before judging"
 # The control case: a descriptor that really is not pinned must still warn, or the check
-# would be silently useless.
+# would be silently useless. It uses a LITERAL image with no placeholder, so it does not
+# depend on a GPU being present to resolve a flavor - the first version did, and passed on
+# a gaming PC while failing on a CI runner with no GPU at all.
 mkdir -p "$T/eng"
 cp engines/llamacpp.conf "$T/eng/unpinned.conf"
-sed -i 's/^DIGEST_cuda13=.*/DIGEST_cuda13=/' "$T/eng/unpinned.conf"
+sed -i 's|^IMAGE=.*|IMAGE=example.invalid/engine|' "$T/eng/unpinned.conf"
 out2="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_UNIT_DIR="$T/unit" \
         CADGER_ENGINES_DIR="$T/eng" CADGER_DESCRIPTORS_DIR="$T/eng" "$CLI" doctor 2>&1)"
 assert_contains "$out2" "is not digest-pinned" "an engine with no digest is still flagged"
