@@ -14,6 +14,15 @@
 # =============================================================================
 set -euo pipefail
 
+# Every part of cadger's shell is bash (arrays, associative arrays). Run under
+# dash — which is /bin/sh on Debian and Ubuntu, and what 'sh install.sh' gets you —
+# the failure would appear as a syntax error inside a sourced file, nowhere near
+# the cause. Say it here instead.
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "install.sh needs bash: run './install.sh' (its shebang) rather than 'sh install.sh'." >&2
+    exit 1
+fi
+
 SELF="$(cd "$(dirname "$0")" && pwd)"
 VERSION="$(cat "$SELF/version" 2>/dev/null || echo unknown)"
 # The installer reads engine descriptors from ITS OWN checkout: they are installed

@@ -15,6 +15,12 @@
 # =============================================================================
 set -uo pipefail
 
+# See install.sh: 'sh uninstall.sh' would be dash on Debian and Ubuntu.
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "uninstall.sh needs bash: run './uninstall.sh' rather than 'sh uninstall.sh'." >&2
+    exit 1
+fi
+
 LLM_USER=llm
 LLM_HOME="/home/$LLM_USER"
 GROUP=cadger

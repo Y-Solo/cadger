@@ -49,6 +49,13 @@ Runtime:
 EOF
 }
 
+# The CLI is installed with a bash shebang, and 'sh cadger' would be dash on
+# Debian and Ubuntu — where it would fail on the first array, deep inside a command.
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "cadger needs bash: run 'cadger' (its shebang) rather than 'sh cadger'." >&2
+    exit 1
+fi
+
 cadger_version() {
     printf 'cadger %s\n' "${CADGER_VERSION:-@VERSION@}"
 }

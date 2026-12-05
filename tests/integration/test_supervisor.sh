@@ -35,6 +35,25 @@ wait_for() {   # wait_for FILE [TRIES]
     return 1
 }
 engine_pid() { cat "$CTRL/engine.pid" 2>/dev/null || printf 0; }
+# Wait for a PID to DISAPPEAR (bounded). A fixed sleep would be a race: the runner
+# may take longer than the desktop to notice the flag.
+wait_gone() {   # wait_gone PID [TRIES]
+    i=0
+    while [ "$i" -lt "${2:-80}" ]; do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.1; i=$((i + 1))
+    done
+    return 1
+}
+# Wait until the engine's pid file holds something OTHER than $1 (a restart).
+wait_newpid() {  # wait_newpid OLD_PID [TRIES]
+    i=0
+    while [ "$i" -lt "${2:-80}" ]; do
+        [ "$(engine_pid)" != "$1" ] && return 0
+        sleep 0.1; i=$((i + 1))
+    done
+    return 1
+}
 
 CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" CADGER_POLL=1 CADGER_STOP_GRACE=2 \
     "$SUP" > "$T/sup.log" 2>&1 &
@@ -47,8 +66,7 @@ first="$(engine_pid)"
 
 t_begin "a human session stops the engine (it gives the GPU back)"
 touch "$CTRL/stop"
-sleep 3
-if kill -0 "$first" 2>/dev/null; then t_fail "engine stopped when 'stop' appeared"; else t_ok "engine stopped"; fi
+if wait_gone "$first" 100; then t_ok "engine stopped"; else t_fail "engine stopped when 'stop' appeared"; fi
 assert_contains "$(cat "$T/sup.log")" 'stopping' "the reason is logged"
 
 t_begin "the engine comes back when the human leaves"
@@ -89,9 +107,11 @@ fi
 t_begin "a model change restarts the engine"
 before="$(engine_pid)"
 printf 'REF=demo/OTHER\nFAMILY=demo\nMODEL=OTHER\n' > "$CTRL/models.conf"
-sleep 3
-after="$(engine_pid)"
-assert_ne "$before" "$after" "new engine process after the model change"
+if wait_newpid "$before" 100; then
+    t_ok "new engine process after the model change"
+else
+    t_fail "new engine process after the model change" "still $(engine_pid)"
+fi
 
 t_begin "a descriptor with no CMD is refused, loudly"
 kill "$SUP_PID" 2>/dev/null

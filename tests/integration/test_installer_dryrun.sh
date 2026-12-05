@@ -13,7 +13,9 @@ cd "$(dirname "$0")/../.." || exit 2
 unset CADGER_STATE_DIR CADGER_ENV_DIR CADGER_ROOT CADGER_DESCRIPTORS_DIR CADGER_ENGINES_DIR 2>/dev/null || true
 
 t_begin "the dry run completes as a plain user"
-out="$(sh ./install.sh --dry-run 2>&1)"
+# Through its shebang (bash), exactly as a user runs it: 'sh ./install.sh' would be
+# dash on some systems, and the installer says so in one clear line instead.
+out="$(./install.sh --dry-run 2>&1)"
 rc=$?
 assert_status 0 "$rc" "exit 0"
 assert_contains "$out" 'Dry run' "it says it changed nothing"
@@ -31,7 +33,7 @@ assert_no_file /var/lib/cadger/installer.test "sanity: no test file"
 # only created by a real install.
 if [ -e /var/lib/cadger/models.conf ]; then
     before="$(stat -c '%Y' /var/lib/cadger/models.conf)"
-    sh ./install.sh --dry-run >/dev/null 2>&1
+    ./install.sh --dry-run >/dev/null 2>&1
     after="$(stat -c '%Y' /var/lib/cadger/models.conf)"
     assert_eq "$before" "$after" "models.conf was not rewritten"
 else
@@ -39,11 +41,11 @@ else
 fi
 
 t_begin "an unknown option is refused"
-sh ./install.sh --dry-run --nonsense >/dev/null 2>&1
+./install.sh --dry-run --nonsense >/dev/null 2>&1
 assert_ne 0 $? "exit non-zero"
 
 t_begin "the help is honest about the two questions"
-assert_contains "$(sh ./install.sh --help 2>&1)" 'cadger set engine' "how to change the engine later"
-assert_contains "$(sh ./install.sh --help 2>&1)" '--idle-timeout' "the unattended idle option"
+assert_contains "$(./install.sh --help 2>&1)" 'cadger set engine' "how to change the engine later"
+assert_contains "$(./install.sh --help 2>&1)" '--idle-timeout' "the unattended idle option"
 
 t_summary
