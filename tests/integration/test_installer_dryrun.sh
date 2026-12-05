@@ -23,7 +23,11 @@ assert_contains "$out" 'Distribution:' "it identified the distribution"
 assert_contains "$out" 'Detecting the GPU' "it looked at the GPU"
 assert_contains "$out" 'SETUP TASK' "it printed the agent setup prompt"
 assert_contains "$out" 'Wake-on-LAN' "it checked wake-on-lan"
-assert_contains "$out" '192.168.' "the prompt carries this machine's address"
+# The address is whatever this machine has (a runner has no 192.168.x.y), so the
+# assertion is about the prompt carrying the SAME address in both places.
+detected_ip="$(printf '%s' "$out" | sed -n 's/.*LAN IP *: *\([0-9.]*\).*/\1/p' | head -1)"
+assert_match '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$detected_ip" "the prompt names a LAN IP"
+assert_contains "$out" "http://${detected_ip}:" "and the API entry uses that same address"
 assert_contains "$out" '/models/select' "the prompt documents model selection"
 assert_contains "$out" 'X-LLM-State' "the prompt explains the state header"
 

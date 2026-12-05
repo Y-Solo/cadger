@@ -35,12 +35,23 @@ wait_for() {   # wait_for FILE [TRIES]
     return 1
 }
 engine_pid() { cat "$CTRL/engine.pid" 2>/dev/null || printf 0; }
-# Wait for a PID to DISAPPEAR (bounded). A fixed sleep would be a race: the runner
-# may take longer than the desktop to notice the flag.
+# Is this PID a RUNNING process? A zombie answers kill -0 and holds no GPU: the
+# supervisor reaps its child on its own schedule, and on a loaded runner that
+# takes longer than the two-second grace period. Counting a zombie as "still
+# running" made this test fail on CI while passing on a desktop.
+pid_alive() {
+    case "${1:-}" in ''|0) return 1 ;; esac
+    kill -0 "$1" 2>/dev/null || return 1
+    case "$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')" in
+        ''|Z*) return 1 ;;
+    esac
+    return 0
+}
+# Wait for a PID to DISAPPEAR (bounded), and say why if it does not.
 wait_gone() {   # wait_gone PID [TRIES]
     i=0
     while [ "$i" -lt "${2:-80}" ]; do
-        kill -0 "$1" 2>/dev/null || return 0
+        pid_alive "$1" || return 0
         sleep 0.1; i=$((i + 1))
     done
     return 1
