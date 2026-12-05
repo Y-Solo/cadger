@@ -80,6 +80,7 @@ main() {
         config)   cmd_config "$@" ;;
         set)      cmd_set "$@" ;;
         doctor)   cmd_doctor "$@" ;;
+        prompt)   cmd_prompt "$@" ;;
         logs)     cmd_logs "$@" ;;
         restart)  cmd_restart "$@" ;;
         uninstall) cmd_uninstall "$@" ;;

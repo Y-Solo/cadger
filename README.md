@@ -293,6 +293,7 @@ cadger set idle <seconds>      # power off after N seconds idle (0 = never)
 cadger set clients <ip,ip>     # addresses allowed to reach the API
 cadger set engine <name>       # the engine the background session uses
 cadger doctor                  # check the whole installation
+cadger prompt                  # print the setup task for the agent that will use this PC
 cadger logs                    # follow the engine + controller log
 cadger restart                 # restart the engine and the controller (needs root)
 ```
@@ -307,6 +308,12 @@ services and recent errors — and prints what it found in plain words.
   CDI specification**, re-apply Wake-on-LAN, and restore the group-writable
   permissions of the shared state files. Repairs that need root re-execute through
   the one privileged helper, so a fix is never a silent `sudo`.
+
+`cadger prompt` prints the setup task to paste into the Hermes Agent (or any
+OpenAI-compatible client) on your always-on machine — the same text the installer shows at
+the end, with this machine's address, MAC, endpoints, the model it holds and its idle
+timeout. Worth having as a command because the moment you need it again is rarely the
+moment you installed: it is after re-installing the *other* machine.
 
 `cadger config` shows the settings, and `cadger set idle` / `cadger set clients`
 change them — the controller picks the change up within seconds, with no restart

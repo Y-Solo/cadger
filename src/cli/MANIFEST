@@ -10,11 +10,13 @@ src/shell/api.sh
 src/shell/ui.sh
 src/shell/priv.sh
 src/shell/checks.sh
+src/cli/agent_prompt.sh
 src/cli/cmd_engine.sh
 src/cli/cmd_model.sh
 src/cli/cmd_fetch.sh
 src/cli/cmd_try.sh
 src/cli/cmd_runtime.sh
+src/cli/cmd_prompt.sh
 src/cli/cmd_doctor.sh
 src/cli/cmd_admin.sh
 src/cli/main.sh
