@@ -13,9 +13,13 @@ src/shell/engine.sh
 src/shell/ui.sh
 src/shell/priv.sh
 src/shell/checks.sh
+# The fetcher, reused verbatim so a guided install downloads the model through the
+# same code the human would call later — one implementation, tested once.
+src/cli/cmd_fetch.sh
 src/installer/lib/checks.sh
 src/installer/lib/account.sh
 src/installer/lib/deploy.sh
 src/installer/lib/images.sh
+src/installer/lib/model.sh
 src/installer/lib/finish.sh
 src/installer/main.sh

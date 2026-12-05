@@ -38,7 +38,9 @@ mkdir -p "$CADGER_STATE_DIR/data/demo/QUANT-X" "$CADGER_STATE_DIR/data/gguf"
 printf 'x' > "$CADGER_STATE_DIR/data/demo/QUANT-X/weights.bin"
 
 t_begin "version and help"
-assert_contains "$("$CLI" version)" 'cadger 0.1.0' "version is stamped into the artifact"
+# Read ./version rather than a literal: a hardcoded version makes every release fail
+# its own test suite, which is exactly what happened when this file went to 0.1.1.
+assert_contains "$("$CLI" version)" "cadger $(cat version)" "version is stamped into the artifact"
 assert_contains "$("$CLI" help)" 'cadger fetch' "help lists the commands"
 assert_contains "$("$CLI" help)" 'cadger doctor' "help lists the diagnostics"
 "$CLI" nonsense >/dev/null 2>&1

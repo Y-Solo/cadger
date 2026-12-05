@@ -99,14 +99,22 @@ The installer explains each step, checks your hardware, and — at the end — p
 a ready-to-paste prompt for the agent on your always-on machine (see
 *Connect your agent* below).
 
-It **asks two questions**, because the person installing is the one who can
+It **asks three questions**, because the person installing is the one who can
 answer them:
 
 1. **Which engine** the background session should run (`llamacpp` by default).
 2. **After how many seconds of inactivity** the PC should power itself off
    (`0` = never).
+3. **Whether to download a model now.** The chosen engine's descriptor suggests one
+   — `Qwen3.6-35B-A3B-UD-IQ4_XS.gguf`, 17.7 GB — and the install fetches it from
+   **ModelScope** (~70 MB/s measured here, where Hugging Face served the same bytes
+   at ~2-3 MB/s: four minutes against two hours) after checking it against the
+   sha256 the source publishes. Say no and nothing is missing: the engine downloads
+   its own default on first start, and the closing message prints the exact command
+   to run when you want the big one.
 
-Both can be changed later without root. For unattended installs, answer them up
+The first two can be changed later without root, and the model can be swapped at any
+time with `cadger pull` / `cadger fetch`. For unattended installs, answer them up
 front:
 
 ```
@@ -121,6 +129,8 @@ sudo ./install.sh [options]
                           (0 = never). Asked interactively when omitted
   --poweroff-backend B    auto (default) | polkit | none
   --no-wol                do not configure Wake-on-LAN
+  --download-model        download the model this engine suggests, without asking
+  --no-download-model     never ask about the model (what --yes does)
   --yes                   unattended: never ask a question
   --dry-run               detect everything, change nothing
   -h, --help
@@ -128,7 +138,9 @@ sudo ./install.sh [options]
 
 `--dry-run` detects and reports what it would do — hardware, GPU, network,
 image — and changes nothing. `--no-wol` skips the Wake-on-LAN step;
-`--yes` answers every question with its default and never blocks.
+`--yes` answers every question with its default and never blocks. Its default for the
+model question is **no**: an unattended install must not decide to move 17 GB for you —
+add `--download-model` to fetch it without being asked.
 
 ## Connect your agent
 
@@ -213,8 +225,9 @@ cadger rm <name>               # delete a stored model (asks first)
 
 The reference is interpreted by the active engine: `family/size` (e.g.
 `qwen36/UD-Q3_K_M`) for a catalogue engine, `repo[:quant]` (e.g.
-`ggml-org/Qwen3-0.6B-GGUF:Q8_0`) for Hugging Face. The engine downloads on its
-first start; switching takes effect without a reboot.
+`ggml-org/Qwen3-0.6B-GGUF:Q8_0`) for Hugging Face, or `file:<file.gguf>` for a file
+already in the shared folder. The engine downloads on its first start; switching
+takes effect without a reboot.
 
 ### When a download crawls
 
@@ -235,10 +248,20 @@ model that fails much later:
   command again and it continues where it stopped.
 - **Never duplicated** — each attempt is verified before it is appended, so a
   transient failure plus a retry cannot write the same range twice.
-- **Verified when the source allows it** — the file is checked against the
-  sha256 the source publishes (Hugging Face's LFS ETag). When the source
-  publishes no hash, `cadger fetch` says so rather than pretending it verified
-  anything.
+- **Verified, or it says it could not be** — the file is checked against the sha256
+  the source publishes (Hugging Face's LFS ETag), or against the one you pass with
+  `--sha256`. That hash is the file's *content*, identical on every source, which is
+  what makes a fast third-party mirror safe to use: a mirror that served different
+  bytes fails verification instead of quietly poisoning the store. With no hash
+  available, `cadger fetch` says so rather than pretending it verified anything.
+
+When the plain route is slow, point it at a mirror — the URL form takes any source:
+
+```bash
+CADGER_HF_HOST=https://hf-mirror.com cadger fetch <repo>[:quant]   # a Hugging Face mirror
+cadger fetch --url https://modelscope.cn/models/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/master/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf \
+             --name Qwen3.6-35B-A3B-UD-IQ4_XS.gguf --sha256 649d7508507b84638732c4f52c24c8b15843c6dca2f3ff793ae07c14a67ebbb3
+```
 
 ## Testing / comparing
 

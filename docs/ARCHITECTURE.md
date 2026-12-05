@@ -66,7 +66,8 @@ endpoints the remote client does.
 ## The path of a model change
 
 A model is one opaque reference string interpreted by the active engine
-(`family/size` for a catalogue engine, `repo[:quant]` for Hugging Face, or
+(`family/size` for a catalogue engine, `repo[:quant]` for Hugging Face, `--url` for
+any other source, or
 `file:<name.gguf>` for something already fetched). There are two ways to set it, and
 they write the **same file**:
 

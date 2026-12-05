@@ -43,11 +43,20 @@ An interrupted fetch keeps what it already has: run the same command again and i
 resumes where it stopped. The file is verified against the hash published by the
 source when there is one.
 
-The source is Hugging Face. When that route is slow, point it at a mirror: the
-whole path changes, and a mirror is often several times faster.
+The source is Hugging Face. When that route is slow, point it at a mirror: the whole
+path changes and a mirror is often ten to thirty times faster. Measured from a home
+connection, the same 17.7 GB file: ~2-3 MB/s from Hugging Face, ~70 MB/s from
+ModelScope — four minutes instead of two hours.
 
   CADGER_HF_HOST=https://hf-mirror.com cadger fetch <repo>[:quant]
   CADGER_FETCH_PARTS=4 cadger fetch <repo>[:quant]     # for a CDN that refuses 6
+
+What makes a third-party mirror safe to use is --sha256: it is the file's content
+hash, identical on every source, so a mirror that served something else fails
+verification instead of quietly poisoning your model store.
+
+  cadger fetch --url https://modelscope.cn/models/<org>/<name>/resolve/master/<file>.gguf \
+               --name <file>.gguf --sha256 <hash>
 EOF
 }
 

@@ -13,6 +13,8 @@
 # shellcheck disable=SC2034
 USE_WOL=auto
 IDLE_TIMEOUT_ARG=""
+MODEL_CHOICE_ARG=""      # --download-model / --no-download-model, when asked that way
+MODEL_CHOICE=no          # what the question (or the flags) decided
 DRY_RUN=0
 
 installer_usage() {
@@ -30,6 +32,9 @@ Options:
   --idle-timeout SECONDS  power off after SECONDS idle, with nobody logged in
                           (0 = never). Asked interactively when omitted
   --poweroff-backend B    auto (default) | polkit | none
+  --download-model        download the model this engine suggests, no question
+                          (a large file: ~17 Go for the shipped suggestion)
+  --no-download-model     never ask about the model (the default when --yes)
   --no-wol                do not configure Wake-on-LAN
   --yes                   unattended: never ask a question
   --dry-run               detect everything, change nothing
@@ -54,6 +59,8 @@ installer_parse_args() {
             --idle-timeout=*) IDLE_TIMEOUT_ARG="${1#*=}"; shift ;;
             --poweroff-backend)   POWEROFF_BACKEND="${2:-}"; shift 2 ;;
             --poweroff-backend=*) POWEROFF_BACKEND="${1#*=}"; shift ;;
+            --download-model)    MODEL_CHOICE_ARG=yes; shift ;;
+            --no-download-model) MODEL_CHOICE_ARG=no; shift ;;
             --no-wol)         USE_WOL=no; shift ;;
             --yes|-y)         ANSWER_ALL=1; shift ;;
             --dry-run)        DRY_RUN=1; shift ;;
@@ -64,6 +71,10 @@ installer_parse_args() {
     case "$IDLE_TIMEOUT_ARG" in
         '') : ;;
         *[!0-9]*) cadger_die "--idle-timeout takes a whole number of seconds" ;;
+    esac
+    case "${MODEL_CHOICE_ARG:-}" in
+        ''|yes|no) : ;;
+        *) cadger_die "--download-model/--no-download-model take no value" ;;
     esac
     case "${POWEROFF_BACKEND:-auto}" in
         auto|polkit|none) : ;;
@@ -91,8 +102,9 @@ installer_intro() {
    1. Look at this machine (podman, GPU, driver, network) and say what is missing
    2. Create a small dedicated service account named "llm"
    3. Install two container services that run as that account - isolated
-   4. Leave you a tiny helper so you can pick models later, with no root
-   5. Print a ready-to-paste prompt for the agent on your always-on machine
+   4. Offer to download a model for you (optional, and it can be skipped)
+   5. Leave you a tiny helper so you can pick models later, with no root
+   6. Print a ready-to-paste prompt for the agent on your always-on machine
 
   On this machine it writes:
     - one polkit rule in /etc      (the only privilege grant: idle power-off)
@@ -177,6 +189,9 @@ installer_main() {
     [ "$USE_WOL" = no ] && log_step "Wake-on-LAN: skipped on request" || installer_setup_wol
 
     if [ "$DRY_RUN" = 1 ]; then
+        if [ -n "$(installer_suggestion SUGGEST_FILE)" ]; then
+            log_step "model: the install would offer to download $(installer_suggestion SUGGEST_FILE) ($(installer_human_size "$(installer_suggestion SUGGEST_SIZE)") from $(installer_url_host "$(installer_suggestion SUGGEST_URL)")) — --download-model to skip the question"
+        fi
         log_step "Dry run: nothing was changed."
         installer_print_prompt
         return 0
@@ -185,6 +200,7 @@ installer_main() {
     installer_ensure_account
     installer_ensure_group
     installer_ask_timeout
+    installer_ask_model
     installer_ensure_state
     installer_write_settings
     installer_deploy_env
@@ -193,6 +209,9 @@ installer_main() {
     installer_build_images
     installer_install_polkit
     installer_install_tools
+    # Before the services start: the engine must find the model already referenced,
+    # or it would begin downloading its own default while we download this one.
+    installer_fetch_model
     installer_start_services
     installer_print_closing
     installer_print_prompt

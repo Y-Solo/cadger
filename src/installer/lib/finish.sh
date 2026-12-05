@@ -97,6 +97,16 @@ EOF
 }
 
 installer_print_closing() {
+    # What the model situation is, in one line the human can act on: downloaded and
+    # selected, or still to be chosen.
+    local model_line
+    if [ "${MODEL_CHOICE:-no}" = yes ]; then
+        model_line="$(installer_suggestion SUGGEST_FILE)  (downloaded, and selected for the engine)"
+    elif [ -n "$(installer_suggestion SUGGEST_FILE)" ]; then
+        model_line="none yet — 'cadger pull <model>', or the command printed above"
+    else
+        model_line="none yet — 'cadger pull <model>'"
+    fi
     cat <<EOF
 
 ${C_OK}  +-------------------------------------------------------------+${C_OFF}
@@ -126,6 +136,7 @@ ${C_OK}  +-------------------------------------------------------------+${C_OFF}
   Logs        : cadger logs
   Environment : $CADGER_ENV_DIR/cadger.env (container settings, 0600)
   State       : $CADGER_STATE_DIR (one directory; 'cadger uninstall' removes it)
+  Model       : ${model_line}
   Uninstall   : cadger uninstall   (or: sudo $CADGER_UNINSTALL_PATH)
 
 EOF
