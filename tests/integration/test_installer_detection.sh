@@ -83,6 +83,14 @@ wol="$(installer_setup_wol 2>&1)"
 assert_contains "$wol" "[dry-run]" "Wake-on-LAN announces the nmcli change"
 assert_eq '' "$(find "$T/root" -mindepth 1 2>/dev/null)" "the dry run wrote nothing"
 cdi="$(CADGER_STATE_DIR=/nonexistent installer_ensure_cdi "615.78.08" 2>&1)"
-assert_contains "$cdi" "[dry-run]" "the CDI step announces the file it would write"
+# Branching on the environment is the point: a runner has no nvidia-ctk, so the step
+# stops on its missing-tool warning BEFORE it could announce anything - which is
+# correct behaviour, and an assertion that assumed the tool was there proved nothing.
+assert_eq '' "$(find "$T/root" -mindepth 1 2>/dev/null)" "the CDI step wrote nothing either"
+if command -v nvidia-ctk >/dev/null 2>&1; then
+    assert_contains "$cdi" "[dry-run]" "with nvidia-ctk, it announces the file it would write"
+else
+    assert_contains "$cdi" "nvidia-ctk" "without nvidia-ctk, it says so instead of writing"
+fi
 
 t_summary
