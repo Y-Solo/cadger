@@ -45,6 +45,10 @@ Runtime:
   cadger logs                   follow the engine + controller log
   cadger restart                restart the engine and controller (needs root)
   cadger uninstall [--keep-data]  remove cadger from this PC (needs root)
+
+The other machine (paste into the agent that will use this PC):
+  cadger prompt                 print the setup task for the agent, with this PC's
+                                address, MAC, endpoints and idle timeout
   cadger version | help
 EOF
 }
