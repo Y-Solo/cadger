@@ -50,6 +50,9 @@ else
     t_fail "the fetched file is identical to the source"
 fi
 assert_contains "$(cat "$T/out")" 'sha256 verified' "the checksum was verified, and it said so"
+# A fetched file is a model the machine HAS: it must land in the list a remote agent
+# is offered, or the agent sees a model list that omits the only file on disk.
+assert_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'file:model.gguf' "the fetched file was registered as a model"
 N_RANGES="$(grep -c 206 "$T/log")"
 assert_eq '3' "$N_RANGES" "three range requests were made (one per part)"
 
