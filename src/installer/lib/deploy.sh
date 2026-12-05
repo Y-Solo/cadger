@@ -74,7 +74,17 @@ installer_render_quadlets() {
 installer_deploy_build_context() {
     log_step "Build contexts (owned by $CADGER_LLM_USER)"
     local ctl="$CADGER_BUILD_DIR/controller" sup="$CADGER_BUILD_DIR/supervisor"
+    # The build directory FIRST, as a TARGET of this command rather than as a leading
+    # component of a deeper path: 'install -d' applies -o/-g to the directory it is
+    # given, NOT to the parents it creates on the way there. Relying on that left a
+    # root-owned 'build/' inside the account's own environment, so the account could
+    # not clone the engine sources into it - "cannot create work tree ...
+    # Permission denied" - while every other step of the install worked fine.
+    run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_BUILD_DIR"
     run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$ctl" "$sup"
+    # Repair a machine installed by the broken order above. Harmless when it is
+    # already right, and it is what lets a re-run get past a first run's failure.
+    run chown -R "$CADGER_LLM_USER:$CADGER_LLM_USER" "$CADGER_BUILD_DIR"
     run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/supervisor/MANIFEST" --base "$SELF" \
         --out "$CADGER_BUILD_DIR/supervisor/supervise.sh" --syntax sh --shebang '#!/bin/sh'
     run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
