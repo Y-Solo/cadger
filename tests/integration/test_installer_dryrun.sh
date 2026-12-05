@@ -8,7 +8,6 @@
 # the real prompt builder — everything except the writes.
 . "$(dirname "$0")/../lib/assert.sh"
 cd "$(dirname "$0")/../.." || exit 2
-T="$(t_tmpdir)"
 # A clean environment: the installer must be tested with the paths it computes
 # itself, not with whatever the caller happened to export.
 unset CADGER_STATE_DIR CADGER_ENV_DIR CADGER_ROOT CADGER_DESCRIPTORS_DIR CADGER_ENGINES_DIR 2>/dev/null || true

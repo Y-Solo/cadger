@@ -120,7 +120,6 @@ fetch_part() {  # fetch_part URL PARTS_DIR INDEX CHUNK SIZE HAVE
 
 cmd_fetch() {
     local repo="" quant="" url="" name="" sha="" parts="${CADGER_FETCH_PARTS:-6}" force=0
-    local -a pass_sha=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --parts)  parts="${2:-6}"; shift 2 ;;

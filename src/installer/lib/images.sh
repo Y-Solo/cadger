@@ -39,7 +39,7 @@ installer_resolve_build_ref() {  # installer_resolve_build_ref REF
 
 # The engine's resolved, PINNED image for this machine ("" when it must be built).
 installer_resolve_engine_image() {
-    local img flavor digest keys key
+    local img flavor digest key
     if [ -n "${ENGINE_IMAGE_OVERRIDE:-}" ]; then printf '%s' "$ENGINE_IMAGE_OVERRIDE"; return 0; fi
     img="$(engine_get "$ENGINE" IMAGE)"
     [ -n "$img" ] || return 0

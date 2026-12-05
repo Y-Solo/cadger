@@ -66,13 +66,25 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 
 # --- runtime names (one source of truth: the installer, the CLI and the
 #     diagnostics all spell them the same way) --------------------------------
+# Every name below is read by OTHER parts of the same assembled program (the CLI,
+# the installer, the diagnostics, the templates). shellcheck cannot follow that, so
+# each declaration carries the disable — and a variable that is genuinely unused
+# anywhere else is still reported as dead.
+# shellcheck disable=SC2034
 CADGER_CONTROLLER_UNIT=cadger-controller.service
+# shellcheck disable=SC2034
 CADGER_LLM_UNIT=cadger-llm.service
+# shellcheck disable=SC2034
 CADGER_TRY_UNIT=cadger-try.service
+# shellcheck disable=SC2034
 CADGER_CONTROLLER_CONTAINER=cadger-controller
+# shellcheck disable=SC2034
 CADGER_LLM_CONTAINER=cadger-llm
+# shellcheck disable=SC2034
 CADGER_TRY_CONTAINER=cadger-try
+# shellcheck disable=SC2034
 CADGER_LLM_IMAGE=localhost/cadger-llm:latest
+# shellcheck disable=SC2034
 CADGER_CONTROLLER_IMAGE=localhost/cadger-controller:latest
 
 # --- defaults for values that live in the config files ----------------------

@@ -190,6 +190,8 @@ cmd_try() {
     E_ENGINE="$engine"
     render_vars_for "$engine" "$ref"
     E_PORT="$(engine_get "$engine" PORT)"; E_PORT="${E_PORT:-$CADGER_LLM_PORT_DEFAULT}"
+    # Read by render() just below: the interface, not a dead assignment.
+    # shellcheck disable=SC2034
     R_PORT="$E_PORT"
 
     E_IMAGE="$(engine_image "$engine")"

@@ -79,6 +79,11 @@ engine_image() {  # engine_image NAME
     printf '%s' "$img"
 }
 
+# The R_* variables below are the interface between render_vars_for() and
+# render(): one fills them, the other reads them, and shellcheck cannot follow
+# that across functions. Everything else in this file stays checked.
+# shellcheck disable=SC2034
+#
 # The FLAVOR_* keys to try, best match first. Reading a *list* is what makes a
 # machine with no exact match degrade to the generic flavor of its vendor
 # instead of silently falling through to another vendor's image (an AMD card
@@ -153,7 +158,7 @@ render_vars_for() {  # render_vars_for ENGINE REF
     R_REF="$ref"
     R_FAMILY="${ref%%/*}"; R_MODEL="${ref#*/}"
     [ "$R_MODEL" = "$ref" ] && R_MODEL=""
-    R_NAME= R_PATH=
+    R_NAME='' R_PATH=''
     case "$ref" in
         file:*) R_NAME="${ref#file:}"; R_PATH="/data/gguf/$R_NAME" ;;
     esac
@@ -174,5 +179,7 @@ render_vars_for() {  # render_vars_for ENGINE REF
     # upstream, and then the running code would no longer be the compiled one.
     R_ENGINE_REF="$(engine_built_get "$engine" ref)"
     R_COMMIT="$(engine_built_get "$engine" commit)"
+    # Word splitting is wanted: gpu_flavor_keys prints one candidate per line.
+    # shellcheck disable=SC2046
     R_FLAVOR="$(engine_get_first "$engine" $(gpu_flavor_keys "$engine"))"
 }

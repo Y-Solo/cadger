@@ -17,12 +17,11 @@
 
 doctor_usage() {
     cat <<'EOF'
-cadger doctor [--root] [--fix] [--quiet]
+cadger doctor [--root] [--fix]
 
   --root    also run the checks that need root (service state, podman storage…)
   --fix     repair what can be repaired: GPU CDI specification, Wake-on-LAN,
             permissions of the shared state files
-  --quiet   only print the summary
 EOF
 }
 
@@ -45,7 +44,6 @@ doctor_fix() {
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
         if command -v nvidia-ctk >/dev/null 2>&1; then
             local drv; drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')"
-            local uid; uid="$(id -u "$CADGER_LLM_USER")"
             run install -d -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_LLM_HOME/.config/cdi"
             if run_as_llm nvidia-ctk cdi generate --output="$CADGER_LLM_HOME/.config/cdi/nvidia.yaml"; then
                 kv_set "$CADGER_STATE_DIR/gpu.driver" "$(printf '%s' "$drv")" 0644 >/dev/null 2>&1 || \
@@ -93,12 +91,10 @@ doctor_fix() {
 }
 
 cmd_doctor() {
-    local quiet=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --root)   DOCTOR_WANT_ROOT=1; shift ;;
             --fix)    DOCTOR_WANT_FIX=1; shift ;;
-            --quiet)  quiet=1; shift ;;
             -h|--help) doctor_usage; return 0 ;;
             *) cadger_die "unknown option: $1 (see: cadger doctor --help)" ;;
         esac

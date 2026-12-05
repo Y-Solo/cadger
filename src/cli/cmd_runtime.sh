@@ -14,7 +14,6 @@
 # endpoints, and a human can read them too. JSON in, JSON out — no reformatting
 # that could hide a field.
 cmd_status() {
-    local port; port="$(api_port)"
     printf 'controller: '
     if api_health 3; then printf 'up\n'; else printf 'DOWN\n'; fi
     printf 'endpoint  : %s\n' "$(api_base)"

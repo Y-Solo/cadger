@@ -222,6 +222,10 @@ doctor_check_engines() {
         local ph
         for ph in $(grep -v -e '^#' -e '^IMAGE=' "$(engine_conf "$n")" 2>/dev/null \
                     | grep -o '{[a-z_]*}' | sort -u); do
+            # The surrounding spaces make this a pattern match, and SC2194 cannot
+            # tell that from a typo: it is the standard way to match a word in a
+            # case statement.
+            # shellcheck disable=SC2194
             case " {ref} {family} {model} {name} {path} {context} {kv} {vision} {store} \
                    {port} {gguf} {engine_ref} {commit} {flavor} {cuda_arch} " in
                 *" $ph "*) : ;;
@@ -301,6 +305,9 @@ doctor_check_wol() {
     doctor_section "8. wake on demand"
     local iface mac
     iface="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
+    # A glob rather than 'ls | grep': an interface name is a file name, and one
+    # may contain characters ls would escape.
+    # shellcheck disable=SC2010
     [ -n "$iface" ] || iface="$(ls /sys/class/net | grep -vE '^lo$' | head -1)"
     mac="$(cat "/sys/class/net/${iface}/address" 2>/dev/null)"
     doctor_ok "interface $iface, MAC ${mac:-unknown}"

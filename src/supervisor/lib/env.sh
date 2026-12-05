@@ -44,7 +44,7 @@ read_user_env() {
     for k in $USER_KEYS; do unset "$k"; done
     USER_KEYS=""
     [ -r "$CADGER_ENGINE_ENV" ] || return 0
-    line= k= v=
+    line='' k='' v=''
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
         k=${line%%=*}; v=${line#*=}

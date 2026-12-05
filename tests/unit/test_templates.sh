@@ -20,8 +20,13 @@ export CADGER_ENV_DIR="$T/env"
 # shellcheck source=/dev/null
 . src/shell/engine.sh
 # The installer's substitution table (it needs $SELF, like install.sh sets it).
+# installer_subst() reads these three; shellcheck cannot follow that into the
+# sourced library, so each carries the disable.
+# shellcheck disable=SC2034
 SELF="$(pwd)"
+# shellcheck disable=SC2034
 PROXY_PORT=8081
+# shellcheck disable=SC2034
 LLM_PORT=8080
 # shellcheck source=/dev/null
 . src/installer/lib/deploy.sh
@@ -88,6 +93,8 @@ t_begin "no placeholder in a descriptor is unknown to the renderer"
 # document it, and {flavor}/{digest} on the IMAGE line belong to the image
 # resolver, not to render().
 for ph in $(grep -v -e '^#' -e '^IMAGE=' engines/*.conf | grep -o '{[a-z_]*}' | sort -u); do
+    # The surrounding spaces make this a pattern match; SC2194 reads it as a typo.
+    # shellcheck disable=SC2194
     case " {ref} {family} {model} {name} {path} {context} {kv} {vision} {store}            {port} {gguf} {engine_ref} {commit} {flavor} {cuda_arch} " in
         *" $ph "*) t_ok "known placeholder $ph" ;;   # IMAGE-only ones are excluded above
         *) t_fail "unknown placeholder $ph" ;;

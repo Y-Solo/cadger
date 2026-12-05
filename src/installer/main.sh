@@ -8,6 +8,9 @@
 # =============================================================================
 # shellcheck shell=bash
 
+# These are read by the other installer parts (account.sh, deploy.sh, images.sh,
+# finish.sh), which are assembled next to this one: shellcheck cannot follow that.
+# shellcheck disable=SC2034
 USE_WOL=auto
 IDLE_TIMEOUT_ARG=""
 DRY_RUN=0

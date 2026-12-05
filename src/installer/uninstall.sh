@@ -15,7 +15,6 @@
 # =============================================================================
 set -uo pipefail
 
-SELF="$(cd "$(dirname "$0")" && pwd)"
 LLM_USER=llm
 LLM_HOME="/home/$LLM_USER"
 GROUP=cadger

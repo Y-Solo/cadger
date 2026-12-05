@@ -88,8 +88,10 @@ installer_check_requirements() {
     fi
 }
 
-# GPU detection and its consequence: which image flavor to use, which CUDA arch
-# to compile for, and whether a CDI specification exists.
+# GPU detection and its consequence: which CUDA architecture to compile for, and
+# whether a CDI specification exists. Which IMAGE FLAVOR fits is not decided here:
+# the image resolver asks gpu_flavor_keys() per engine, because a descriptor
+# defines its own flavor names.
 #
 # The CDI specification is generated INTO THE SERVICE ACCOUNT'S HOME, not /etc.
 # podman reads a user's ~/.config/cdi as well as /etc/cdi, so this needs no root
@@ -97,26 +99,16 @@ installer_check_requirements() {
 # the immutable OS updates the driver.
 installer_detect_gpu() {
     log_step "Detecting the GPU"
-    GPU_FLAVOR_KEY="FLAVOR_DEFAULT"
     CUDA_ARCH="$(gpu_cuda_arch)"
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
         local drv
         drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')"
-        GPU_FLAVOR_KEY="$(gpu_flavor_keys "" | head -1)"
-        [ "${drv%%.*}" -ge 580 ] 2>/dev/null && GPU_FLAVOR_KEY="FLAVOR_NVIDIA_580" || GPU_FLAVOR_KEY="FLAVOR_NVIDIA"
         log_ok "NVIDIA driver ${drv:-unknown} (compute capability ${CUDA_ARCH})"
         installer_ensure_cdi "$drv"
     elif command -v rocminfo >/dev/null 2>&1; then
         local gfx; gfx="$(rocminfo 2>/dev/null | grep -oE 'gfx[0-9]+' | head -1)"
-        case "$gfx" in
-            gfx120*) GPU_FLAVOR_KEY="FLAVOR_AMD_RDNA4" ;;
-            gfx115*) GPU_FLAVOR_KEY="FLAVOR_AMD_STRIX" ;;
-            gfx11*)  GPU_FLAVOR_KEY="FLAVOR_AMD_RDNA3" ;;
-            *)       GPU_FLAVOR_KEY="FLAVOR_AMD" ;;
-        esac
         log_ok "AMD GPU detected (${gfx:-unknown})"
     elif [ -d /dev/dri ]; then
-        GPU_FLAVOR_KEY="FLAVOR_INTEL"
         log_warn "Intel or unknown GPU: the engine's generic flavor will be used"
     else
         log_warn "no supported GPU detected — the engine's default flavor will be used"
@@ -126,13 +118,12 @@ installer_detect_gpu() {
 # Generate the GPU's CDI specification if it is missing or stale, as the service
 # account (so it lands in ITS home) and with no root change to the OS.
 installer_ensure_cdi() {  # installer_ensure_cdi DRIVER_VERSION
-    local drv="$1" spec="$CADGER_LLM_HOME/.config/cdi/nvidia.yaml" recorded=""
+    local drv="$1" spec="$CADGER_LLM_HOME/.config/cdi/nvidia.yaml"
     if ! command -v nvidia-ctk >/dev/null 2>&1; then
         log_warn "nvidia-ctk (NVIDIA Container Toolkit) is missing: the engine could not see the GPU."
         log_warn "Hint: $(installer_pkg_hint nvidia-container-toolkit)"
         return 0
     fi
-    [ -f "$spec" ] && recorded="$(cat "$spec" 2>/dev/null)"
     if [ -f "$spec" ] && [ -r "$CADGER_STATE_DIR/gpu.driver" ] \
        && [ "$(cat "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null)" = "$drv" ]; then
         log_ok "GPU CDI specification is current ($spec)"
@@ -157,6 +148,7 @@ installer_ensure_cdi() {  # installer_ensure_cdi DRIVER_VERSION
 # route, its address, and its MAC (for Wake-on-LAN and for the setup prompt).
 installer_detect_network() {
     PC_IFACE="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
+    # shellcheck disable=SC2010  # a glob loop would be longer than this one-liner
     [ -n "${PC_IFACE:-}" ] || PC_IFACE="$(ls /sys/class/net 2>/dev/null | grep -vE '^lo$' | head -1)"
     PC_IP="$(ip -4 -o addr show dev "$PC_IFACE" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"
     PC_MAC="$(cat "/sys/class/net/${PC_IFACE}/address" 2>/dev/null || true)"

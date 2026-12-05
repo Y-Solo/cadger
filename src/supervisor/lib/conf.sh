@@ -11,6 +11,12 @@
 # first in MANIFEST: the other parts reference the paths below.
 # =============================================================================
 # shellcheck shell=sh
+# The variables this file sets are the supervisor's configuration, read by the
+# other parts assembled next to it (render.sh, engine.sh, main.sh) and by the
+# engine command itself. shellcheck analyses this part on its own and cannot see
+# those uses, so SC2034 is off for the whole file — which is also why the parsing
+# lives here, in one place, instead of being spread over the parts that read it.
+# shellcheck disable=SC2034
 
 # --- where things are --------------------------------------------------------
 : "${CADGER_CTRL:=/ctrl}"        # shared control dir (models.conf, engines/, ...)
@@ -21,7 +27,11 @@
 CADGER_MODELS_CONF="$CADGER_CTRL/models.conf"
 CADGER_SETTINGS_CONF="$CADGER_CTRL/settings.conf"
 CADGER_ENGINES_DIR="$CADGER_CTRL/engines"
+# Read by flags.sh and main.sh: the two flags are what tells the supervisor
+# whether the GPU is available.
+# shellcheck disable=SC2034
 CADGER_STOP_FLAG="$CADGER_CTRL/stop"
+# shellcheck disable=SC2034
 CADGER_TRY_FLAG="$CADGER_CTRL/try"
 CADGER_ENGINE_ENV="$CADGER_CTRL/engine.env"
 
@@ -37,13 +47,21 @@ desc() {
 # cadger_read_settings — ENGINE=... plus the few values that come from
 # settings.conf instead of the descriptor ({port}, {flavor}, {cuda_arch}).
 # Each is left empty when the file does not set it, so a caller can fall back.
+# ENGINE, PORT, FLAVOR and CUDA_ARCH are read by other parts of the assembled
+# supervisor (render.sh fills the {port}, {flavor} and {cuda_arch} placeholders
+# with them, engine.sh falls back to the descriptor for PORT). shellcheck cannot
+# follow that across parts, so each assignment carries the disable.
 cadger_read_settings() {
+    # shellcheck disable=SC2034
     ENGINE=""
+    # shellcheck disable=SC2034
     PORT=""
+    # shellcheck disable=SC2034
     FLAVOR=""
+    # shellcheck disable=SC2034
     CUDA_ARCH=""
     if [ -r "$CADGER_SETTINGS_CONF" ]; then
-        k= v=
+        k='' v=''
         while IFS='=' read -r k v || [ -n "$k" ]; do
             case "$k" in
                 ENGINE)    ENGINE=$v ;;
@@ -62,9 +80,9 @@ cadger_read_settings() {
 # the values the {placeholders} are filled with. No file, no crash: the
 # descriptor's own defaults then apply.
 cadger_read_models() {
-    REF= FAMILY= MODEL= CONTEXT= KV= VISION=
+    REF='' FAMILY='' MODEL='' CONTEXT='' KV='' VISION=''
     if [ -r "$CADGER_MODELS_CONF" ]; then
-        k= v=
+        k='' v=''
         while IFS='=' read -r k v || [ -n "$k" ]; do
             case "$k" in
                 REF)     REF=$v ;;
@@ -80,7 +98,7 @@ cadger_read_models() {
     [ -n "$REF" ] || REF="$FAMILY/$MODEL"
     # "file:<name>" -> a .gguf already in the shared folder (see the CLI's fetch).
     # {name} is the bare file name, {path} the absolute path inside the store.
-    FNAME= FPATH=
+    FNAME='' FPATH=''
     case "$REF" in
         file:*) FNAME=${REF#file:}; FPATH="$CADGER_STORE/gguf/$FNAME" ;;
     esac

@@ -34,7 +34,12 @@ start_engine() {
     cadger_log "environment from descriptor:$ENVV"
     cadger_log "environment from engine.env:${USER_KEYS:- <none>}"
 
-    [ -n "$WORKDIR" ] && cd "$WORKDIR" 2>/dev/null
+    # The workdir is where the engine expects to run (a source checkout, say).
+    # A missing one is worth saying out loud: the engine then runs wherever the
+    # container started, and its own error is the confusing kind.
+    if [ -n "$WORKDIR" ]; then
+        cd "$WORKDIR" 2>/dev/null || cadger_warn "cannot enter workdir $WORKDIR - running in $(pwd)"
+    fi
     # shellcheck disable=SC2086
     # ENVV is intentionally unquoted: it is a list of KEY=VALUE words for `env`.
     # engine.env keys are already exported, so `env` inherits them too.
