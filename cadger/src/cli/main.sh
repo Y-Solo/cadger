@@ -1,0 +1,92 @@
+# =============================================================================
+# src/cli/main.sh — the entry point: usage, dispatch, version.
+#
+# This is the LAST part of the assembled CLI (see src/cli/MANIFEST), which is why
+# the strict-mode setup is here: every function above it is a definition, and
+# nothing runs until the dispatch at the bottom of this file. A truncated copy of
+# the CLI therefore does nothing at all.
+# =============================================================================
+# shellcheck shell=bash
+
+usage() {
+    cat <<'EOF'
+CADGER - a local AI that borrows your gaming PC while you are not using it.
+
+Engines (what runs the model):
+  cadger engines                list the engines installed (one descriptor each)
+  cadger engine                 show the engine the background session uses
+  cadger engine <name>          switch it
+  cadger args                   what the engine receives, plus your extras
+  cadger arg KEY=VALUE          add or replace one setting
+  cadger arg -KEY               remove one
+
+Models:
+  cadger pull <model>           download and switch model (e.g. inkling-2-mini/SQ-10)
+  cadger current                show the active engine + model
+  cadger ls                     what is stored on disk (with sizes)
+  cadger rm <name>              delete a stored model (asks first)
+
+Slow downloads (a single connection is often capped):
+  cadger fetch <repo>[:quant]   pull a .gguf into the shared folder, in parallel
+                                then: cadger try --engine llamacpp file:<name.gguf>
+
+Testing (no root, in YOUR session, on the GPU):
+  cadger try [<model>]          run the active engine on a model, in your session
+  cadger try --engine <name>    run another engine (compare them one after another)
+  cadger try --env KEY=VALUE    any engine setting, repeatable (sweep the configs)
+  cadger try --stop             stop the test instance
+
+Runtime:
+  cadger status                 controller health + models (JSON)
+  cadger config                 the runtime settings (engine, idle timeout, clients)
+  cadger set idle <seconds>     power off after N seconds idle (0 = never)
+  cadger set clients <ip,ip>    addresses allowed to reach the API
+  cadger doctor                 check the whole installation (--root, --fix)
+  cadger logs                   follow the engine + controller log
+  cadger restart                restart the engine and controller (needs root)
+  cadger uninstall [--keep-data]  remove cadger from this PC (needs root)
+  cadger version | help
+EOF
+}
+
+# The CLI is installed with a bash shebang, and 'sh cadger' would be dash on
+# Debian and Ubuntu — where it would fail on the first array, deep inside a command.
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "cadger needs bash: run 'cadger' (its shebang) rather than 'sh cadger'." >&2
+    exit 1
+fi
+
+cadger_version() {
+    printf 'cadger %s\n' "${CADGER_VERSION:-@VERSION@}"
+}
+
+main() {
+    cadger_strict_mode
+    local cmd="${1:-help}"
+    [ $# -gt 0 ] && shift
+
+    case "$cmd" in
+        engines)  cmd_engines "$@" ;;
+        engine)   cmd_engine "$@" ;;
+        args)     cmd_args "$@" ;;
+        arg)      cmd_arg "$@" ;;
+        pull)     cmd_pull "$@" ;;
+        current)  cmd_current "$@" ;;
+        ls)       cmd_ls "$@" ;;
+        rm)       cmd_rm "$@" ;;
+        fetch)    cmd_fetch "$@" ;;
+        try)      cmd_try "$@" ;;
+        status)   cmd_status "$@" ;;
+        config)   cmd_config "$@" ;;
+        set)      cmd_set "$@" ;;
+        doctor)   cmd_doctor "$@" ;;
+        logs)     cmd_logs "$@" ;;
+        restart)  cmd_restart "$@" ;;
+        uninstall) cmd_uninstall "$@" ;;
+        version|--version) cadger_version ;;
+        help|-h|--help|'') usage ;;
+        *) cadger_die "unknown command: $cmd (try: cadger help)" ;;
+    esac
+}
+
+main "$@"

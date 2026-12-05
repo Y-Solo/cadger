@@ -100,11 +100,13 @@ installer_check_requirements() {
 installer_detect_gpu() {
     log_step "Detecting the GPU"
     CUDA_ARCH="$(gpu_cuda_arch)"
+    GPU_DRIVER=""
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
         local drv
         drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')"
+        GPU_DRIVER="$drv"
         log_ok "NVIDIA driver ${drv:-unknown} (compute capability ${CUDA_ARCH})"
-        installer_ensure_cdi "$drv"
+        installer_cdi_status "$drv"
     elif command -v rocminfo >/dev/null 2>&1; then
         local gfx; gfx="$(rocminfo 2>/dev/null | grep -oE 'gfx[0-9]+' | head -1)"
         log_ok "AMD GPU detected (${gfx:-unknown})"
@@ -115,8 +117,32 @@ installer_detect_gpu() {
     fi
 }
 
+# READ-ONLY: says what the CDI specification's state is. Kept apart from
+# installer_ensure_cdi() because that one WRITES, and writing into the service
+# account's home cannot happen before the account exists. Detection runs first, on a
+# machine that may have neither the account nor the state directory yet.
+installer_cdi_status() {  # installer_cdi_status DRIVER_VERSION
+    local drv="$1" spec="$CADGER_LLM_HOME/.config/cdi/nvidia.yaml"
+    command -v nvidia-ctk >/dev/null 2>&1 || {
+        log_warn "nvidia-ctk (NVIDIA Container Toolkit) is missing: the engine could not see the GPU."
+        log_warn "Hint: $(installer_pkg_hint nvidia-container-toolkit)"
+        return 0
+    }
+    if [ -f "$spec" ] && [ "$(cat "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null)" = "$drv" ]; then
+        log_ok "GPU CDI specification is current"
+    else
+        log_info "GPU CDI specification to generate for driver ${drv:-unknown}, once the service account exists"
+    fi
+}
+
 # Generate the GPU's CDI specification if it is missing or stale, as the service
 # account (so it lands in ITS home) and with no root change to the OS.
+#
+# Called from the MUTATION phase, after the account exists: installer_main runs it
+# right after the state directory is created. Calling it from detection is what broke
+# a fresh install — 'install -d -o llm' with no 'llm' account dies with "invalid
+# user", and only on a machine that had never had it (the dry run returned before the
+# line and could not say so).
 installer_ensure_cdi() {  # installer_ensure_cdi DRIVER_VERSION
     local drv="$1" spec="$CADGER_LLM_HOME/.config/cdi/nvidia.yaml"
     if ! command -v nvidia-ctk >/dev/null 2>&1; then

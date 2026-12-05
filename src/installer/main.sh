@@ -12,6 +12,7 @@
 # finish.sh), which are assembled next to this one: shellcheck cannot follow that.
 # shellcheck disable=SC2034
 USE_WOL=auto
+GPU_DRIVER=""             # filled by installer_detect_gpu, used by installer_ensure_cdi
 IDLE_TIMEOUT_ARG=""
 MODEL_CHOICE_ARG=""      # --download-model / --no-download-model, when asked that way
 MODEL_CHOICE=no          # what the question (or the flags) decided
@@ -114,7 +115,7 @@ installer_intro() {
   Wake-on-LAN is set on your existing NetworkManager profile, so no extra file is
   created. Uninstalling puts all of it back.
 
-  It asks two things: which engine the AI runs, and after how long of inactivity
+  It asks three things: which engine the AI runs, after how long of inactivity
   the PC should power itself off. Both can be changed later, without root.
 TXT
     printf '\n'
@@ -202,6 +203,9 @@ installer_main() {
     installer_ask_timeout
     installer_ask_model
     installer_ensure_state
+    # Now that the account AND the state directory exist, the CDI specification can
+    # be written where podman rootless will look for it.
+    installer_ensure_cdi "${GPU_DRIVER:-}"
     installer_write_settings
     installer_deploy_env
     installer_render_quadlets

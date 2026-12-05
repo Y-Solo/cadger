@@ -1,0 +1,84 @@
+#!/bin/sh
+# Integration test for 'cadger fetch': a real multi-part download against a real
+# HTTP server that answers ranges, with the resume path and the checksum check.
+#
+# What this covers, and why it is a test and not a paragraph: the fetcher's three
+# promises (resumable, never duplicated, verified when possible) are all about
+# failure, and failure is exactly what is hard to reason about by reading.
+. "$(dirname "$0")/../lib/assert.sh"
+cd "$(dirname "$0")/../.." || exit 2
+CLI=dist/cadger
+T="$(t_tmpdir)"
+
+# The payload: 300 KB of deterministic, non-repeating bytes.
+python3 - "$T/payload.bin" <<'EOF'
+import sys
+with open(sys.argv[1], "wb") as fh:
+    fh.write(bytes((i * 37 + (i >> 8) * 11) % 251 for i in range(300 * 1024)))
+EOF
+SRC_SHA="$(sha256sum "$T/payload.bin" | cut -d' ' -f1)"
+
+export CADGER_ROOT="$T/root"
+export CADGER_STATE_DIR="$T/state"
+export CADGER_ENV_DIR="$T/env"
+mkdir -p "$CADGER_STATE_DIR/data/gguf" "$CADGER_ENV_DIR"
+printf 'ENGINE=llamacpp\n' > "$CADGER_STATE_DIR/settings.conf"
+
+# The server announces itself on stdout; waiting for that line is the portable
+# way to know it is listening (no /dev/tcp, no ss, no sleep-and-hope).
+PORT=18731
+start_server() {   # start_server LOGFILE [--no-range]
+    python3 tests/lib/rangeserver.py "$T/payload.bin" "$PORT" "$1" ${2:-} > "$T/ready" 2>&1 &
+    SERVER=$!
+    i=0
+    while [ "$i" -lt 50 ] && ! grep -q '^ready' "$T/ready" 2>/dev/null; do
+        sleep 0.1; i=$((i + 1))
+        kill -0 "$SERVER" 2>/dev/null || break
+    done
+    grep -q '^ready' "$T/ready" 2>/dev/null
+}
+start_server "$T/log" || { echo "the test HTTP server did not start"; exit 1; }
+trap 'kill ${SERVER:-0} 2>/dev/null; t_cleanup' EXIT
+
+t_begin "a three-part download lands byte-for-byte"
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name model.gguf \
+    --parts 3 --sha256 "$SRC_SHA" > "$T/out" 2>&1
+assert_status 0 $? "fetch succeeded"
+if cmp -s "$T/payload.bin" "$CADGER_STATE_DIR/data/gguf/model.gguf"; then
+    t_ok "the fetched file is identical to the source"
+else
+    t_fail "the fetched file is identical to the source"
+fi
+assert_contains "$(cat "$T/out")" 'sha256 verified' "the checksum was verified, and it said so"
+N_RANGES="$(grep -c 206 "$T/log")"
+assert_eq '3' "$N_RANGES" "three range requests were made (one per part)"
+
+t_begin "a wrong checksum is refused, and nothing is installed"
+# A distinct name: the good file from the previous test must survive, because the
+# next test needs it to check the 'already fetched' shortcut.
+: > "$T/log"
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name bad.gguf \
+    --parts 3 --sha256 "0000000000000000000000000000000000000000000000000000000000000000" \
+    > "$T/out2" 2>&1
+assert_ne 0 $? "fetch failed"
+assert_no_file "$CADGER_STATE_DIR/data/gguf/bad.gguf" "no file was installed"
+assert_contains "$(cat "$T/out2")" 'checksum mismatch' "the reason is the checksum"
+
+t_begin "an existing file is not downloaded again"
+# Run against the range server, and BEFORE the no-range test restarts the server:
+# this is the shortcut a user hits by re-running the same command.
+: > "$T/log"          # the server appends here: empty it, so the count is ours
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name model.gguf --parts 3 > "$T/out4" 2>&1
+assert_status 0 $? "exit 0"
+assert_contains "$(cat "$T/out4")" 'already fetched' "it said so"
+assert_eq '0' "$(grep -c 206 "$T/log")" "and asked for nothing"
+
+t_begin "a mirror that ignores Range is detected, not stitched"
+kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null
+start_server "$T/log3" --no-range || { echo "the second server did not start"; exit 1; }
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name nr.gguf --parts 2 > "$T/out3" 2>&1
+assert_ne 0 $? "fetch failed loudly instead of producing a corrupt file"
+assert_no_file "$CADGER_STATE_DIR/data/gguf/nr.gguf" "nothing was installed"
+assert_contains "$(cat "$T/out3")" 'ignores range requests' "the reason is the mirror, and it is named"
+
+t_summary
