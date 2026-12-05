@@ -35,6 +35,11 @@ installer_url_host() {
 }
 
 # installer_ask_model — the third question. Sets MODEL_CHOICE to yes or no.
+#
+# ENGINE, MODEL_CHOICE_ARG and ANSWER_ALL are inputs, set by main.sh — the part
+# assembled AFTER this one, and by the other questions, which shellcheck cannot
+# follow: hence the per-function disable rather than a file-wide one.
+# shellcheck disable=SC2034
 installer_ask_model() {
     MODEL_CHOICE=no
     local file url why size

@@ -10,6 +10,11 @@
 # to move 17 GB) is exactly the one nobody runs by hand.
 #
 #   CADGER_TEST_NETWORK=1 bash tests/unit/test_suggestion.sh    # also HEAD the URLs
+# The globals the installer passes to the code under test (ENGINE, MODEL_CHOICE_ARG,
+# ANSWER_ALL, MODEL_CHOICE) are WRITTEN here and READ inside the sourced function that
+# consumes them, which the linter cannot follow. The file opts out of that one warning,
+# and the directive has to stand before the first command to cover the whole file.
+# shellcheck disable=SC2034
 . "$(dirname "$0")/../lib/assert.sh"
 cd "$(dirname "$0")/../.." || exit 2
 # shellcheck source=/dev/null
