@@ -108,6 +108,12 @@ How it behaves (please respect this design):
     powers itself off. That is intended: do not poll to keep it awake.
   * The catalogue above is served by the CONTROLLER, so it only exists while the PC
     is awake. That is why it must be cached (step 3) rather than consulted on demand.
+  * A cold start of this PC takes MINUTES: firmware POST, boot, then loading a model of
+    several gigabytes. The idle timeout above is not a startup budget - a wake needs its
+    own, generous one (step 5).
+  * GET ${api}/config reports the effective idle timeout ("idle_timeout"). Read it there
+    rather than assuming: the human can change it without root, and a client that keeps
+    its own copy will eventually be wrong about when this PC switches itself off.
   * The PC NEVER calls back. There is no handshake and no state exchange.
 
 What I want you to do. You MAY edit your own relay/orchestrator and restart its
@@ -125,10 +131,17 @@ service — that is expected, and you do not need to ask me first:
      the PC just to refresh a list. Wake it to serve a request, not to look.
   4. Point your provider's chat endpoint at ${api}/v1 (OpenAI-compatible); the model id
      is whatever the engine reports on the PC's own GET /v1/models.
-  5. Implement on-demand wake: if /health is unreachable, send the WoL packet, wait for
-     /health, then poll /v1/models until 200 (or your timeout => give up).
-  6. If you get "X-LLM-State: busy" (or a 503), stop and report that the PC is in
-     human use; do NOT retry in a loop.
+  5. Implement on-demand wake: if /health is unreachable, send the WoL packet, then WAIT.
+     Allow at least 300 s before giving up (see the cold start above), and keep a failed
+     wake RETRYABLE. Never arm a fixed "tried recently" delay BEFORE a wake is confirmed:
+     a retry that emits nothing is indistinguishable, from the outside, from a PC that
+     refuses to wake - which is the worst possible failure to hand back to a human. Once
+     /health answers, poll /v1/models until 200.
+  6. If you get "X-LLM-State: busy" (or a 503), stop retrying - but report it as a PAUSE,
+     never as a failure: the PC is up and a human has the GPU, which is the whole point
+     of this machine. "A human is at the PC" and "the PC did not come up" are different
+     diagnoses, and they must never look the same in what you show me; do not count busy
+     as an error.
   7. To change what the PC serves: POST /models/select with one of the pairs above.
   8. Do not implement any handshake or periodic state exchange with the PC.
 

@@ -58,6 +58,18 @@ assert_contains "$out" 'MAY edit your own relay' "explicit permission to act"
 assert_contains "$out" 'NEVER wake' "and the rule that listing must not cost electricity"
 assert_contains "$out" 'A reference is NOT a model id' "the file: translation rule"
 assert_contains "$out" 'PROVE it' "a verification step, not a claim of success"
+# The three lessons a real client paid for: a cold start is minutes, a failed wake must
+# stay retryable, and "a human is at the PC" is not "the PC did not come up".
+assert_contains "$out" 'takes MINUTES' "the prompt says how long a cold start takes"
+assert_contains "$out" 'at least 300 s' "and gives the wake its own budget"
+assert_contains "$out" 'RETRYABLE' "and forbids a delay armed before confirmation"
+assert_contains "$out" 'report it as a PAUSE' "busy is a pause, not a failure"
+# Two halves again: the sentence wraps, and a single-line needle against a wrapped
+# sentence is a test that can never pass (the third time this bit me, so it is now
+# asserted the way it renders).
+assert_contains "$out" '"the PC did not come up" are different' "the two failures are named"
+assert_contains "$out" 'diagnoses, and they must never look the same' "and must not look alike"
+assert_contains "$out" '/config reports the effective idle timeout' "the idle value has one owner"
 
 t_begin "and it names what the PC actually holds"
 # Rendered from the state directory, so the criterion is a name an agent can tick:
