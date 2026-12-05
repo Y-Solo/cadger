@@ -1,0 +1,20 @@
+# =============================================================================
+# src/supervisor/MANIFEST — the parts of the engine supervisor, in assembly
+# order.
+#
+# tools/assemble.sh syntax-checks each part with `sh -n` and concatenates them
+# into ONE file (dist/supervise.sh). That single file is all the LLM image ships:
+# the image is built FROM an arbitrary engine image (llama.cpp, PolyStrata, ...)
+# which may have no bash and no python, so everything here is strict POSIX sh.
+#
+# Paths are relative to --base (the repository root). The LAST part runs; the
+# ones before it only define constants and functions, so their order matters
+# only for the constants they set (conf.sh first).
+# =============================================================================
+src/supervisor/lib/log.sh
+src/supervisor/lib/conf.sh
+src/supervisor/lib/render.sh
+src/supervisor/lib/env.sh
+src/supervisor/lib/engine.sh
+src/supervisor/lib/flags.sh
+src/supervisor/main.sh

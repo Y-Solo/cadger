@@ -282,3 +282,35 @@ class HotReloadTests(ServerTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelectFileModelTests(ServerTestCase):
+    """A 'file' model is switched only when the file is really there: otherwise the
+    engine would restart and fail, and the caller would be reading logs to find out."""
+
+    def _select(self, family, model):
+        return self.request("POST", "/models/select",
+                            body=json.dumps({"family": family, "model": model}))
+
+    def test_absent_file_is_refused(self):
+        self.start()
+        status, _, body = self._select("file", "nope.gguf")
+        self.assertEqual(status, 404)
+        self.assertIn(b"no such file", body)
+        self.assertFalse(os.path.exists(os.path.join(self.ctrl, "models.conf")))
+
+    def test_present_file_is_selected(self):
+        self.start()
+        gguf = os.path.join(self.ctrl, "data", "gguf")
+        os.makedirs(gguf, exist_ok=True)
+        with open(os.path.join(gguf, "real.gguf"), "wb") as fh:
+            fh.write(b"x")
+        status, _, _ = self._select("file", "real.gguf")
+        self.assertEqual(status, 200)
+        with open(os.path.join(self.ctrl, "models.conf")) as fh:
+            self.assertIn("REF=file:real.gguf", fh.read())
+
+    def test_catalogue_model_needs_no_file(self):
+        self.start()
+        status, _, _ = self._select("qwen36", "UD-Q3_K_M")
+        self.assertEqual(status, 200)

@@ -134,7 +134,17 @@ doctor_check_files() {
              "$CADGER_UNIT_DIR/cadger-controller.container" \
              "$CADGER_ENV_DIR/cadger.env" \
              "$CADGER_BIN" "$CADGER_ADMIN_BIN"; do
-        [ -f "$f" ] && doctor_ok "$f" || doctor_fail "$f is MISSING (re-run: sudo ./install.sh)"
+        if [ -f "$f" ]; then
+            doctor_ok "$f"
+        elif [ -r "$(dirname "$f")" ]; then
+            doctor_fail "$f is MISSING (re-run: sudo ./install.sh)"
+        else
+            # Present but unreachable: cadger.env is 0600 root-owned inside a 0700
+            # directory, so a non-root user cannot even look at it. Calling such a file
+            # "MISSING (re-run the installer)" sends the human to fix a non-problem,
+            # which is worse than admitting the check cannot see.
+            doctor_info "$f: cannot check as this user (its directory is not readable)"
+        fi
     done
     [ -f "$CADGER_POLKIT_FILE" ] \
         && doctor_ok "$CADGER_POLKIT_FILE (idle power-off + restart grant)" \
@@ -202,7 +212,11 @@ doctor_check_engines() {
             doctor_fail "$n: no CMD — the supervisor could not start anything"
             continue
         fi
-        img="$(engine_get "$n" IMAGE)"
+        # The RESOLVED image, not the raw descriptor line: 'IMAGE=...:{flavor}@{digest}'
+        # is a template whose {flavor}/{digest} the resolver fills in. Checking the
+        # template reported "not digest-pinned" for an engine that IS pinned - a
+        # diagnostic calling a healthy thing broken.
+        img="$(engine_image "$n")"
         url="$(engine_get "$n" BUILD_URL)"
         if [ -z "$img" ] && [ -z "$url" ]; then
             doctor_fail "$n: neither IMAGE nor BUILD_URL (nothing to run)"

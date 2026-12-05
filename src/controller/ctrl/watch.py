@@ -5,8 +5,9 @@ The loop is deliberately tiny and never lets a failure escape: the only thing
 worse than a missed transition would be a dead thread that stops watching.
 """
 import logging
-import socket
 import time
+import urllib.error
+import urllib.request
 
 from .sessions import human_session_present
 
@@ -81,14 +82,33 @@ def park_engine(ctx, timeout=PARK_TIMEOUT, sleep=time.sleep, listening=None):
         log.info("engine stopped after %.1fs; powering off", waited)
 
 
-def engine_listening(config):
-    """True when something still accepts a connection on the engine's port.
+def engine_listening(config, opener=None):
+    """True while the ENGINE answers - not while its port is open.
 
-    A plain TCP connect, not an HTTP request: on a shutdown path we want to know
-    whether the port is CLOSED, and any answer at all means it is still open.
+    These are two different questions, and the difference cost a real machine 25
+    pointless seconds on every power-off: the container PUBLISHES the engine's port, so
+    the forwarder keeps accepting connections after the engine inside it is dead. A TCP
+    connect therefore reported "still here" for a server that had stopped two seconds
+    earlier, and the log said "engine still listening after 25s; powering off anyway"
+    about a shutdown that had already gone perfectly.
+
+    So ask for an ANSWER, not for a handshake: any HTTP status means the engine is up
+    (503 while it is still loading is an answer), and refused / reset / silent means it
+    is gone.
     """
+    if opener is None:
+        opener = _http_answer
     try:
-        with socket.create_connection((config.llm_host, config.llm_port), timeout=1.0):
-            return True
+        return opener("http://%s:%d/v1/models" % (config.llm_host, config.llm_port), 1.5)
     except OSError:
+        return False
+
+
+def _http_answer(url, timeout):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout):
+            return True
+    except urllib.error.HTTPError:
+        return True      # an HTTP error is still an answer: the server is there
+    except (urllib.error.URLError, OSError):
         return False

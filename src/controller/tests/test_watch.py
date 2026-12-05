@@ -55,6 +55,41 @@ class ParkEngineTests(unittest.TestCase):
                          "an existing flag is left alone")
 
 
+class EngineListeningTests(unittest.TestCase):
+    """The published port outlives the engine inside the container.
+
+    A TCP connect answered "alive" for a server that had stopped two seconds earlier,
+    which is why a perfect shutdown reported "engine still listening after 25s".
+    """
+
+    def setUp(self):
+        self.ctx = _ctx()
+
+    def test_an_http_answer_means_the_engine_is_up(self):
+        self.assertTrue(watch.engine_listening(self.ctx.config,
+                                              opener=lambda url, timeout: True))
+
+    def test_silence_means_it_is_gone(self):
+        self.assertFalse(watch.engine_listening(self.ctx.config,
+                                               opener=lambda url, timeout: False))
+
+    def test_a_refused_connection_is_not_an_error(self):
+        def refuses(url, timeout):
+            raise OSError("connection refused")
+        self.assertFalse(watch.engine_listening(self.ctx.config, opener=refuses))
+
+    def test_it_asks_the_engine_endpoint(self):
+        seen = []
+
+        def opener(url, timeout):
+            seen.append((url, timeout))
+            return True
+
+        watch.engine_listening(self.ctx.config, opener=opener)
+        self.assertTrue(seen[0][0].endswith("/v1/models"), seen[0][0])
+        self.assertLessEqual(seen[0][1], 3.0, "a short timeout: this is a shutdown path")
+
+
 class TickOrderTests(unittest.TestCase):
     """The regression: the engine must be parked BEFORE the power is cut."""
 

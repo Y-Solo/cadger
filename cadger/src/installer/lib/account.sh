@@ -113,6 +113,13 @@ installer_ensure_state() {
 installer_set_model_ref() {  # installer_set_model_ref REF
     local ref="$1" family model
     family="${ref%%/*}"; model="${ref#*/}"; [ "$model" = "$ref" ] && model=""
+    # "file:<name>" is a .gguf already in the store (see the CLI's fetch). It holds no
+    # slash, so the split above would put the whole reference in FAMILY and leave MODEL
+    # empty - and GET /models would report that nonsense to a remote agent. Split it the
+    # way the reference actually reads: family 'file', model the file name.
+    case "$ref" in
+        file:*) family="file"; model="${ref#file:}" ;;
+    esac
     kv_set "$CADGER_MODELS_CONF" REF "$ref" 0664
     kv_set "$CADGER_MODELS_CONF" FAMILY "$family" 0664
     kv_set "$CADGER_MODELS_CONF" MODEL "$model" 0664

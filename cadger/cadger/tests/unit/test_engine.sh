@@ -1,0 +1,89 @@
+#!/bin/sh
+# Tests for src/shell/engine.sh: the descriptor format is the interface between
+# cadger and every engine, and the GPU flavor fallback is the one that silently
+# picked the wrong vendor's image before.
+. "$(dirname "$0")/../lib/assert.sh"
+cd "$(dirname "$0")/../.." || exit 2
+# shellcheck source=/dev/null
+. src/shell/log.sh
+T="$(t_tmpdir)"
+export CADGER_STATE_DIR="$T/state"
+export CADGER_ROOT="$T/root"
+# shellcheck source=/dev/null
+. src/shell/paths.sh
+# shellcheck source=/dev/null
+. src/shell/fs.sh
+# shellcheck source=/dev/null
+. src/shell/engine.sh
+mkdir -p "$CADGER_STATE_DIR/engines"
+cat > "$CADGER_STATE_DIR/engines/demo.conf" <<'EOF'
+NAME=demo
+TITLE=Demo engine
+IMAGE=example.invalid/demo:{flavor}@{digest}
+FLAVOR_NVIDIA_580=v2
+FLAVOR_DEFAULT=v0
+DIGEST_v2=sha256:2222
+DIGEST_v0=sha256:0000
+CMD=sh -c 'echo {ref} {path} {context} {kv} {vision} {port} {gguf} {store} {family} {model}'
+MODEL_ENV=FAMILY={family} MODEL={model}
+MODEL_ENV_LOCAL=MODEL_PATH={path}
+TUNING_ENV=CONTEXT={context} KV={kv} VISION={vision}
+PORT=8080
+SHARED_GGUF=/data/gguf
+DEFAULT_MODEL=demo/QUANT-X
+EOF
+printf 'ref=v1.0.0\ncommit=abcdef1234567890\n' > "$CADGER_STATE_DIR/engines/demo.built"
+printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\nCONTEXT=262144\n' > "$CADGER_STATE_DIR/models.conf"
+
+t_begin "engine_get / engine_built_get"
+assert_eq 'Demo engine' "$(engine_get demo TITLE)" "descriptor value"
+assert_eq 'v1.0.0' "$(engine_built_get demo ref)" "built ref"
+assert_eq 'abcdef1234567890' "$(engine_built_get demo commit)" "built commit"
+assert_eq '' "$(engine_get demo NOPE)" "absent key is empty"
+assert_eq 'demo' "$(engine_names)" "engine_names lists the descriptor"
+
+t_begin "render fills every placeholder"
+render_vars_for demo "demo/QUANT-X"
+assert_eq "demo/QUANT-X" "$(render '{ref}')" "{ref}"
+assert_eq "demo" "$(render '{family}')" "{family}"
+assert_eq "QUANT-X" "$(render '{model}')" "{model}"
+assert_eq "262144" "$(render '{context}')" "{context}"
+assert_eq "/data/gguf" "$(render '{gguf}')" "{gguf}"
+assert_eq "v1.0.0" "$(render '{engine_ref}')" "{engine_ref} (the tag it was built from)"
+assert_eq "abcdef1234567890" "$(render '{commit}')" "{commit} (what the runtime must fetch)"
+assert_eq "8080" "$(render '{port}')" "{port} is set, not empty"
+assert_eq "" "$(render '{name}')" "{name} only for a file: reference"
+
+t_begin "a file: reference becomes a path inside the container"
+render_vars_for demo "file:model.gguf"
+assert_eq "model.gguf" "$(render '{name}')" "{name}"
+assert_eq "/data/gguf/model.gguf" "$(render '{path}')" "{path}"
+
+t_begin "KV defaults to q8_0 when models.conf says nothing"
+# The documented default was defeated by a stale KV=q4_0 in models.conf; upstream
+# refuses q4_0 for these families and silently ran fp16 (the most expensive one).
+assert_eq "q8_0" "$(render '{kv}')" "default KV"
+assert_eq "off" "$(render '{vision}')" "default VISION"
+
+t_begin "engine_image pins the vendor flavor"
+keys="$(gpu_flavor_keys demo)"
+assert_contains "$keys" 'FLAVOR_DEFAULT' "a generic fallback is always offered"
+
+t_begin "a card with no exact flavor falls back to its OWN vendor, not the default"
+# This is the AMD bug: FLAVOR_AMD_RDNA3 was not defined by the descriptor, and the
+# code fell through to FLAVOR_DEFAULT (a CUDA image on an AMD card).
+cat > "$CADGER_STATE_DIR/engines/vendor.conf" <<'EOF'
+NAME=vendor
+IMAGE=example.invalid/v:{flavor}@{digest}
+FLAVOR_AMD=rocm
+FLAVOR_DEFAULT=cuda13
+DIGEST_rocm=sha256:rocm
+DIGEST_cuda13=sha256:cuda
+CMD=echo hi
+EOF
+gpu_flavor_keys() { printf 'FLAVOR_AMD_RDNA4\nFLAVOR_AMD\nFLAVOR_DEFAULT\n'; }
+assert_eq 'example.invalid/v:rocm@sha256:rocm' "$(engine_image vendor)" "generic vendor flavor wins"
+gpu_flavor_keys() { printf 'FLAVOR_DEFAULT\n'; }
+assert_eq 'example.invalid/v:cuda13@sha256:cuda' "$(engine_image vendor)" "and the default is still used when nothing matches"
+
+t_summary

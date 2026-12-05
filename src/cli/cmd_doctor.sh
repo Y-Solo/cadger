@@ -106,7 +106,20 @@ cmd_doctor() {
     if [ "${DOCTOR_WANT_ROOT:-0}" = 1 ] && ! doctor_have_root; then
         exec_admin doctor
     fi
+    # The doctor PROBES things, so its probes fail by design - a missing file, an
+    # unreachable API, a disabled setting. With the ERR trap armed (set -E), every one of
+    # those fired "cadger stopped at line N / nothing is half-done: re-running is safe",
+    # i.e. the installer's crash message printed over a diagnostic that had simply looked
+    # at a machine and reported what it saw. Its exit status is DATA here, so the trap goes
+    # quiet for the duration: the summary below is the answer.
+    trap - ERR
     printf 'cadger doctor — %s%s\n' "$(uname -sr)" "$([ "$(id -u)" = 0 ] && echo ' (root)' || echo ' (as a user)')"
     doctor_run_all
-    doctor_summary
+    # A non-zero summary IS the answer here (problems were found), not a crash: handed
+    # back through the shell's ERR trap it printed "cadger stopped at line N / Nothing is
+    # half-done: re-running is safe" - the installer's reassurance, printed by a
+    # diagnostic that had simply done its job. The `|| rc=$?` is what keeps the trap out.
+    local rc=0
+    doctor_summary || rc=$?
+    return "$rc"
 }

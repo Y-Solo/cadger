@@ -1,0 +1,109 @@
+"""models.conf and known.list: what the engine should load, and what was asked.
+
+Both files are read by shells, so a reference that lands in them is restricted
+to a charset with no shell meaning, and every write is atomic (a rename in the
+same directory) - a half-written models.conf would make the engine supervisor
+read garbage. The file keeps the group it already had and stays mode 0664, so
+the human group can go on editing it after the controller rewrote it.
+"""
+import os
+import re
+
+# A reference is "family/size" or a Hugging Face "repo:quant": letters, digits
+# and a small set of separators only. The first character is alphanumeric so a
+# name can never look like an option or hide a dotfile, and \Z (not $) rejects a
+# trailing newline - with $ the name "x\n" would match and inject a line into
+# models.conf.
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+/:-]{0,127}\Z")
+
+_FILE_MODE = 0o664
+
+# Keys written first, in this order, so the file reads the same everywhere.
+_PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
+_DEFAULTS = {"CONTEXT": "256k", "KV": "q4_0", "VISION": "off"}
+
+
+def valid_name(name):
+    return bool(NAME_RE.match(name or ""))
+
+
+def parse(text):
+    data = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        data[key.strip()] = value.strip()
+    return data
+
+
+def _write_atomic(path, text):
+    directory = os.path.dirname(path) or "."
+    tmp = os.path.join(directory, ".cadger.tmp.%d" % os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, _FILE_MODE)
+        # Preserve owner and group of the existing file: the human group must
+        # still be able to edit it. chown needs privilege we only have as the
+        # container's root; if it fails we still keep the mode.
+        try:
+            st = os.stat(path)
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+class Models:
+    def __init__(self, models_path, known_path):
+        self._models = models_path
+        self._known = known_path
+
+    def read(self):
+        try:
+            with open(self._models, "r", encoding="utf-8") as fh:
+                return parse(fh.read())
+        except OSError:
+            return {}
+
+    def known(self):
+        try:
+            with open(self._known, "r", encoding="utf-8") as fh:
+                return [line.strip() for line in fh if line.strip()]
+        except OSError:
+            return []
+
+    def select(self, family, model):
+        """Write FAMILY/MODEL, keeping tuning and every other key in the file.
+
+        The caller has already validated the names; this method only writes.
+        """
+        cfg = self.read()
+        cfg["FAMILY"] = family
+        cfg["MODEL"] = model
+        for key, value in _DEFAULTS.items():
+            cfg.setdefault(key, value)
+        cfg.pop("REF", None)   # rewritten just below, in canonical position
+        lines = ["# Managed by cadger - change with: cadger model <model>", "",
+                 "REF=%s/%s" % (family, model)]
+        for key in _PREFERRED:
+            lines.append("%s=%s" % (key, cfg.pop(key, "")))
+        for key in sorted(cfg):   # anything hand-added survives a switch
+            lines.append("%s=%s" % (key, cfg[key]))
+        _write_atomic(self._models, "\n".join(lines) + "\n")
+
+        ref = "%s/%s" % (family, model)
+        known = self.known()
+        if ref not in known:
+            known.append(ref)
+            try:
+                _write_atomic(self._known, "\n".join(known) + "\n")
+            except OSError:
+                # The model switch succeeded; failing to remember the reference
+                # is not worth failing the request over.
+                pass

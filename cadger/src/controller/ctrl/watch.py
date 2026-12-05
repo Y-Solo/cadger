@@ -5,10 +5,19 @@ The loop is deliberately tiny and never lets a failure escape: the only thing
 worse than a missed transition would be a dead thread that stops watching.
 """
 import logging
+import socket
+import time
 
 from .sessions import human_session_present
 
 log = logging.getLogger("ctrl.watch")
+
+# How long the engine gets to exit before the power goes away, and how often we look.
+# 25 s is generous for a server that just has to notice a file and shut down, and short
+# enough that an idle power-off is still prompt.
+PARK_TIMEOUT = 25.0
+PARK_POLL = 0.5
+
 
 
 def watch_loop(ctx, power, stop_event):
@@ -39,5 +48,47 @@ def _tick(ctx, power, no_human):
     limit = ctx.idle_limit()
     if limit > 0 and idle > limit and power.due():
         log.info("nobody logged in and idle for %.0fs -> power off", idle)
+        park_engine(ctx)
         power.perform()
     return no_human
+
+
+def park_engine(ctx, timeout=PARK_TIMEOUT, sleep=time.sleep, listening=None):
+    """Stop the engine and let it EXIT before the power goes away.
+
+    PolyStrata keeps state on disk and rebuilds it at startup when it was not shut
+    down cleanly - it says so itself: "Last time, PolyStrata did not end normally ...
+    restart. That is normal: please wait". Cutting the power under a loaded engine is
+    therefore what makes the NEXT wake slow, and the next wake is exactly when a remote
+    client is waiting on us: the caller's own log showed that failure five times.
+
+    The stop flag is the lever the supervisor already watches, so this reuses it rather
+    than inventing a second channel - then waits for the engine's port to close. The
+    wait is BOUNDED: saving power must not be held hostage by an engine that will not
+    die, so a timeout powers off anyway, with a line saying so.
+    """
+    if listening is None:
+        listening = engine_listening
+    if ctx.state.ensure_stop():
+        log.info("parked the engine first: wrote %s", ctx.config.stop_path)
+    waited = 0.0
+    while waited < timeout and listening(ctx.config):
+        sleep(PARK_POLL)
+        waited += PARK_POLL
+    if listening(ctx.config):
+        log.warning("engine still listening after %.0fs; powering off anyway", waited)
+    else:
+        log.info("engine stopped after %.1fs; powering off", waited)
+
+
+def engine_listening(config):
+    """True when something still accepts a connection on the engine's port.
+
+    A plain TCP connect, not an HTTP request: on a shutdown path we want to know
+    whether the port is CLOSED, and any answer at all means it is still open.
+    """
+    try:
+        with socket.create_connection((config.llm_host, config.llm_port), timeout=1.0):
+            return True
+    except OSError:
+        return False

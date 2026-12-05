@@ -8,6 +8,7 @@ X-LLM-State, so a client can always tell busy from free.
 """
 import hmac
 import json
+import os
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -173,6 +174,13 @@ class Handler(BaseHTTPRequestHandler):
         if not valid_name(family) or not valid_name(model):
             self.send_error(400, "family and model must start with a letter or "
                                  "digit and use only A-Za-z0-9._+/:- (max 128)")
+            return
+        # A 'file' model is a .gguf in the shared folder: refuse the switch when it is
+        # not there. The engine would restart and fail, and the caller would have to
+        # read container logs to learn why.
+        if family == "file" and not os.path.exists(self.ctx.models.gguf_path(model)):
+            log.warning("selected file model is absent: %s", model)
+            self.send_error(404, "no such file in the shared folder: %s" % model)
             return
         try:
             self.ctx.models.select(family, model)

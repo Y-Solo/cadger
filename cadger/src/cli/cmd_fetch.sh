@@ -276,6 +276,11 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     chmod 0664 "$dest" 2>/dev/null || true
     chgrp "$CADGER_GROUP" "$dest" 2>/dev/null || true
 
+    # Remember it. 'known' is the list a remote agent is offered, and a file you just
+    # fetched is a model you have: without this the agent is shown a model list that
+    # omits the only thing on disk.
+    add_known "file:$base"
+
     printf 'done: %s (%s)\n' "$base" "$(du -h "$dest" | cut -f1)"
     printf 'run it:  cadger try --engine %s file:%s\n' \
         "$(kv_get "$CADGER_SETTINGS_CONF" ENGINE | { read -r e; echo "${e:-llamacpp}"; })" "$base"

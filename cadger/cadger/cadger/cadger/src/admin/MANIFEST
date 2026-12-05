@@ -1,0 +1,13 @@
+# Parts of the single-file 'cadger-admin' privileged helper, in assembly order.
+# It shares the diagnostics engine AND the doctor command with the CLI on
+# purpose: 'cadger doctor' as a user and 'cadger-admin doctor' as root must run
+# the same code, or the two would contradict each other.
+src/shell/log.sh
+src/shell/paths.sh
+src/shell/fs.sh
+src/shell/engine.sh
+src/shell/api.sh
+src/shell/priv.sh
+src/shell/checks.sh
+src/cli/cmd_doctor.sh
+src/admin/main.sh

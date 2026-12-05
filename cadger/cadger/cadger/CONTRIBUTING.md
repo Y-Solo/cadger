@@ -1,0 +1,156 @@
+# Contributing
+
+Short version: one file per concern, comments that explain *why*, English, and the
+same tests the project already runs. Adding an **engine** is the central gesture of
+this project — it is a file, not a patch, and it is described last because it matters
+most.
+
+## Running the tests
+
+Everything runs without root, without a container runtime, and without a package
+manager. The "build" is just concatenation (`tools/assemble.sh`), so `make` is a
+convenience, never a requirement.
+
+```bash
+make check     # syntax-check every shell part (bash -n, or sh -n for the supervisor)
+make test      # the whole suite: unit + integration
+make build     # assemble the single-file scripts into dist/
+make lint      # shellcheck, when it is installed
+```
+
+- `make check` parses each `*.sh` part. Nothing is `shellcheck`-only: the syntax pass
+  is the floor, and `make lint` (optional) is the ceiling.
+- `make test` = `test-unit` + `test-integration` + `test-controller`
+  (`make test-controller` alone runs the Python package's suite). The shell halves
+  first **assemble** the
+  artifacts, because the tests run against what actually gets installed — a part
+  that parses but assembles into something broken must fail here. The runner
+  (`tests/run.sh`) is dependency-free; each test file is a standalone script using
+  `tests/lib/assert.sh`, run in its own process so one cannot poison the rest.
+- The controller's Python tests live in `src/controller/tests/` (plain `unittest`,
+  no extra dependency). Run them from `src/controller` so the `ctrl` package imports:
+
+  ```bash
+  ( cd src/controller && python3 -m unittest discover )
+  ```
+
+  They cover the pure logic — config parsing, name validation, the session parsers
+  against synthetic input, the power backoff — without touching a real machine.
+
+## Repository layout, and the one rule
+
+```
+config/      shipped config files (cadger.env, settings.conf, models.conf, engine.env)
+engines/     one descriptor per engine (engines/<name>.conf) + a small extra Containerfile
+polkit/      the single privilege grant (50-cadger.rules)
+systemd/     Quadlet templates (cadger-*.container.in)
+src/
+  shell/       shared bash libraries: log, paths, fs, engine, api, ui, priv, checks
+  cli/         one file per command (cmd_*.sh) + main.sh + MANIFEST
+  admin/       the privileged helper (cadger-admin)
+  installer/   the install steps, one file per phase + MANIFEST
+  supervisor/  POSIX sh supervisor, one file per concern + MANIFEST
+  controller/  the Python package (ctrl/), its Containerfile and its tests
+tools/       assemble.sh — the whole build system
+tests/       the shell test suite (runner, unit/, integration/, lib/)
+install.sh   loader: sources src/installer/MANIFEST in order, then runs
+uninstall.sh
+Makefile
+```
+
+**The rule: one file per concern, never a monolith.** cadger's sources are split so
+that each file has a single job, and the code that ships is a **single assembled
+file** built from them by `tools/assemble.sh` following a `MANIFEST`:
+
+- `src/shell/*.sh` defines the shared libraries; `src/cli/cmd_*.sh` is one command
+  each; `src/cli/main.sh` is the dispatch and must stay **last**, because it is the
+  only part that runs. A truncated CLI, therefore, does nothing at all.
+- The supervisor is **strict POSIX sh**, split under `src/supervisor/lib/`, because
+  it runs on an arbitrary engine image that may have neither bash nor python.
+- Adding a command means adding a `cmd_*.sh` and a line in `src/cli/MANIFEST` — not
+  editing a giant file. If you find yourself wanting a 500-line file, that is the
+  signal you have two concerns.
+
+## Adding an engine
+
+**The gesture.** Drop a file, `engines/<name>.conf`, and you have added an engine —
+both to the background session and to `cadger try`. No code change, nothing in
+`/usr`, no new host file. The descriptor is a flat `KEY=VALUE` file read by the CLI
+and the supervisor; `cadger doctor` checks it. Start by copying
+`engines/llamacpp.conf` (a registry image) or `engines/polystrata.conf` (built from
+source).
+
+### What the installer requires
+
+- It must declare either an **`IMAGE`** or a **`BUILD_URL`** — and it must not pin a
+  moving `:latest`. A registry image must resolve to an `@sha256:` digest through its
+  `FLAVOR_*` / `DIGEST_*` pairs; a source image is built from a `BUILD_*` set.
+
+### The keys
+
+**Identity** (shown in the menus and `cadger engines`):
+`NAME`, `TITLE`, `GIST`, `HOMEPAGE`.
+
+**Registry image** (when the engine ships one):
+- `IMAGE` — a template, e.g. `ghcr.io/…:server-{flavor}@{digest}`. `{flavor}` and
+  `{digest}` are filled per machine.
+- `FLAVOR_<key>` — the image tag per GPU family, tried best-match first
+  (`FLAVOR_NVIDIA_580`, `FLAVOR_NVIDIA`, `FLAVOR_AMD`, `FLAVOR_INTEL`, …), with
+  `FLAVOR_DEFAULT` as the final fallback.
+- `DIGEST_<tag>` — pins **that** tag to a bytes-identical image. A flavor with no
+  digest makes the reference unpinnable, and the installer refuses the engine.
+
+**Source-built image** (when there is no `IMAGE`, as in `polystrata`):
+- `BUILD_URL`, `BUILD_REPO`, `BUILD_DOCKERFILE`, `BUILD_REF` (a tag, or `latest` =
+  the newest upstream release, resolved at build time), `BUILD_TAG`,
+  `BUILD_ARGS` (build args; `{cuda_arch}`, `{commit}`, `{ref}` are filled), and
+  `BUILD_PACKAGES` (extra packages added in a small second build on top).
+
+**What starts the server:**
+- `CMD` — a **shell line**, not an exec array; the supervisor and `cadger try` run it
+  through `/bin/sh`. It is where a placeholder like `{context}` reaches the command
+  itself.
+- `WORKDIR` — where `CMD` runs (optional).
+
+**The model reference:**
+- `MODEL_HELP` — the human-facing shape of a reference.
+- `MODEL_ENV` — how a reference becomes the engine's own variable
+  (e.g. `LLAMA_ARG_HF_REPO={ref}`).
+- `MODEL_ENV_LOCAL` — how a fetched `.gguf` becomes the engine's variable
+  (e.g. `LLAMA_ARG_MODEL={path}`).
+- `DEFAULT_MODEL` — what a fresh install starts from for this engine.
+
+**Environment and runtime:**
+- `TUNING_ENV` — the descriptor-visible knobs (`{context}`, `{kv}`, `{vision}`).
+- `DEFAULT_ENV` — what the engine always gets.
+- `ENV_STORE` — where the engine caches what it downloads.
+- `SHARED_GGUF` — the folder every GGUF engine shares.
+- `STORE` — the engine's state dir (`/data`), `PORT` — what it listens on inside the
+  container (the published address stays loopback-only).
+- `GPU_QUADLET` — a raw Quadlet line for the GPU device (e.g.
+  `AddDevice=nvidia.com/gpu=all`).
+
+### Placeholders
+
+The renderers fill `{name}` tokens in `CMD` and the environment. The set
+`cadger doctor` recognises is: `{ref}`, `{family}`, `{model}`, `{name}`, `{path}`,
+`{context}`, `{kv}`, `{vision}`, `{store}`, `{port}`, `{gguf}`, `{engine_ref}`,
+`{commit}`, `{flavor}`, `{cuda_arch}`. A placeholder the renderer does not know is a
+`doctor` failure — if you add one, teach the renderer in `src/shell/engine.sh` (CLI)
+and `src/supervisor/lib/render.sh` (supervisor) at the same time. Those two readers
+must agree on the key names; that agreement is the only coupling.
+
+## Style
+
+- **Comments explain why.** The code already says *what*; a comment should say what
+  broke without it, or what invariant it protects. Most files here open with a header
+  that does exactly that. Keep it.
+- **English.** All code, comments and docs.
+- **bash for the CLI, installer and helper; POSIX sh for the supervisor.** The
+  supervisor runs inside an arbitrary engine image, so it may not assume bash. Each
+  file carries a `# shellcheck shell=…` directive; keep it accurate.
+- **Atomic writes.** Anything a shell might read (the key/value control files) is
+  written to a temp file in the same directory and renamed into place.
+- **Validate what comes from the network or the command line** before it becomes a
+  path or a line in a shell-read file (`valid_name`, `valid_slug`).
+- No emoji.

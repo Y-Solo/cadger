@@ -78,6 +78,25 @@ add_known() {  # add_known REF — the list of models already asked for
     grep -qxF "$1" "$CADGER_KNOWN_LIST" 2>/dev/null || printf '%s\n' "$1" >> "$CADGER_KNOWN_LIST"
 }
 
+# forget_known NAME - drop the references pointing at a model that is gone. Both
+# shapes count: "file:<name>" for a fetched .gguf, "<family>/<name>" for a catalogue
+# one. A reference whose files no longer exist is a switch that cannot work, and a
+# remote agent would go on offering it.
+forget_known() {
+    local name="$1" line tmp
+    [ -e "$CADGER_KNOWN_LIST" ] || return 0
+    tmp="$(mktemp)" || return 0
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in
+            "file:$name" | */"$name") continue ;;
+        esac
+        printf '%s\n' "$line"
+    done < "$CADGER_KNOWN_LIST" > "$tmp"
+    cat "$tmp" > "$CADGER_KNOWN_LIST"
+    rm -f "$tmp"
+}
+
 cmd_pull() {
     local ref="${1:-}"
     [ -n "$ref" ] || cadger_die "usage: cadger pull <model>   (e.g. cadger pull inkling-2-mini/SQ-10)"
@@ -157,5 +176,6 @@ cmd_rm() {
     for e in "${hits[@]}"; do
         rm -rf -- "$e" && echo "removed ${e#"$CADGER_DATA_DIR"/}"
     done
+    forget_known "$name"
     echo "The engine downloads a model again if you ask for it."
 }

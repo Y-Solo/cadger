@@ -74,3 +74,32 @@ class ModelsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FileModelTests(unittest.TestCase):
+    """'file' is a family name in the reference syntax, and means a local .gguf."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cadger-filemodel-")
+        self.models_path = os.path.join(self.dir, "models.conf")
+        self.known_path = os.path.join(self.dir, "known.list")
+        self.models = Models(self.models_path, self.known_path)
+
+    def test_select_writes_a_file_reference(self):
+        self.models.select("file", "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf")
+        cfg = self.models.read()
+        self.assertEqual(cfg["REF"], "file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf")
+        self.assertEqual(cfg["FAMILY"], "file")
+        self.assertEqual(cfg["MODEL"], "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf")
+        self.assertIn("file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf", self.models.known())
+
+    def test_select_still_writes_a_catalogue_reference(self):
+        self.models.select("qwen36", "UD-Q3_K_M")
+        self.assertEqual(self.models.read()["REF"], "qwen36/UD-Q3_K_M")
+
+    def test_gguf_path_points_into_the_store(self):
+        # The controller checks this path before switching to a file model, so it has
+        # to agree with the store layout the CLI and the supervisor use.
+        self.assertEqual(
+            self.models.gguf_path("x.gguf"),
+            os.path.join(os.path.dirname(self.models_path), "data", "gguf", "x.gguf"))

@@ -71,6 +71,12 @@ class Models:
         except OSError:
             return {}
 
+    def gguf_path(self, name):
+        """Where a 'file:' model lives, so a caller can check it exists before
+        switching the engine to it: a reference to a file that is not there is a
+        restart that cannot work, and the remote agent would see neither."""
+        return os.path.join(os.path.dirname(self._models), "data", "gguf", name)
+
     def known(self):
         try:
             with open(self._known, "r", encoding="utf-8") as fh:
@@ -83,6 +89,10 @@ class Models:
 
         The caller has already validated the names; this method only writes.
         """
+        # 'file' is not a catalogue family: it means a .gguf already in the shared
+        # folder, and its reference is "file:<name>" - not "file/<name>". Without this
+        # the API could not select a fetched model at all, only catalogue ones.
+        ref = "file:%s" % model if family == "file" else "%s/%s" % (family, model)
         cfg = self.read()
         cfg["FAMILY"] = family
         cfg["MODEL"] = model
@@ -90,14 +100,13 @@ class Models:
             cfg.setdefault(key, value)
         cfg.pop("REF", None)   # rewritten just below, in canonical position
         lines = ["# Managed by cadger - change with: cadger model <model>", "",
-                 "REF=%s/%s" % (family, model)]
+                 "REF=%s" % ref]
         for key in _PREFERRED:
             lines.append("%s=%s" % (key, cfg.pop(key, "")))
         for key in sorted(cfg):   # anything hand-added survives a switch
             lines.append("%s=%s" % (key, cfg[key]))
         _write_atomic(self._models, "\n".join(lines) + "\n")
 
-        ref = "%s/%s" % (family, model)
         known = self.known()
         if ref not in known:
             known.append(ref)

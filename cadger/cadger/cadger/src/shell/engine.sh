@@ -1,0 +1,185 @@
+# =============================================================================
+# src/shell/engine.sh — the engine contract.
+#
+# An ENGINE is nothing but a file: <state>/engines/<name>.conf, a set of
+# KEY=VALUE lines. Nothing about an engine is hard-coded in the code, so adding
+# an engine means dropping a file — no code change, no new system file, nothing
+# in /usr. The CLI and the supervisor read the SAME descriptor format, which is
+# why a new engine works both in the background session and in 'cadger try'.
+#
+# Two readers exist on purpose: this file (bash, for the human) and the
+# supervisor's lib/engine.sh (POSIX sh, inside the container). They must agree on
+# the key names — that is the only coupling, and it is checked by
+# 'cadger doctor'.
+# =============================================================================
+# shellcheck shell=bash
+
+# Where the descriptors are READ from. The installed CLI reads them from the state
+# directory; the installer reads them from its own checkout (they are not installed
+# yet when it needs to know which engines exist). The parsing code is shared, the
+# source is not.
+engine_conf() { printf '%s/%s.conf' "${CADGER_DESCRIPTORS_DIR:-$CADGER_ENGINES_DIR}" "$1"; }
+
+engine_exists() { [ -r "$(engine_conf "$1")" ]; }
+
+engine_required() {
+    engine_exists "$1" || cadger_die \
+        "unknown engine: $1 (no descriptor $(engine_conf "$1")).
+  Installed engines: $(engine_names | tr '\n' ' ')
+  Re-install to refresh them:  sudo ./install.sh --engine $1"
+}
+
+engine_names() { ls "$CADGER_ENGINES_DIR" 2>/dev/null | sed -n 's/\.conf$//p' | sort; }
+
+engine_get() {  # engine_get NAME KEY
+    [ -r "$(engine_conf "$1")" ] || return 0
+    sed -n "s/^$2=//p" "$(engine_conf "$1")" | tail -1
+}
+
+# First KEY that exists, in the order given: lets a descriptor define a specific
+# variant and keep a generic fallback (FLAVOR_AMD_RDNA3 -> FLAVOR_AMD).
+engine_get_first() {  # engine_get_first NAME KEY [KEY...]
+    local name="$1"; shift
+    local key val
+    for key in "$@"; do
+        val="$(engine_get "$name" "$key")"
+        if [ -n "$val" ]; then printf '%s' "$val"; return 0; fi
+    done
+}
+
+engine_built_get() {  # engine_built_get NAME KEY — what a source-built engine records
+    local f="$CADGER_ENGINES_DIR/$1.built"
+    [ -r "$f" ] || return 0
+    sed -n "s/^$2=//p" "$f" | tail -1
+}
+
+# --- which image -----------------------------------------------
+# The engine's resolved, PINNED image for this machine ("" when it must be
+# built). A flavor tag alone is rebuilt by upstream; the digest is what makes
+# the pin real, so a descriptor carries both and the digest is required for a
+# registry image.
+engine_image() {  # engine_image NAME
+    local name="$1" img flavor digest keys key
+    img="$(engine_get "$name" IMAGE)"
+    [ -n "$img" ] || return 0
+    keys="$(gpu_flavor_keys "$name")"
+    flavor=""
+    for key in $keys; do
+        flavor="$(engine_get "$name" "$key")"
+        [ -n "$flavor" ] && break
+    done
+    if [ -z "$flavor" ]; then
+        log_warn "engine $name: no image flavor matches this GPU — using FLAVOR_DEFAULT"
+        flavor="$(engine_get "$name" FLAVOR_DEFAULT)"
+    fi
+    digest="$(engine_get "$name" "DIGEST_$flavor")"
+    img="${img//\{flavor\}/$flavor}"
+    img="${img//\{digest\}/$digest}"
+    img="${img%@}"                      # no digest for this flavor: drop the "@"
+    printf '%s' "$img"
+}
+
+# The R_* variables below are the interface between render_vars_for() and
+# render(): one fills them, the other reads them, and shellcheck cannot follow
+# that across functions. Everything else in this file stays checked.
+# shellcheck disable=SC2034
+#
+# The FLAVOR_* keys to try, best match first. Reading a *list* is what makes a
+# machine with no exact match degrade to the generic flavor of its vendor
+# instead of silently falling through to another vendor's image (an AMD card
+# used to end up on the CUDA image that way).
+gpu_flavor_keys() {  # gpu_flavor_keys NAME
+    local name="$1" drv major gfx
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+        drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ' || true)"
+        major="${drv%%.*}"
+        if [ "${major:-0}" -ge 580 ]; then
+            printf 'FLAVOR_NVIDIA_580\nFLAVOR_NVIDIA\nFLAVOR_DEFAULT\n'
+        else
+            printf 'FLAVOR_NVIDIA\nFLAVOR_DEFAULT\n'
+        fi
+        return 0
+    fi
+    if command -v rocminfo >/dev/null 2>&1; then
+        gfx="$(rocminfo 2>/dev/null | grep -oE 'gfx[0-9]+' | head -1 || true)"
+        case "$gfx" in
+            gfx120*) printf 'FLAVOR_AMD_RDNA4\n' ;;
+            gfx115*) printf 'FLAVOR_AMD_STRIX\n'  ;;
+            gfx11*)  printf 'FLAVOR_AMD_RDNA3\n'  ;;
+        esac
+        printf 'FLAVOR_AMD\nFLAVOR_DEFAULT\n'
+        return 0
+    fi
+    if [ -d /dev/dri ]; then printf 'FLAVOR_INTEL\nFLAVOR_DEFAULT\n'; return 0; fi
+    printf 'FLAVOR_DEFAULT\n'
+}
+
+# The GPU compute capability, for engines that compile (CUDA_ARCHITECTURES).
+# 89 (Ada) is a sane default: it produces an image that RUNS on any newer card
+# through PTX, instead of failing to start with "no kernel image".
+gpu_cuda_arch() {
+    local cc
+    cc="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ' || true)"
+    case "$cc" in
+        *.*) printf '%s' "${cc/.}" ;;
+        '')  printf '89' ;;
+        *)   printf '%s' "$cc" ;;
+    esac
+}
+
+# --- descriptor -> command line ---------------------------------------------
+# Placeholders are filled from the R_* variables, in one place, so the CLI and
+# the installer cannot disagree about what "{path}" means.
+render() {  # render TEMPLATE
+    local t="$1"
+    t="${t//\{ref\}/$R_REF}"
+    t="${t//\{family\}/$R_FAMILY}"
+    t="${t//\{model\}/$R_MODEL}"
+    t="${t//\{name\}/$R_NAME}"            # file name, for a "file:" reference
+    t="${t//\{path\}/$R_PATH}"            # its path INSIDE the container
+    t="${t//\{context\}/$R_CONTEXT}"
+    t="${t//\{kv\}/$R_KV}"
+    t="${t//\{vision\}/$R_VISION}"
+    t="${t//\{store\}/$R_STORE}"
+    t="${t//\{port\}/$R_PORT}"
+    t="${t//\{gguf\}/$R_GGUF}"
+    t="${t//\{engine_ref\}/$R_ENGINE_REF}"  # tag a source-built engine came from
+    t="${t//\{commit\}/$R_COMMIT}"          # ...and the commit it resolved to
+    t="${t//\{flavor\}/$R_FLAVOR}"
+    t="${t//\{cuda_arch\}/$R_CUDA_ARCH}"
+    printf '%s' "$t"
+}
+
+# Fill the R_* variables render() uses, from an engine and a model reference.
+# Called before every render, so a command cannot render with another command's
+# leftovers (which is how a {port} used to come out empty).
+render_vars_for() {  # render_vars_for ENGINE REF
+    local engine="$1" ref="$2"
+    R_REF="$ref"
+    R_FAMILY="${ref%%/*}"; R_MODEL="${ref#*/}"
+    [ "$R_MODEL" = "$ref" ] && R_MODEL=""
+    R_NAME='' R_PATH=''
+    case "$ref" in
+        file:*) R_NAME="${ref#file:}"; R_PATH="/data/gguf/$R_NAME" ;;
+    esac
+    # Tuning: read from models.conf, with defaults that are valid for every
+    # engine. KV defaults to q8_0: on the strata-poly families it halves the
+    # attention cache's VRAM with bit-identical answers, and it is one of the
+    # formats upstream actually accepts (q4_0 was silently ignored and the
+    # engine ran fp16, the most expensive one).
+    R_CONTEXT="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"; R_CONTEXT="${R_CONTEXT:-262144}"
+    R_KV="$(kv_get "$CADGER_MODELS_CONF" KV)";           R_KV="${R_KV:-q8_0}"
+    R_VISION="$(kv_get "$CADGER_MODELS_CONF" VISION)";   R_VISION="${R_VISION:-off}"
+    R_STORE=/data
+    R_PORT="$(engine_get "$engine" PORT)"; R_PORT="${R_PORT:-$CADGER_LLM_PORT_DEFAULT}"
+    R_GGUF="$(engine_get "$engine" SHARED_GGUF)"
+    R_CUDA_ARCH="$(gpu_cuda_arch)"
+    # A source-built engine fetches its own sources when it starts, and it must
+    # fetch the SAME commit its image was built from — a tag can be moved
+    # upstream, and then the running code would no longer be the compiled one.
+    R_ENGINE_REF="$(engine_built_get "$engine" ref)"
+    R_COMMIT="$(engine_built_get "$engine" commit)"
+    # Word splitting is wanted: gpu_flavor_keys prints one candidate per line.
+    # shellcheck disable=SC2046
+    R_FLAVOR="$(engine_get_first "$engine" $(gpu_flavor_keys "$engine"))"
+}
