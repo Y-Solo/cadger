@@ -10,6 +10,7 @@ src/shell/log.sh
 src/shell/paths.sh
 src/shell/fs.sh
 src/shell/engine.sh
+src/shell/api.sh
 src/shell/ui.sh
 src/shell/priv.sh
 src/shell/checks.sh
