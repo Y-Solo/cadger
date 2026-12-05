@@ -129,11 +129,18 @@ installer_build_engine_from_source() {
     # line in the descriptor, not another Dockerfile.
     local packages extra; packages="$(engine_get "$ENGINE" BUILD_PACKAGES)"
     if [ -n "$packages" ]; then
-        # The build context is the directory holding the small extra Containerfile
-        # (engines/), so nothing has to be copied around to add a package.
-        extra="$(dirname "$(ls "$SELF"/engines/*.Containerfile 2>/dev/null | head -1)")"
-        [ -n "$extra" ] && [ -d "$extra" ] || cadger_die \
+        # The small extra Containerfile is STAGED in the account's build directory,
+        # like the controller and supervisor contexts. It cannot be used where it
+        # ships: the checkout lives in the installing user's home, which is mode 0700
+        # on a normal Fedora/Bluefin, so the account cannot even stat a context that
+        # points there — podman reports that as "context must be a directory", which
+        # says nothing about the real cause.
+        extra_src="$(ls "$SELF"/engines/*.Containerfile 2>/dev/null | head -1)"
+        [ -n "$extra_src" ] || cadger_die \
             "engine '$ENGINE' asks for BUILD_PACKAGES but no extra Containerfile ships in engines/"
+        extra="$CADGER_BUILD_DIR/extra"
+        run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$extra"
+        run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$extra_src" "$extra/"
         ui_spin "adding to the engine image: $packages" \
             run_as_llm podman build --build-arg "ENGINE_IMAGE=$ENGINE_REF" \
                 --build-arg "BUILD_PACKAGES=$packages" \

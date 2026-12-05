@@ -10,6 +10,10 @@
 #
 # 'run' is replaced by a recorder: the point is the command the installer WOULD run,
 # which makes this testable without root, without podman and without a container.
+# ENGINE, ENGINE_REF_ARG, DRY_RUN and the CADGER_* paths are INPUTS to the installer
+# code under test: written here, read inside the sourced functions, which the linter
+# cannot follow. The directive must precede the first command to cover the file.
+# shellcheck disable=SC2034
 . "$(dirname "$0")/../lib/assert.sh"
 cd "$(dirname "$0")/../.." || exit 2
 # shellcheck disable=SC2034
@@ -25,7 +29,15 @@ SELF="$PWD"; export SELF
 # shellcheck source=/dev/null
 . src/shell/engine.sh
 # shellcheck source=/dev/null
+. src/shell/ui.sh
+# shellcheck source=/dev/null
+. src/shell/priv.sh
+# shellcheck source=/dev/null
+. src/shell/checks.sh
+# shellcheck source=/dev/null
 . src/installer/lib/deploy.sh
+# shellcheck source=/dev/null
+. src/installer/lib/images.sh
 
 t_begin "the build directory is created for the account, as a target"
 : > "$T/run.log"
@@ -57,5 +69,38 @@ for d in CADGER_BUILD_DIR CADGER_STATE_DIR CADGER_ENGINES_DIR CADGER_DATA_DIR CA
         *) t_fail "$d is not the target of its own install -d" "line: $line" ;;
     esac
 done
+
+t_begin "every build context belongs to the account (it cannot read the checkout)"
+# The account cannot traverse the installing user's home (0700 on Fedora/Bluefin), so
+# any context given to 'podman build' has to live under its own build directory. This
+# is the invariant that would have caught the extra-packages build, which pointed at
+# the checkout's engines/ and died as "context must be a directory".
+: > "$T/builds.log"
+# Record instead of running; a push of build output is the command's last argument.
+run_as_llm() {
+    printf '%s\n' "$*" >> "$T/builds.log"
+    case "$*" in *rev-parse*) printf '%s\n' "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" ;; esac
+    return 0
+}
+run() { printf '%s\n' "$*" >> "$T/ctx.log"; return 0; }
+ui_spin() { shift; "$@" >/dev/null 2>&1 || true; }
+# Read the descriptors from the checkout, as the installer does.
+CADGER_DESCRIPTORS_DIR="$PWD/engines"; export CADGER_DESCRIPTORS_DIR
+CADGER_ENGINES_DIR="$PWD/engines";     export CADGER_ENGINES_DIR
+ENGINE=polystrata
+ENGINE_REF_ARG=v9.9.9-test          # pin it: never ask GitHub for 'latest' in a test
+DRY_RUN=0
+installer_build_engine_from_source >/dev/null 2>&1 || t_fail "the engine build path runs" "it returned non-zero"
+ctxs="$(awk '{for (i = 1; i <= NF; i++) if ($i == "build") print $(NF)}' "$T/builds.log")"
+assert_ne '' "$ctxs" "the build commands were recorded"
+n=0
+for c in $ctxs; do
+    n=$((n + 1))
+    case "$c" in
+        "$CADGER_BUILD_DIR"/*) t_ok "build context $n is inside the account's build directory" ;;
+        *) t_fail "build context $n is NOT the account's: $c" "the account cannot read it" ;;
+    esac
+done
+assert_contains "$(cat "$T/ctx.log")" "install -m 0644 -o llm" "the extra Containerfile is staged for the account"
 
 t_summary
