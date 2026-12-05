@@ -134,6 +134,14 @@ How it behaves (please respect this design):
   * GET /health returns 200 "ok" as soon as the controller is up.
   * GET /v1/models returns 200 when the LLM is ready; 503 while it is still
     loading (keep retrying until your timeout).
+  * HTTP 401 and 403 are CONFIGURATION problems, not loading problems - do NOT poll, and
+    do not look for a token you do not need. Nothing will change by waiting:
+      - 401: a client token is set on the PC and yours is missing or wrong.
+      - 403: your IP is not in the PC's allowlist. A DHCP change is the usual cause
+        (the machine that used to be 192.168.10.76 may answer from a new address now).
+    Both are fixed on the PC by the human: cadger set clients <ip,ip,...> (no root
+    needed). Ask for that; a refusal about WHO you are never resolves by retrying.
+  * 403/401 are about identity, 503 is about readiness. Do not confuse them.
   * Response header "X-LLM-State":
       - "free" : no human on the PC — the LLM is loading or serving.
       - "busy" : a human is logged in right now (the LLM is paused to give them

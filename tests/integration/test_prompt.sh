@@ -30,6 +30,15 @@ t_begin "the idle timeout it announces is the machine's, not the shipped default
 # what is left is the deployed value, which is the one being tested.
 assert_contains "$out" "rearms a 42 s idle timer" "the deployed value, not the shipped 300"
 
+t_begin "the prompt tells the agent what a refusal means"
+# A real client spent five minutes polling a controller that was answering 403 to every
+# request, then reported "a token is required" and stopped. A refused identity never
+# resolves by waiting, so the prompt has to say so, and say which code is which.
+assert_contains "$out" "401 and 403 are CONFIGURATION problems" "the distinction is stated"
+assert_contains "$out" "403: your IP is not in the PC's allowlist" "403 is the allowlist"
+assert_contains "$out" "401: a client token is set" "401 is the token"
+assert_contains "$out" "do NOT poll" "and the agent is told not to wait"
+
 t_begin "and it never prints the client token"
 assert_contains "$out" "CLIENT_API_KEY value in" "it says where the secret lives"
 assert_not_contains "$out" "super-secret-value-xyz" "but not the secret itself"
