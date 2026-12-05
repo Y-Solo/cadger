@@ -83,7 +83,15 @@ first="$(engine_pid)"
 t_begin "a human session stops the engine (it gives the GPU back)"
 helper="$(cat "$CTRL/helper.pid" 2>/dev/null || printf 0)"
 touch "$CTRL/stop"
-if wait_gone "$first" 100; then t_ok "engine stopped"; else t_fail "engine stopped when 'stop' appeared"; fi
+if wait_gone "$first" 100; then
+    t_ok "engine stopped"
+else
+    t_fail "engine stopped when 'stop' appeared" "pid $first still running after 10s"
+    # The supervisor's own journal, on the failure path only: a stop that did not
+    # happen is impossible to diagnose from the outside, and this test runs on
+    # machines nobody can attach a debugger to.
+    sed 's/^/         | /' "$T/sup.log" | tail -20
+fi
 # The engine's own tree, not just the process the supervisor started directly.
 if wait_gone "$helper" 100; then
     t_ok "and its background helper went with it (nothing left holding the GPU)"

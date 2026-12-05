@@ -48,21 +48,40 @@ start_engine() {
     cadger_log "engine pid $CHILD"
 }
 
-# kill_engine SIG — signal the engine's WHOLE process group when we can work out
-# which one it is, and fall back to the plain pid otherwise.
+# engine_descendants PID — every process the engine started, deepest first.
 #
-# Why not just `kill -TERM -$PID`: the negative-pid form is a shell EXTENSION
-# (dash's builtin refuses it), and the supervisor runs under whichever /bin/sh the
-# engine image ships. Asking ps for the group and handing the negative number to the
-# EXTERNAL kill works in every shell — and it is the difference between "the engine
-# stopped" and "an orphan of the engine still holds the GPU's VRAM".
+# Why this exists: an engine's CMD is a shell line, so the server that holds the GPU
+# can be a GRANDCHILD of this supervisor. Signalling only $CHILD would leave that
+# orphan running with the VRAM still allocated. Process GROUPS would solve it in one
+# call, but they need the shell to have created a separate group for the job, and
+# 'set -m' does not do that under every /bin/sh a container may ship. Reading the
+# parent/child links from ps works with any shell and any ps.
+engine_descendants() {
+    KE_PS=$(ps -eo pid=,ppid= 2>/dev/null)
+    KE_LIST="$1"
+    KE_FRONT="$1"
+    KE_ROUNDS=0
+    while [ -n "$KE_FRONT" ] && [ "$KE_ROUNDS" -lt 10 ]; do
+        KE_NEXT=""
+        for KE_F in $KE_FRONT; do
+            for KE_C in $(printf '%s\n' "$KE_PS" | awk -v p="$KE_F" '$2 == p {print $1}'); do
+                [ "$KE_C" = "$$" ] && continue          # never the supervisor itself
+                KE_NEXT="$KE_NEXT $KE_C"
+            done
+        done
+        KE_LIST="$KE_LIST $KE_NEXT"
+        KE_FRONT="$KE_NEXT"
+        KE_ROUNDS=$((KE_ROUNDS + 1))
+    done
+    printf '%s' "$KE_LIST"
+}
+
+# kill_engine SIG — signal the engine AND everything it started.
 kill_engine() {
     KE_SIG="$1"
-    KE_PGID=$(ps -o pgid= -p "$CHILD" 2>/dev/null | tr -d ' ')
-    KE_OWN=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
-    if [ -n "$KE_PGID" ] && [ "$KE_PGID" != "$KE_OWN" ]; then
-        command kill -s "$KE_SIG" -- "-$KE_PGID" 2>/dev/null && return 0
-    fi
+    for KE_PID in $(engine_descendants "$CHILD"); do
+        command kill -s "$KE_SIG" "$KE_PID" 2>/dev/null || true
+    done
     command kill -s "$KE_SIG" "$CHILD" 2>/dev/null
 }
 
