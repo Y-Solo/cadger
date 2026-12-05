@@ -49,9 +49,18 @@ installer_detect_distro     >>"$T/det.log" 2>&1 || rc=$?
 assert_status 0 "$rc" "the read-only detection phase completes on a fresh machine"
 assert_not_contains "$(cat "$T/det.log")" "invalid user" \
     "nothing tries to act as the service account"
-assert_ne '' "${GPU_DRIVER:-}" "the GPU driver is captured for the later CDI step"
-assert_contains "$(cat "$T/det.log")" "once the service account exists" \
-    "the CDI state is reported, not acted on"
+# The invariant, not the hardware: a runner has no NVIDIA GPU, so anything that
+# asserted "a driver was found" would fail there and prove nothing. Detection must
+# DEFINE the variable (it is read later with ${GPU_DRIVER:-}) and must report the CDI
+# state whenever it has a driver to report about.
+assert_eq defined "$([ -n "${GPU_DRIVER+x}" ] && echo defined)" \
+    "GPU_DRIVER is always defined after detection (empty with no NVIDIA GPU)"
+if [ -n "${GPU_DRIVER:-}" ]; then
+    assert_contains "$(cat "$T/det.log")" "once the service account exists" \
+        "the CDI state is reported, not acted on"
+else
+    t_ok "no NVIDIA GPU here: the CDI branch is not exercised (nothing to report)"
+fi
 assert_eq '' "$(find "$T/root" -mindepth 1 2>/dev/null)" "detection created nothing"
 assert_eq '' "$(find "$T/state" -mindepth 1 2>/dev/null)" "detection created no state"
 
