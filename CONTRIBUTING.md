@@ -20,7 +20,9 @@ make lint      # shellcheck, when it is installed
 
 - `make check` parses each `*.sh` part. Nothing is `shellcheck`-only: the syntax pass
   is the floor, and `make lint` (optional) is the ceiling.
-- `make test` = `test-unit` + `test-integration`. Both first **assemble** the
+- `make test` = `test-unit` + `test-integration` + `test-controller`
+  (`make test-controller` alone runs the Python package's suite). The shell halves
+  first **assemble** the
   artifacts, because the tests run against what actually gets installed — a part
   that parses but assembles into something broken must fail here. The runner
   (`tests/run.sh`) is dependency-free; each test file is a standalone script using

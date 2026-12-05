@@ -204,7 +204,7 @@ group.
   # GitHub OIDC issuer, then verify the tarball against the shipped checksums
   cosign verify-blob \
     --bundle cadger.tar.gz.bundle \
-    --certificate-identity-regexp '<the project repository URL>' \
+    --certificate-identity-regexp '^https://github\.com/Y-Solo/cadger/\.github/workflows/release\.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     cadger.tar.gz
   sha256sum -c SHA256SUMS

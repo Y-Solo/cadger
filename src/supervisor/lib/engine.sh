@@ -48,6 +48,24 @@ start_engine() {
     cadger_log "engine pid $CHILD"
 }
 
+# kill_engine SIG — signal the engine's WHOLE process group when we can work out
+# which one it is, and fall back to the plain pid otherwise.
+#
+# Why not just `kill -TERM -$PID`: the negative-pid form is a shell EXTENSION
+# (dash's builtin refuses it), and the supervisor runs under whichever /bin/sh the
+# engine image ships. Asking ps for the group and handing the negative number to the
+# EXTERNAL kill works in every shell — and it is the difference between "the engine
+# stopped" and "an orphan of the engine still holds the GPU's VRAM".
+kill_engine() {
+    KE_SIG="$1"
+    KE_PGID=$(ps -o pgid= -p "$CHILD" 2>/dev/null | tr -d ' ')
+    KE_OWN=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    if [ -n "$KE_PGID" ] && [ "$KE_PGID" != "$KE_OWN" ]; then
+        command kill -s "$KE_SIG" -- "-$KE_PGID" 2>/dev/null && return 0
+    fi
+    command kill -s "$KE_SIG" "$CHILD" 2>/dev/null
+}
+
 # stop_engine — give the GPU back. TERM to the WHOLE PROCESS GROUP first, then a
 # BOUNDED wait: an engine that ignores TERM (a stuck CUDA context, a wedged server)
 # must not freeze the supervisor, or the LLM would never come back and the GPU
@@ -65,7 +83,7 @@ stop_engine() {
     [ -n "$CHILD" ] || return 0
     cadger_log "the GPU is needed elsewhere -> stopping engine=$ENGINE (pid $CHILD)"
     # The plain pid is the fallback for the case where job control is unavailable.
-    kill -TERM -"$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
+    kill_engine TERM
     i=0
     while [ "$i" -lt "$CADGER_STOP_GRACE" ] && kill -0 "$CHILD" 2>/dev/null; do
         sleep 1
@@ -73,7 +91,7 @@ stop_engine() {
     done
     if kill -0 "$CHILD" 2>/dev/null; then
         cadger_warn "engine ignored TERM for ${CADGER_STOP_GRACE}s -> sending KILL"
-        kill -KILL -"$CHILD" 2>/dev/null || kill -KILL "$CHILD" 2>/dev/null
+        kill_engine KILL
         sleep 1
     else
         cadger_log "engine stopped on TERM"

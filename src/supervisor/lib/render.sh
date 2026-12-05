@@ -23,14 +23,20 @@ sed_esc() {
 #   {context} {kv} {vision} the tuning, from models.conf
 #   {store}                 the writable store (/data here)
 #   {gguf}                  the shared GGUF folder, from the descriptor
-#   {engine_ref}            the commit/tag an image built from source resolved to
+#   {engine_ref}            the tag an image built from source resolved to
+#   {commit}                ...and the COMMIT it resolved to: an engine that fetches
+#                           its own sources at start (PolyStrata) must fetch the commit
+#                           its image was built from, never the tag — upstream may
+#                           move a tag, and then the running code would no longer be
+#                           the code that was compiled.
 #   {port} {flavor} {cuda_arch}  from settings.conf
 render() {
     # An engine with a pinned prebuilt image has no <engine>.built: read it
-    # guardedly, so a missing file is simply an empty {engine_ref}.
-    EREF=""
+    # guardedly, so a missing file is simply an empty {engine_ref}/{commit}.
+    EREF=""; ECOMMIT=""
     if [ -r "$CADGER_ENGINES_DIR/$ENGINE.built" ]; then
         EREF=$(sed -n 's/^ref=//p' "$CADGER_ENGINES_DIR/$ENGINE.built" | tail -1)
+        ECOMMIT=$(sed -n 's/^commit=//p' "$CADGER_ENGINES_DIR/$ENGINE.built" | tail -1)
     fi
     printf '%s' "$1" | sed \
         -e "s|{ref}|$(sed_esc "${REF:-}")|g" \
@@ -44,6 +50,7 @@ render() {
         -e "s|{store}|$(sed_esc "${CADGER_STORE:-}")|g" \
         -e "s|{gguf}|$(sed_esc "$(desc "$ENGINE" SHARED_GGUF)")|g" \
         -e "s|{engine_ref}|$(sed_esc "${EREF:-}")|g" \
+        -e "s|{commit}|$(sed_esc "${ECOMMIT:-}")|g" \
         -e "s|{port}|$(sed_esc "${PORT:-}")|g" \
         -e "s|{flavor}|$(sed_esc "${FLAVOR:-}")|g" \
         -e "s|{cuda_arch}|$(sed_esc "${CUDA_ARCH:-}")|g"

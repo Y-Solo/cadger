@@ -101,7 +101,27 @@ for ph in $(grep -v -e '^#' -e '^IMAGE=' engines/*.conf | grep -o '{[a-z_]*}' | 
     esac
 done
 
-t_begin "config templates carry the fixed defaults"
+t_begin "both renderers know the same placeholders"
+# A descriptor is executed by the CLI (cadger try) AND by the supervisor (the
+# background session). A placeholder one of them does not know stays literal in the
+# command it builds — that is how PolyStrata's source URL would have been fetched
+# from "{commit}.tar.gz" in the background session while working fine interactively.
+cli_ph="$(sed -n 's/^ *t="\${t\/\/\\{\([a-z_]*\)\\}.*/\1/p' src/shell/engine.sh | sort -u | tr '\n' ' ')"
+sup_ph="$(sed -n 's/.*-e "s|{\([a-z_]*\)}|.*/\1/p' src/supervisor/lib/render.sh | sort -u | tr '\n' ' ')"
+assert_ne '' "$cli_ph" "read the CLI placeholder list"
+assert_ne '' "$sup_ph" "read the supervisor placeholder list"
+for ph in $cli_ph; do
+    case " $sup_ph " in
+        *" $ph "*) t_ok "the supervisor renders $ph" ;;
+        *) t_fail "the supervisor does NOT render $ph" "the CLI does: a descriptor using it breaks in the background session" ;;
+    esac
+done
+for ph in $sup_ph; do
+    case " $cli_ph " in
+        *" $ph "*) : ;;
+        *) t_ok "the supervisor renders $ph (the CLI does not need it)" ;;
+    esac
+done
 assert_eq 'q8_0' "$(sed -n 's/^KV=//p' config/models.conf | tail -1)" \
     "KV defaults to q8_0 (q4_0 is refused upstream and silently became fp16)"
 assert_not_contains "$(cat config/models.conf)" 'mooch' "no trace of the old name"
