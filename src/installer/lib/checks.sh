@@ -104,6 +104,10 @@ installer_detect_gpu() {
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
         local drv
         drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')"
+        # Read by installer_main() (assembled after this file) to write the CDI
+        # specification once the account exists: a cross-part contract, hence the
+        # local opt-out.
+        # shellcheck disable=SC2034
         GPU_DRIVER="$drv"
         log_ok "NVIDIA driver ${drv:-unknown} (compute capability ${CUDA_ARCH})"
         installer_cdi_status "$drv"
