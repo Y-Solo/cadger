@@ -18,7 +18,7 @@ cmd_status() {
     if api_health 3; then printf 'up\n'; else printf 'DOWN\n'; fi
     printf 'endpoint  : %s\n' "$(api_base)"
     printf 'models    : '
-    if ! api_models 10; then printf '(unavailable — token set? machine off?)\n'; fi
+    if ! api_models 10; then printf '(unavailable — controller down, or the engine still loading)\n'; fi
     printf '\n'
 }
 
@@ -39,42 +39,6 @@ cmd_config() {
 # address" must be refused here rather than silently never matching. Exact
 # strings are compared by the controller, so a typo means a client that cannot
 # connect — the error message must be about the address, not about the network.
-validate_clients() {  # validate_clients "ip,ip,..."
-    local list="$1" tok oct
-    local -a toks=()
-    oct='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
-    IFS=',' read -ra toks <<< "$list"
-    [ "${#toks[@]}" -gt 0 ] || cadger_die "empty list"
-    for tok in "${toks[@]}"; do
-        # A NETWORK, not only an address: on a LAN where a machine's address can change,
-        # allowing the subnet is what keeps a relay working after a DHCP lease moves. The
-        # failure it prevents is nasty because the client cannot tell it apart from
-        # "still starting up" - both are simply a refused connection.
-        case "$tok" in
-            */*)
-                net="${tok%%/*}"; pfx="${tok##*/}"
-                case "$pfx" in ''|*[!0-9]*) cadger_die "not a prefix length: '$tok'" ;; esac
-                if grep -qE "^(${oct}[.]){3}${oct}$" <<< "$net"; then
-                    [ "$pfx" -le 32 ] || cadger_die "prefix out of range for IPv4: '$tok'"
-                    continue
-                fi
-                if grep -qE '^[0-9A-Fa-f:.]+$' <<< "$net" && [ "$(tr -cd ':' <<< "$net" | wc -c)" -ge 2 ]; then
-                    [ "$pfx" -le 128 ] || cadger_die "prefix out of range for IPv6: '$tok'"
-                    continue
-                fi
-                cadger_die "not a network: '$tok'"
-                ;;
-        esac
-        if grep -qE "^(${oct}\.){3}${oct}$" <<< "$tok"; then continue; fi   # IPv4
-        case "$tok" in *:::) cadger_die "not an IP address: '$tok'" ;; esac   # '::' may not repeat 3 times
-        if grep -qE '^[0-9A-Fa-f:.]+$' <<< "$tok" \
-           && [ "$(tr -cd ':' <<< "$tok" | wc -c)" -ge 2 ] \
-           && [ "$(grep -oF '::' <<< "$tok" | wc -l)" -le 1 ] \
-           && ! grep -qE '[0-9A-Fa-f]{5,}' <<< "$tok"; then continue; fi   # IPv6
-        cadger_die "not an IP address: '$tok'"
-    done
-}
-
 cmd_set() {
     require_state_dir
     case "${1:-}" in
@@ -89,13 +53,7 @@ cmd_set() {
                 log_ok "idle timeout -> ${2}s (applies within a few seconds, no restart)"
             fi
             ;;
-        clients)
-            [ -n "${2:-}" ] || cadger_die "usage: cadger set clients <ip,ip,...>"
-            validate_clients "$2"
-            kv_set "$CADGER_SETTINGS_CONF" ALLOWED_CLIENTS "$2"
-            log_ok "allowed clients -> $2 (applies within a few seconds)"
-            ;;
-        '')  cadger_die "usage: cadger set <engine|idle|clients> ..." ;;
-        *)   cadger_die "unknown setting: $1 (engine, idle, clients)" ;;
+        '')  cadger_die "usage: cadger set <engine|idle> ..." ;;
+        *)   cadger_die "unknown setting: $1 (engine, idle)" ;;
     esac
 }

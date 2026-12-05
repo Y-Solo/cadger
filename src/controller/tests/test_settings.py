@@ -8,8 +8,8 @@ from ctrl.settings import Settings, parse
 
 class ParseTests(unittest.TestCase):
     def test_ignores_comments_and_blanks(self):
-        data = parse("# a comment\n\nIDLE_TIMEOUT=60\n\nALLOWED_CLIENTS=a,b\n")
-        self.assertEqual(data, {"IDLE_TIMEOUT": "60", "ALLOWED_CLIENTS": "a,b"})
+        data = parse("# a comment\n\nIDLE_TIMEOUT=60\n\nNON_HUMAN_USERS=llm,gdm\n")
+        self.assertEqual(data, {"IDLE_TIMEOUT": "60", "NON_HUMAN_USERS": "llm,gdm"})
 
     def test_last_value_wins(self):
         self.assertEqual(parse("K=1\nK=2\n")["K"], "2")

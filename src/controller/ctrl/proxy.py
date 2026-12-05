@@ -29,12 +29,10 @@ def _has_body(status):
 def forward(handler, ctx):
     """Relay the in-flight request to the engine.
 
-    handler must expose: command, path, headers, read_body(), check_client(),
+    handler must expose: command, path, headers, read_body(),
     send_response(), send_header(), end_headers() and wfile. A rejected body
     (read_body returns None) means the idle timer is NOT rearmed.
     """
-    if not handler.check_client():
-        return
     body = handler.read_body()
     if body is None:
         return

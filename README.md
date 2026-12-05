@@ -290,7 +290,6 @@ in your own storage.
 cadger status                  # controller health + models (JSON)
 cadger config                  # the runtime settings (engine, idle timeout, clients)
 cadger set idle <seconds>      # power off after N seconds idle (0 = never)
-cadger set clients <ip|net,..> # addresses or subnets allowed to reach the API
 cadger set engine <name>       # the engine the background session uses
 cadger doctor                  # check the whole installation
 cadger prompt                  # print the setup task for the agent that will use this PC
@@ -315,7 +314,7 @@ the end, with this machine's address, MAC, endpoints, the model it holds and its
 timeout. Worth having as a command because the moment you need it again is rarely the
 moment you installed: it is after re-installing the *other* machine.
 
-`cadger config` shows the settings, and `cadger set idle` / `cadger set clients`
+`cadger config` shows the settings, and `cadger set idle` / `cadger set engine`
 change them — the controller picks the change up within seconds, with no restart
 and no root.
 
@@ -357,8 +356,12 @@ avoids the usual breakage points deliberately, but on other distributions it is
 
 ## Security in one breath
 
-Only your LAN can reach it, and only from the addresses you allowlist; an
-optional token (`CLIENT_API_KEY`) can be required on top. The engine runs
+Only your LAN can reach it, and there is **no credential at all** — no address to
+allowlist, no token to leak or rotate. That is deliberate: cadger assumes a network you
+trust and is never meant to be exposed to the internet. The boundary is the network. If you
+ever need to reach it from outside, put it behind a VPN rather than adding a secret, and
+remember that a client whose address changes (a DHCP lease) can never break access again.
+The engine runs
 isolated — no system bus, `DropCapability=ALL`, `NoNewPrivileges`,
 read-only root filesystem, one writable volume — and its only interface to the
 control directory is read-only. A human at the keyboard forces the GPU back with

@@ -100,8 +100,7 @@ class _ControllerServer:
 class ServerTestCase(unittest.TestCase):
     """Base for tests that need the real HTTP server against a fake upstream."""
 
-    def start(self, allowed="127.0.0.1,::1", token="", max_body=None,
-              idle="60", backend="log", extra=None):
+    def start(self, max_body=None, idle="60", backend="log", extra=None):
         self.tmp = tempfile.mkdtemp(prefix="cadger-ctrl-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.ctrl = self.tmp   # the control directory the server uses
@@ -113,8 +112,6 @@ class ServerTestCase(unittest.TestCase):
             "CADGER_CTRL": self.tmp,
             "LLM_HOST": "127.0.0.1",
             "LLM_PORT": str(self.upstream.port),
-            "ALLOWED_CLIENTS": allowed,
-            "CLIENT_API_KEY": token,
             "IDLE_TIMEOUT": idle,
             "CADGER_POWEROFF_BACKEND": backend,
         }

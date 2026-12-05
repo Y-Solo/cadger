@@ -38,10 +38,10 @@ def main(argv=None):
     # log reader trusts, and reading "idle=300s" on a machine configured for 60 sends
     # them chasing a bug that is not there. The effective value is in GET /config.
     log.info("starting: port=%d llm=%s:%d idle=%ds (env default; settings.conf wins) "
-             "backend=%s allowlist=%s token=%s",
+             "backend=%s auth=none (trusted LAN: any host that can reach this port "
+             "is served - never expose it)",
              cfg.proxy_port, cfg.llm_host, cfg.llm_port, cfg.idle_timeout,
-             cfg.poweroff_backend, sorted(cfg.allowed_clients),
-             "yes" if cfg.client_key else "no")
+             cfg.poweroff_backend)
 
     stop_event = threading.Event()
     watcher = threading.Thread(target=watch_loop, args=(ctx, power, stop_event),

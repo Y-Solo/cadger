@@ -8,8 +8,9 @@ says so.
 
 cadger runs a **local** LLM on your own gaming PC and serves it to the machines you
 choose on your **LAN**. Nothing is exposed to the internet. A single container — the
-controller — is the only thing listening on the network, and it is gated by an **IP
-allowlist** on every route (plus an optional bearer token). The model runs in a
+controller — is the only thing listening on the network, and it carries **no credential
+of its own**: it serves whatever can reach it, which on a home LAN means the LAN. The
+model runs in a
 **separate** container with no access to the system bus and no path to a human's
 home. Installing needs `root` once; day-to-day use (choosing and downloading models,
 changing engine settings) needs **no** privileges at all. The whole host footprint is
@@ -20,21 +21,25 @@ removed by the uninstaller.
 
 - The only network listener is the controller, on the LAN, bound to **`PROXY_PORT`**
   (`8081` by default in `config/cadger.env`; the effective value lives in
-  `settings.conf`). It binds `0.0.0.0` **on purpose** — the container runs with
-  `Network=host` so it can see the client's real IP — and it is the **allowlist**,
-  not the bind address, that keeps it private (`src/controller/ctrl/api.py`).
-- **Every** route is checked against the allowlist (`ALLOWED_CLIENTS`). An address
-  that is not listed gets `403`, **including on `GET /health`**. The optional
-  `CLIENT_API_KEY` adds a bearer-token check on the model and relay routes
-  (`/config`, `/models`, `/models/select`, and everything proxied to the engine).
-- `GET /health` deliberately needs **no** token, so a liveness probe can never be
-  mistaken for real use. It also does **not** rearm the idle timer.
-- The token is compared as **bytes** with `hmac.compare_digest`. It is compared
-  against `b"Bearer " + key` after encoding the header as latin-1: a non-ASCII
-  `Authorization` value would otherwise make `compare_digest` raise, and one crafted
-  header would crash the handler instead of being rejected.
-- The allowlist uses the **real** TCP client address (`self.client_address[0]`).
-  Spoofable headers such as `X-Forwarded-For` are never consulted.
+  `settings.conf`). It binds `0.0.0.0` **on purpose**: the container runs with
+  `Network=host`, and this is the socket the LAN uses.
+- **There is no client authentication.** Any host that can reach `PROXY_PORT` is served:
+  no address list, no token, no header. That is a decision, not an oversight, and it was
+  paid for: the address allowlist this used to enforce refused a client whose DHCP lease
+  had moved — and from the client's side a refusal is indistinguishable from "still
+  starting up", so it retried and then reported a failure that was really a changed
+  address. An optional bearer token was the other candidate, and it would have had to
+  reach that client through a conversation, which hands the secret to a third-party
+  model. **The boundary is the network.** cadger assumes a LAN you trust and is never
+  meant to be exposed to the internet; if you need it from elsewhere, put it behind a
+  VPN rather than asking for a secret to be added.
+- What that costs, plainly: any device on that network can use the LLM while the PC is
+  awake and nobody is at it. cadger's own rules bound it — a human at the keyboard takes
+  the GPU back within seconds, and with no traffic the machine powers itself off — but a
+  hostile device could keep it awake by sending requests. On a home LAN behind a router,
+  that is the trade this project makes.
+- `GET /health` answers directly and does **not** rearm the idle timer: a liveness probe
+  can never be mistaken for real use, so a relay cannot keep the box alive by polling.
 - The engine itself listens on **`127.0.0.1:8080` only** — never on the LAN. The
   controller relays to it over loopback and adds its own upstream `Authorization`
   header when one is configured.
@@ -85,8 +90,9 @@ compromise, not a hardening, and it should be read that way:
   there is **no SELinux type enforcement**. The containment that remains is
   **rootless podman** (the `llm` account maps to an unprivileged UID), the read-only
   root filesystem, the dropped capabilities and the missing system bus on the engine.
-- What it does **not** do: it does not weaken the LAN-facing allowlist or the token,
-  and it does not grant the containers any capability they were not given elsewhere.
+- What it does **not** do: it does not change what the controller serves (it has no
+  client authentication to weaken) and it does not grant the containers any capability
+  they were not given elsewhere.
 - If the host runs SELinux **disabled** (check with `getenforce`), the setting is a
   no-op.
 
@@ -121,7 +127,7 @@ compromise, not a hardening, and it should be read that way:
   read in a sitting, and a user-writable CLI would otherwise be a way to run
   arbitrary code as whoever types `cadger` next.
 - **Daily use needs no privileges.** Choosing a model, changing the engine setting,
-  adjusting the idle timeout or the allowlist are edits to group-writable files
+  adjusting the idle timeout or the engine setting are edits to group-writable files
   (`models.conf`, `settings.conf`, `engine.env`) that the controller and supervisor
   read. The supervisor restarts the engine by itself when those files change
   (`conf_snapshot`); the controller re-reads `settings.conf` within seconds.
@@ -169,8 +175,8 @@ model, or sweeping an engine setting with `cadger try`, needs no root — and a 
 LLM that *loads* a model is a local process that *runs* an engine. Anyone who can pick
 the model can pick what the engine reads. The trust boundary is therefore:
 
-- the **LAN client** cannot reach the engine except through the controller's
-  allowlist and token;
+- the **LAN client** cannot reach the engine directly: only the controller, on
+  loopback, speaks to `127.0.0.1:8080`;
 - the **`cadger` group** is trusted to choose what the engine runs;
 - the contained blast radius is still the unprivileged `llm` account, with no home,
   no system bus (engine) and a read-only root filesystem.
@@ -225,7 +231,10 @@ Kept simple on purpose:
 - **No TLS.** The traffic never leaves your LAN, and the engine listens on loopback
   only. If you do not trust your LAN, put the controller behind a reverse proxy that
   terminates TLS.
-- **No rate limiting.** Only allowlisted addresses can reach the port at all.
+- **No rate limiting, and no client authentication.** The only thing protecting the
+  port is the network it sits on: cadger assumes a LAN you trust, and a device that can
+  reach it can use — and keep awake — the LLM. See "What it listens on" above for why
+  that trade was chosen, and put it behind a VPN if you need it from anywhere else.
 - **No user accounts / OAuth.** The clients are machines you name, not people.
 
 ## Reporting a vulnerability

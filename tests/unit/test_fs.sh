@@ -29,8 +29,8 @@ assert_eq '664' "$(stat -c '%a' "$T/conf")" "mode preserved"
 assert_eq '1' "$(grep -c '^IDLE_TIMEOUT=' "$T/conf")" "no duplicate line"
 
 t_begin "kv_set adds a missing key at the end"
-kv_set "$T/conf" ALLOWED_CLIENTS '192.168.10.76,127.0.0.1'
-assert_eq '192.168.10.76,127.0.0.1' "$(kv_get "$T/conf" ALLOWED_CLIENTS)" "value"
+kv_set "$T/conf" PROXY_PORT '8081'
+assert_eq '8081' "$(kv_get "$T/conf" PROXY_PORT)" "value"
 assert_eq '4' "$(grep -c '^' "$T/conf")" "one line was appended"
 
 t_begin "kv_unset"

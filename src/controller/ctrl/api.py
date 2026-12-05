@@ -6,14 +6,11 @@ client's real address; the allowlist, not the bind address, is what keeps it
 private. Every response - including the framework's own parse errors - carries
 X-LLM-State, so a client can always tell busy from free.
 """
-import hmac
 import json
 import os
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-
-from .config import client_allowed
 
 from . import proxy
 from .models import valid_name
@@ -59,29 +56,6 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     # --- client checks ------------------------------------------------------
-    def check_client(self):
-        """Reject off-allowlist hosts and, when configured, a missing token.
-
-        Applied to every route, including the relay: the LAN-facing socket must
-        never forward an unauthenticated request to the engine.
-        """
-        ip = self.client_address[0]
-        if not client_allowed(ip, self.ctx.allowed_clients()):
-            log.warning("rejected IP %s", ip)
-            self.send_error(403, "forbidden")
-            return False
-        key = self.ctx.config.client_key
-        if key:
-            # Compare as BYTES. The header arrives latin-1 decoded, and
-            # compare_digest() raises TypeError on a non-ASCII str - one crafted
-            # header would otherwise crash the handler.
-            given = (self.headers.get("Authorization") or "").encode("latin-1", "ignore")
-            if not hmac.compare_digest(given, b"Bearer " + key.encode("utf-8")):
-                log.warning("rejected %s: bad token", ip)
-                self.send_error(401, "unauthorized")
-                return False
-        return True
-
     def read_body(self):
         """Read the request body, refusing malformed or oversized ones.
 
@@ -121,13 +95,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- routes -------------------------------------------------------------
     def _health(self):
-        # Liveness probe: the IP allowlist still applies, but no token is
-        # required and it does NOT rearm the idle timer - a ping must never look
-        # like "use".
-        if not client_allowed(self.client_address[0], self.ctx.allowed_clients()):
-            log.warning("rejected IP %s (/health)", self.client_address[0])
-            self.send_error(403, "forbidden")
-            return
+        # Liveness probe. It does NOT rearm the idle timer: a ping must never look like
+        # "use", or a relay that polls for liveness would keep the machine awake forever.
         self.send_response(200)
         self.send_header("X-LLM-State", self.ctx.llm_state())
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -136,18 +105,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"ok")
 
     def _config(self):
-        if not self.check_client():
-            return
         self._json(200, {
             "idle_timeout": self.ctx.idle_limit(),
             "proxy_port": self.ctx.proxy_port(),
-            "allowed_clients": sorted(self.ctx.allowed_clients()),
-            "auth": "token" if self.ctx.config.client_key else "allowlist-only",
+            # Kept, with an honest value: a client that reads this key expects a string,
+            # and "allowlist-only" would now be a lie.
+            "auth": "none (trusted LAN)",
         })
 
     def _models(self):
-        if not self.check_client():
-            return
         cfg = self.ctx.models.read()
         self._json(200, {
             "object": "list",
@@ -158,8 +124,6 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _select_model(self):
-        if not self.check_client():
-            return
         raw = self.read_body()
         if raw is None:
             return

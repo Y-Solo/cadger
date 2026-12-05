@@ -107,10 +107,16 @@ assert_contains "$("$CLI" config)" 'PROXY_PORT=18081' "the effective port is sho
 assert_eq '0' "$(sed -n 's/^IDLE_TIMEOUT=//p' "$CADGER_STATE_DIR/settings.conf")" "idle timeout written"
 "$CLI" set idle abc >/dev/null 2>&1
 assert_ne 0 $? "a non-numeric timeout is refused"
-"$CLI" set clients '192.168.10.76,::1' >/dev/null
-assert_eq '192.168.10.76,::1' "$(sed -n 's/^ALLOWED_CLIENTS=//p' "$CADGER_STATE_DIR/settings.conf")" "allowlist written"
-"$CLI" set clients '999.1.1.1' >/dev/null 2>&1
-assert_ne 0 $? "a bad address is refused"
+# The client allowlist was removed with the command that fed it (a trusted LAN does not
+# need a list of addresses to maintain). Both halves are asserted: the command no longer
+# exists, and nothing writes such a setting any more.
+if "$CLI" set clients '192.168.10.76' >/dev/null 2>&1; then
+    t_fail "cadger set clients still succeeds" "the setting was removed"
+else
+    t_ok "cadger set clients is refused"
+fi
+assert_not_contains "$(cat "$CADGER_STATE_DIR/settings.conf" 2>/dev/null)" 'ALLOWED_CLIENTS' \
+    "no allowlist was written"
 "$CLI" set nonsense x >/dev/null 2>&1
 assert_ne 0 $? "an unknown setting is refused"
 

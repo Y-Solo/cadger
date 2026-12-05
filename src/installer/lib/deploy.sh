@@ -17,8 +17,8 @@
 installer_deploy_env() {
     log_step "Container environment and Quadlets"
     run install -d -m 0700 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_ENV_DIR"
-    # 0600: this file can hold CLIENT_API_KEY (the token remote clients must
-    # present). The human never needs to read it — settings.conf, which they can
+    # 0600: this file can hold API_KEY, the token the ENGINE expects on its own port.
+# present). The human never needs to read it — settings.conf, which they can
     # read and edit, carries the values they are allowed to change.
     run install -m 0600 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
         "$SELF/config/cadger.env" "$CADGER_ENV_DIR/cadger.env"

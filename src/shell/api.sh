@@ -24,25 +24,13 @@ api_port() {
 api_host() { printf '%s' "${CADGER_API_HOST:-127.0.0.1}"; }
 api_base() { printf 'http://%s:%s' "$(api_host)" "$(api_port)"; }
 
-# The bearer token, when one is configured. It lives in the service account's
-# 0600 environment file, so an ordinary user cannot read it: this returns empty
-# and the request goes out without a token (which the controller accepts only
-# when the allowlist is the whole authentication).
-api_token() {
-    local env_file="$CADGER_ENV_DIR/cadger.env"
-    [ -r "$env_file" ] || return 0
-    sed -n 's/^CLIENT_API_KEY=//p' "$env_file" | tail -1
-}
-
 # api_curl METHOD PATH [BODY] [TIMEOUT] -> body on stdout, HTTP status on
 # stderr? No: curl's exit status is what callers branch on, and a failure must
 # be distinguishable from an empty answer. Status code is printed to stdout only
 # with api_status().
 api_curl() {
-    local method="$1" path="$2" body="${3:-}" timeout="${4:-10}" token
+    local method="$1" path="$2" body="${3:-}" timeout="${4:-10}"
     local -a args=(-fsS -m "$timeout" -X "$method" "$(api_base)$path")
-    token="$(api_token)"
-    [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
     if [ -n "$body" ]; then
         args+=(-H 'Content-Type: application/json' --data-binary "$body")
     fi

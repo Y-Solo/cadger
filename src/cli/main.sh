@@ -40,7 +40,6 @@ Runtime:
   cadger status                 controller health + models (JSON)
   cadger config                 the runtime settings (engine, idle timeout, clients)
   cadger set idle <seconds>     power off after N seconds idle (0 = never)
-  cadger set clients <ip,ip>    addresses allowed to reach the API
   cadger doctor                 check the whole installation (--root, --fix)
   cadger logs                   follow the engine + controller log
   cadger restart                restart the engine and controller (needs root)

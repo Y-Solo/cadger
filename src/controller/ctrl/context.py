@@ -39,13 +39,6 @@ class Context:
         self.idle = IdleClock()
         self.log = get_logger("ctrl")
 
-    def allowed_clients(self):
-        """settings.conf may override the allowlist without a restart."""
-        raw = (self.settings.get("ALLOWED_CLIENTS") or "").strip()
-        if raw:
-            return {c.strip() for c in raw.split(",") if c.strip()}
-        return set(self.config.allowed_clients)
-
     def idle_limit(self):
         """Seconds of inactivity before power-off; 0 disables it."""
         raw = self.settings.get("IDLE_TIMEOUT")

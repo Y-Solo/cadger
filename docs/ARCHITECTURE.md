@@ -9,7 +9,7 @@ what gets written on the host and by whom.
 
 - **Controller** (`cadger-controller`) — one container, the only thing on the LAN.
   It is a small Python package (`src/controller/ctrl/`) and it does four jobs:
-  serve the HTTP entry point (allowlist + optional token), relay requests to the
+  serve the HTTP entry point, relay requests to the
   engine with streaming, watch who is at the keyboard, and power the machine off
   when it is idle. It runs with `Network=host` so it can see the client's real IP,
   and it is the **only** container wired to the system bus.
@@ -36,17 +36,20 @@ what gets written on the host and by whom.
 ## The path of a request
 
 ```
-LAN client ──(HTTP, allowlist + optional token)──▶ controller ──(loopback)──▶ engine ──▶ streamed back
+LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(loopback)──▶ engine ──▶ streamed back
 ```
 
-1. The client reaches the controller on `PROXY_PORT`. **Every** request is checked
-   against the IP allowlist; the model and relay routes also get the optional bearer
-   token. A non-listed address gets `403` before anything else happens.
-2. Once past the checks, an accepted request **rearms the idle clock** (`IdleClock`).
-   A rejected request does not — a `401`/`403`/`413` cannot keep the machine alive.
-3. `GET /health` is answered directly (allowlist still enforced, no token, no timer
-   rearm). `GET /config`, `GET /models` and `POST /models/select` are the small
-   control API. Everything else is relayed.
+1. The client reaches the controller on `PROXY_PORT`. There is **no client
+   authentication**: the API is open to anything that can reach the port, which on a home
+   LAN means the LAN. This was decided after an outage: the address allowlist it used to
+   enforce refused a client whose DHCP lease had moved, and from that client's side a
+   refusal is indistinguishable from "still starting up" — so it retried, then reported a
+   failure that was really a changed address. An optional token would have had to be
+   delivered through a conversation, which hands the secret to a third-party model.
+2. An accepted request **rearms the idle clock** (`IdleClock`). A refused request does
+   not — a `413` for a body too large cannot keep the machine alive.
+3. `GET /health` is answered directly (no timer rearm). `GET /config`, `GET /models` and
+   `POST /models/select` are the small control API. Everything else is relayed.
 4. For a relay, the controller strips hop-by-hop headers, adds its upstream
    `Authorization` if configured, and opens a loopback connection to the engine
    (`127.0.0.1:8080`). It then **re-frames** the response as HTTP/1.1 chunked
@@ -135,7 +138,7 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 |------|--------------|-----------|-------|
 | `/var/lib/cadger` | `llm:cadger` `2770` | installer | the one state directory; `setgid` so atomic replaces keep the group |
 | `/var/lib/cadger/models.conf` | `llm:cadger` `0664` | controller (API), CLI (`pull`), installer | active model + tuning |
-| `/var/lib/cadger/settings.conf` | `llm:cadger` `0664` | CLI (`set`), installer | engine, idle timeout, allowlist, port |
+| `/var/lib/cadger/settings.conf` | `llm:cadger` `0664` | CLI (`set`), installer | engine, idle timeout, port |
 | `/var/lib/cadger/engine.env` | `llm:cadger` `0664` | CLI (`arg`) | extra per-engine settings |
 | `/var/lib/cadger/known.list` | `llm:cadger` `0664` | controller, CLI | models already asked for |
 | `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human is at the keyboard |
@@ -144,7 +147,7 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 | `/var/lib/cadger/engines/*.conf` | `llm:cadger` `0664` | installer | engine descriptors, refreshed each install |
 | `/var/lib/cadger/engines/<name>.built` | `llm:cadger` `0664` | installer | ref + commit of a source-built engine |
 | `/var/lib/cadger/gpu.driver` | `llm:cadger` | installer, `doctor --fix` | driver version the CDI spec was made from |
-| `/home/llm/.config/cadger/cadger.env` | `llm` `0600` | installer | container environment (may hold the token) |
+| `/home/llm/.config/cadger/cadger.env` | `llm` `0600` | installer | container environment (holds `API_KEY`, the token the engine expects) |
 | `/home/llm/.config/cadger/build/` | `llm` | installer | rootless build contexts |
 | `/home/llm/.config/containers/systemd/cadger-*.container` | `llm` | installer | the two Quadlets |
 | `/home/llm/.config/cdi/nvidia.yaml` | `llm` | installer, `doctor --fix` (as `llm`) | GPU CDI spec, in the account's home, not `/etc` |

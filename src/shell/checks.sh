@@ -266,7 +266,7 @@ doctor_check_engines() {
 # --- 6. settings -------------------------------------------------------------
 doctor_check_settings() {
     doctor_section "6. runtime settings"
-    local idle engine port clients
+    local idle engine port
     idle="$(kv_get "$CADGER_SETTINGS_CONF" IDLE_TIMEOUT)"
     case "$idle" in
         ''|*[!0-9]*) doctor_warn "IDLE_TIMEOUT='$idle' is not a whole number (the controller would use its default)" ;;
@@ -276,9 +276,7 @@ doctor_check_settings() {
     doctor_ok "engine: ${engine:-llamacpp (default)}"
     port="$(api_port)"
     doctor_ok "API port: $port (read from $(basename "$CADGER_SETTINGS_CONF"))"
-    clients="$(kv_get "$CADGER_SETTINGS_CONF" ALLOWED_CLIENTS)"
-    [ -n "$clients" ] && doctor_ok "allowed clients: $clients" \
-                      || doctor_info "allowed clients: from the container environment (cadger.env)"
+    doctor_info "client auth: none — any host that can reach this port is served (trusted LAN)"
 }
 
 # --- 7. GPU + CDI ------------------------------------------------------------

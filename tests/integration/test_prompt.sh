@@ -30,34 +30,20 @@ t_begin "the idle timeout it announces is the machine's, not the shipped default
 # what is left is the deployed value, which is the one being tested.
 assert_contains "$out" "rearms a 42 s idle timer" "the deployed value, not the shipped 300"
 
-t_begin "the prompt tells the agent what a refusal means"
-# A real client spent five minutes polling a controller that was answering 403 to every
-# request, then reported "a token is required" and stopped. A refused identity never
-# resolves by waiting, so the prompt has to say so, and say which code is which.
-assert_contains "$out" "401 and 403 are CONFIGURATION problems" "the distinction is stated"
-assert_contains "$out" "403: your IP is not in the PC's allowlist" "403 is the allowlist"
-assert_contains "$out" "401: a client token is set" "401 is the token"
-assert_contains "$out" "do NOT poll" "and the agent is told not to wait"
+t_begin "the prompt promises no secret to manage"
+# The API has no authentication. A prompt that mentions a token, a key or a header would
+# send a client looking for a credential that does not exist - which a real one did, for
+# five minutes, before concluding it was blocked.
+assert_contains "$out" "This API has NO authentication" "the design is stated"
+assert_contains "$out" "MUST NEVER be exposed to the internet" "with the boundary"
+assert_not_contains "$out" "CLIENT_API_KEY" "no key name"
+assert_not_contains "$out" "Authorization" "no header to send"
+assert_not_contains "$out" "super-secret-value-xyz" "and of course no value"
 
-t_begin "and it never prints the client token"
-assert_contains "$out" "CLIENT_API_KEY value in" "it says where the secret lives"
-assert_not_contains "$out" "super-secret-value-xyz" "but not the secret itself"
-
-t_begin "a token it cannot read is not reported as absent"
-# The deployed file is 0600 root-owned: a user cannot look. Assuming "no token" from a
-# failed read would be a claim, not an observation, so the prompt says what it cannot know.
-rm -f "$T/env/cadger.env"
-mkdir -p "$T/locked"
-printf 'CLIENT_API_KEY=x\n' > "$T/locked/cadger.env"
-chmod 0000 "$T/locked"
-could_hide=0
-if [ ! -e "$T/locked/cadger.env" ] && [ ! -r "$T/locked" ]; then could_hide=1; fi
-out="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/locked" "$CLI" prompt 2>&1)"
-chmod 0755 "$T/locked"
-if [ "$could_hide" = 1 ]; then
-    assert_contains "$out" "a token MAY be set" "it says the token may be set rather than pretending to know"
-else
-    t_ok "this environment cannot hide a file from us (uid $(id -u)): nothing to assert"
-fi
+t_begin "and it does not suggest a command that no longer exists"
+# The prompt is read by an agent that will act on it. Naming a removed command as the fix
+# is how a stale instruction turns into a wrong diagnosis.
+assert_contains "$out" "do not suggest 'cadger set clients'" "the removed command is flagged"
+assert_not_contains "$out" "cadger set clients <ip" "and not offered as an option"
 
 t_summary

@@ -26,7 +26,7 @@ print_agent_prompt() {
     # Everything the prompt announces is derived here, and anything the caller already set
     # wins (the installer knows these from its own detection). Nothing is assumed to be
     # exported: this function is called from two programs that share no environment.
-    local iface env_file
+    local iface
     iface="${PC_IFACE:-$(prompt_iface)}"
     # Every probe here is tolerant on purpose. The CLI runs with `set -e` and pipefail, and a
     # probe that fails because a file is root-owned or an interface is down would abort the
@@ -39,26 +39,6 @@ print_agent_prompt() {
     [ -n "${ENGINE:-}" ] || ENGINE="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
     [ -n "${ENGINE:-}" ] || ENGINE=llamacpp
     local api="http://${PC_IP}:${PROXY_PORT}"
-    local auth="(none — access is limited by the IP allowlist)"
-    local token active active_id known_one line
-    # The token lives in a 0600 root-owned file: as a user this read fails, and assuming
-    # "no token" from a failed read would print a comfortable lie. Say instead that a
-    # token MAY be set and where it lives.
-    env_file="${CADGER_ENV_DIR:-${SELF:-.}}/cadger.env"
-    token="$(sed -n 's/^CLIENT_API_KEY=//p' "$env_file" 2>/dev/null | tail -1 || true)"
-    # Four states, because "no token" is a CLAIM and printing it from a failed read is a
-    # comfortable lie: the file is 0600 root-owned, and a user cannot even see it. The
-    # secret itself is never printed - only where to find it.
-    if [ -n "$token" ]; then
-        auth="Authorization: Bearer *** (the CLIENT_API_KEY value in $env_file)"
-    elif [ -f "$env_file" ]; then
-        auth="(none — no CLIENT_API_KEY in $env_file; access is limited by the IP allowlist)"
-    elif [ -r "$(dirname "$env_file")" ]; then
-        auth="(none — no $env_file; access is limited by the IP allowlist)"
-    else
-        auth="(a token MAY be set: $env_file is not readable as this user - it is root-owned)"
-    fi
-
     # WHAT THIS PC ACTUALLY HOLDS, rendered into the task. A prompt that says "let me
     # choose among the models" is not checkable; one that names the reference makes the
     # last line of the agent's answer a verification instead of a claim.
@@ -118,7 +98,6 @@ Target machine ("the PC"):
   LAN IP           : ${PC_IP}
   MAC address      : ${PC_MAC}    (for Wake-on-LAN)
   API entry        : ${api}          <- controller: status, catalogue, model choice
-  Auth             : ${auth}
   CATALOGUE        : GET ${api}/models        (the ONLY source of truth for what exists)
   Choose a model   : POST ${api}/models/select  {"family":"qwen36","model":"UD-Q3_K_M"}
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
@@ -134,17 +113,14 @@ How it behaves (please respect this design):
   * GET /health returns 200 "ok" as soon as the controller is up.
   * GET /v1/models returns 200 when the LLM is ready; 503 while it is still
     loading (keep retrying until your timeout).
-  * HTTP 401 and 403 are CONFIGURATION problems, not loading problems - do NOT poll, and
-    do not look for a token you do not need. Nothing will change by waiting:
-      - 401: a client token is set on the PC and yours is missing or wrong.
-      - 403: your IP is not in the PC's allowlist. A DHCP change is the usual cause
-        (the machine that used to be 192.168.10.76 may answer from a new address now).
-    Both are fixed on the PC by the human: cadger set clients <ip|cidr,...> (no root
-    needed). A SUBNET is accepted, and suggesting one is often the right answer - an
-    address that moves with a lease is the normal case, not the exception:
-        cadger set clients 192.168.10.0/24,127.0.0.1,::1
-    Ask for that; a refusal about WHO you are never resolves by retrying.
-  * 403/401 are about identity, 503 is about readiness. Do not confuse them.
+  * This API has NO authentication. There is no token to send, and nothing about your
+    identity can be wrong - so a refusal is never yours to fix, and retrying never helps.
+    It assumes a trusted LAN and MUST NEVER be exposed to the internet; for access from
+    anywhere else, use a VPN rather than asking for a secret to be added.
+      - a 4xx is about the SHAPE of a request: bad JSON, an unknown model, a body too big
+        (do not suggest 'cadger set clients': it no longer exists);
+      - a 503, or any X-LLM-State, is about the MACHINE: still loading, or busy because a
+        human is using it.
   * Response header "X-LLM-State":
       - "free" : no human on the PC — the LLM is loading or serving.
       - "busy" : a human is logged in right now (the LLM is paused to give them

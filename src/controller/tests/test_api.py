@@ -9,45 +9,46 @@ import unittest
 from tests.support import ServerTestCase
 
 
-class ClientCheckTests(ServerTestCase):
-    def test_off_allowlist_rejected_on_every_route(self):
-        self.start(allowed="10.0.0.1")   # our client is 127.0.0.1
+class OpenApiTests(ServerTestCase):
+    """No client authentication, by design, on a LAN that is not exposed to the internet.
+
+    This used to filter by IP address, and optionally by token. Both were removed on
+    purpose. The address list broke whenever a client's lease moved - and from the
+    client's side a refused identity is indistinguishable from "still starting up", so it
+    retries and then reports a failure that is really a moved host (a real relay spent five
+    minutes on a 403 and concluded it needed a token that did not exist). The token could
+    only have reached that client through a conversation, which hands the secret to a
+    third-party model. Neither control was worth the failure it caused.
+    """
+
+    def test_a_client_from_anywhere_is_served(self):
+        self.start()
         for method, path in [("GET", "/health"), ("GET", "/config"),
                              ("GET", "/models"), ("GET", "/v1/models"),
                              ("POST", "/models/select"), ("POST", "/v1/chat")]:
-            status, headers, _ = self.request(method, path)
-            self.assertEqual(status, 403, "%s %s" % (method, path))
-            self.assertEqual(headers.get("X-LLM-State"), "free")
+            status, headers, _ = self.request(method, path, body=b"{}")
+            self.assertNotIn(status, (401, 403), "%s %s" % (method, path))
+            self.assertIn("X-LLM-State", headers)
 
-    def test_missing_token_is_401(self):
-        self.start(token="s3cr3t")
-        status, headers, _ = self.request("GET", "/models")
-        self.assertEqual(status, 401)
-        self.assertIn("X-LLM-State", headers)
-
-    def test_wrong_token_is_401(self):
-        self.start(token="s3cr3t")
-        status, _, _ = self.request("GET", "/models",
+    def test_a_bogus_credential_changes_nothing(self):
+        # Nothing to get wrong: an Authorization header is simply not consulted.
+        self.start()
+        status, _, _ = self.request("GET", "/config",
                                     headers={"Authorization": "Bearer nope"})
-        self.assertEqual(status, 401)
+        self.assertEqual(200, status)
 
-    def test_correct_token_is_accepted(self):
-        self.start(token="s3cr3t")
-        status, _, _ = self.request("GET", "/models",
-                                    headers={"Authorization": "Bearer s3cr3t"})
-        self.assertEqual(status, 200)
-
-    def test_non_ascii_authorization_does_not_crash(self):
-        # A crafted header must not raise inside hmac.compare_digest.
-        self.start(token="s3cr3t")
-        status, _, _ = self.request("GET", "/models",
+    def test_a_non_ascii_header_does_not_crash_the_handler(self):
+        # The old token comparison encoded this by hand, because compare_digest() raises on
+        # a non-ASCII str. The rule is gone; the robustness it needed must not be.
+        self.start()
+        status, _, _ = self.request("GET", "/health",
                                     headers={"Authorization": "Bearer \xff\xfe"})
-        self.assertEqual(status, 401)
+        self.assertEqual(200, status)
 
 
 class HealthTests(ServerTestCase):
-    def test_health_ok_without_token(self):
-        self.start(token="s3cr3t")
+    def test_health_answers_and_reports_state(self):
+        self.start()
         status, headers, body = self.request("GET", "/health")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"ok")
@@ -62,13 +63,17 @@ class HealthTests(ServerTestCase):
         after = self.ctx.idle.idle_seconds()
         self.assertGreater(after, before)   # timer kept running, not reset
 
-    def test_rejected_request_does_not_rearm_idle(self):
-        self.start(token="s3cr3t")
+    def test_a_refused_body_does_not_rearm_idle(self):
+        # The refusal that still exists is about the SHAPE of the request (a body too
+        # large, a bad length), not about who is asking. An accepted request, and only an
+        # accepted one, is what keeps the box awake.
+        self.start(max_body=16)
         self.ctx.idle.touch()
         time.sleep(0.05)
         before = self.ctx.idle.idle_seconds()
-        self.request("GET", "/models")      # 401
+        status, _, _ = self.request("POST", "/models/select", body=b"x" * 64)
         after = self.ctx.idle.idle_seconds()
+        self.assertEqual(413, status)
         self.assertGreater(after, before)
 
     def test_accepted_request_does_rearm_idle(self):
@@ -114,20 +119,22 @@ class BodyLimitTests(ServerTestCase):
 
 class ConfigRouteTests(ServerTestCase):
     def test_config_reports_values(self):
-        self.start(allowed="127.0.0.1,::1,10.0.0.5", token="t", idle="42")
-        status, _, body = self.request("GET", "/config",
-                                       headers={"Authorization": "Bearer t"})
+        self.start(idle="42")
+        status, _, body = self.request("GET", "/config")
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["idle_timeout"], 42)
         self.assertEqual(data["proxy_port"], 8081)
-        self.assertEqual(data["auth"], "token")
-        self.assertIn("10.0.0.5", data["allowed_clients"])
 
-    def test_config_auth_is_allowlist_only_without_token(self):
+    def test_config_states_there_is_no_auth(self):
+        # The key is kept in the payload - a client reads it - and its value is now the
+        # truth instead of "allowlist-only", which would be a lie.
         self.start()
-        _, _, body = self.request("GET", "/config")
-        self.assertEqual(json.loads(body)["auth"], "allowlist-only")
+        status, _, data = self.request("GET", "/config")
+        self.assertEqual(200, status)
+        payload = json.loads(data)
+        self.assertIn("none", payload["auth"])
+        self.assertNotIn("allowed_clients", payload)
 
 
 class ModelsRouteTests(ServerTestCase):
@@ -265,13 +272,6 @@ class HotReloadTests(ServerTestCase):
         self.write_settings("IDLE_TIMEOUT=1234\n")
         _, _, body = self.request("GET", "/config")
         self.assertEqual(json.loads(body)["idle_timeout"], 1234)
-
-    def test_allowlist_reloaded_from_settings(self):
-        self.start(allowed="127.0.0.1")
-        # Live change: drop 127.0.0.1 and add another host.
-        self.write_settings("ALLOWED_CLIENTS=10.9.9.9\n")
-        status, _, _ = self.request("GET", "/health")
-        self.assertEqual(status, 403)   # our 127.0.0.1 is now excluded
 
     def test_engine_reloaded_from_settings(self):
         self.start()
