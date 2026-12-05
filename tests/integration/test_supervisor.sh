@@ -17,12 +17,17 @@ mkdir -p "$CTRL/engines"
 printf 'ENGINE=demo\n' > "$CTRL/settings.conf"
 printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\n' > "$CTRL/models.conf"
 printf '# nothing yet\n' > "$CTRL/engine.env"
-# The fake engine: it reports its environment and its PID, then sleeps. $$ is the
-# shell's, and exec makes it the process that runs sleep, so the supervisor's
-# TERM reaches the process that matters — exactly like a real engine.
+# The fake engine: it reports its environment and its PID, then starts a HELPER in
+# the background and waits for it. The helper is deliberate: a real engine's CMD is
+# a shell line, and the shell running it does not always exec its last command, so
+# the server that holds the GPU can be a GRANDCHILD of the supervisor. Asking for
+# the helper's pid makes the test prove the whole tree dies — a supervisor that
+# killed only its direct child would leave the helper (and a real engine's VRAM)
+# behind. The descriptors are generated with the paths expanded, like the installer
+# does, so nothing depends on the engine being able to read the environment.
 cat > "$CTRL/engines/demo.conf" <<EOF
 NAME=demo
-CMD=sh -c 'env > $CTRL/engine.env.seen; echo \$\$ > $CTRL/engine.pid; exec sleep 300'
+CMD=sh -c 'env > $CTRL/engine.env.seen; echo \$\$ > $CTRL/engine.pid; sleep 300 & echo \$! > $CTRL/helper.pid; wait'
 EOF
 
 # Wait for a file to appear (bounded), so the test never sleeps more than needed.
@@ -76,8 +81,15 @@ if wait_for "$CTRL/engine.pid" 80; then t_ok "engine started"; else t_fail "engi
 first="$(engine_pid)"
 
 t_begin "a human session stops the engine (it gives the GPU back)"
+helper="$(cat "$CTRL/helper.pid" 2>/dev/null || printf 0)"
 touch "$CTRL/stop"
 if wait_gone "$first" 100; then t_ok "engine stopped"; else t_fail "engine stopped when 'stop' appeared"; fi
+# The engine's own tree, not just the process the supervisor started directly.
+if wait_gone "$helper" 100; then
+    t_ok "and its background helper went with it (nothing left holding the GPU)"
+else
+    t_fail "the engine's helper survived the stop" "pid $helper still running"
+fi
 assert_contains "$(cat "$T/sup.log")" 'stopping' "the reason is logged"
 
 t_begin "the engine comes back when the human leaves"

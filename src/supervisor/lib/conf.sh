@@ -18,6 +18,14 @@
 # lives here, in one place, instead of being spread over the parts that read it.
 # shellcheck disable=SC2034
 
+# Job control, ON PURPOSE: with 'set -m' each background job gets its own process
+# group, so stop_engine() can signal the engine's WHOLE tree with a negative pid. An
+# engine CMD is a shell line, and the shell running it does not always exec its last
+# command — the real server is then a grandchild, and killing only the direct child
+# leaves it running with the GPU held. Harmless in a container, where nothing reads
+# the terminal: job control's SIGTTIN/SIGTTOU only matter interactively.
+set -m
+
 # --- where things are --------------------------------------------------------
 : "${CADGER_CTRL:=/ctrl}"        # shared control dir (models.conf, engines/, ...)
 : "${CADGER_STORE:=/data}"       # the model store, mounted rw
