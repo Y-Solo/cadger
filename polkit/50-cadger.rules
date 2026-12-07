@@ -13,8 +13,6 @@
 //       what makes "restart after a model switch" possible with no root. The
 //       unit name is checked HERE, in the rule: granting the group
 //       org.freedesktop.systemd1.manage-units outright would let any member
-//       restart ANY service on the machine, which is not what was asked for.
-//
 // polkitd IGNORES a rule file that fails to parse — silently, and the grant then
 // simply does not apply — so keep this file valid JavaScript. A grant written
 // here but not matching (a typo in a unit name, say) fails the same quiet way.
@@ -32,7 +30,13 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 
-    // (b) Our own two units, for the human group — and only these two verbs.
+    // (b) Our own two units, for the human group — and only these two verbs. Kept
+    // narrow ON PURPOSE: without the unit-name and verb checks this grant would let any
+    // group member restart ANY service on the machine, which is not what was asked for.
+    //
+    // Honest note: today nothing exercises this path — 'cadger restart' goes through
+    // 'sudo cadger-admin restart', which polkit never sees. The grant is what a no-root
+    // restart would use, and it is here so that changing that needs no rule change.
     if (action.id === "org.freedesktop.systemd1.manage-units" &&
         subject.isInGroup("@@GROUP@@")) {
         var unit = action.lookup("unit");
@@ -42,4 +46,5 @@ polkit.addRule(function(action, subject) {
             return polkit.Result.YES;
         }
     }
+});
 });

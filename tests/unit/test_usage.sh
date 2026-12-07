@@ -17,6 +17,12 @@ dispatched="$(sed -n '/^ *case /,/esac/p' "$main" \
               | grep -oE '^ +[a-z][a-z|-]*\)' | tr -d ' )' | tr '|' ' ' | sort -u | tr '\n' ' ')"
 usage="$(sed -n '/^usage()/,/^}/p' "$main")"
 [ -n "$dispatched" ] || t_fail "no command could be read out of the dispatcher" "$main"
+# A FLOOR, not a wish: if the dispatcher is restructured (a command list in a variable,
+# a second case block), the sed above quietly captures fewer commands and the direction
+# that matters - every dispatched command is documented - weakens without a word.
+n_disp=0; for _c in $dispatched; do n_disp=$((n_disp + 1)); done
+if [ "$n_disp" -ge 8 ]; then t_ok "the dispatcher parsed to $n_disp commands"
+else t_fail "the dispatcher parsed to only $n_disp commands" "the parse probably broke, not the CLI"; fi
 for c in $dispatched; do
     name="${c#--}"
     case "$usage" in

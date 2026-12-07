@@ -67,7 +67,10 @@ printf '%s\n' "qwen36/longgone" > "$CADGER_KNOWN_LIST"
 forget_known gone
 assert_contains "$(cat "$CADGER_KNOWN_LIST")" "qwen36/longgone" "only an exact match is forgotten"
 # And the deletion path calls it.
-assert_contains "$(cat src/cli/cmd_model.sh)" 'forget_known "$name"' "rm forgets what it removed"
+# 'rm forgets what it removed' used to be asserted here by grepping the SOURCE TEXT,
+# which only proved a string was present - the call could move behind a branch that never
+# fires and the line would still pass. The end-to-end case lives in
+# tests/integration/test_cli.sh, where the real command runs against a real known.list.
 assert_contains "$(cat src/cli/cmd_fetch.sh)" 'add_known "file:$base"' "fetch remembers what it downloaded"
 
 t_summary

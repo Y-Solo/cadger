@@ -62,7 +62,10 @@ validate_ref() {  # validate_ref REF - dies on anything looks_like_ref refuses
 # render_vars_for(), and not in three places.
 write_models_conf() {  # write_models_conf REF
     local ref="$1" family model context kv vision
-    family="${ref%%/*}"; model="${ref#*/}"; [ "$model" = "$ref" ] && model=""
+    case "$ref" in
+        file:*) family="file"; model="${ref#file:}" ;;   # a .gguf already in the store
+        *) family="${ref%%/*}"; model="${ref#*/}"; [ "$model" = "$ref" ] && model="" ;;
+    esac
     context="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"; context="${context:-262144}"
     kv="$(kv_get "$CADGER_MODELS_CONF" KV)";           kv="${kv:-q8_0}"
     vision="$(kv_get "$CADGER_MODELS_CONF" VISION)";   vision="${vision:-off}"

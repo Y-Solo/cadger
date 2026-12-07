@@ -20,7 +20,7 @@ src/shell/checks.sh
 src/cli/agent_prompt.sh
 # The fetcher, reused verbatim so a guided install downloads the model through the
 # same code the human would call later — one implementation, tested once.
-src/cli/cmd_fetch.sh
+
 src/installer/lib/checks.sh
 src/installer/lib/account.sh
 src/installer/lib/deploy.sh

@@ -19,6 +19,13 @@ if [ -z "$(desc "$ENGINE" CMD)" ]; then
     exit 1
 fi
 
+# Killing the engine means killing its TREE, and the tree is read with ps and awk. In an
+# image that has neither, kill_engine silently degrades to the direct child alone - and a
+# real engine's server is a grandchild, so the VRAM would stay held with nothing said.
+# Say it instead.
+command -v ps >/dev/null 2>&1 || cadger_warn "no 'ps' in this image: the engine's process tree cannot be reaped, only its direct child can be stopped"
+command -v awk >/dev/null 2>&1 || cadger_warn "no 'awk' in this image: the engine's process tree cannot be reaped, only its direct child can be stopped"
+
 wait_stale_flags
 cadger_log "supervising engine=$ENGINE (ctrl=$CADGER_CTRL store=$CADGER_STORE poll=${CADGER_POLL}s stop-grace=${CADGER_STOP_GRACE}s)"
 start_engine

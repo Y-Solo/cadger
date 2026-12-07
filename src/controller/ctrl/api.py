@@ -8,6 +8,7 @@ X-LLM-State, so a client can always tell busy from free.
 """
 import json
 import os
+import socket
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -81,7 +82,21 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("refused a %s-byte body from %s", raw, self.client_address[0])
             self.send_error(413, "request body too large")
             return None
-        return self.rfile.read(length) if length else b""
+        if not length:
+            return b""
+        # Bounded on purpose. The socket timeout is 300s (for slow upstream responses);
+        # a client that announces a body and then sends nothing would hold a worker
+        # thread for that whole time - a handful of them exhaust the server.
+        previous = self.connection.gettimeout()
+        self.connection.settimeout(min(previous, 15))
+        try:
+            return self.rfile.read(length)
+        except (socket.timeout, OSError) as exc:
+            log.warning("short body from %s: %s", self.client_address[0], exc)
+            self.send_error(400, "body truncated")
+            return None
+        finally:
+            self.connection.settimeout(previous)
 
     # --- responses ----------------------------------------------------------
     def _json(self, status, payload):
@@ -206,7 +221,10 @@ class Controller(ThreadingHTTPServer):
 def make_server(ctx, host="0.0.0.0", port=None):
     """Build the HTTP server, binding port 0 in tests for an ephemeral port."""
     if port is None:
-        port = ctx.config.proxy_port
+        # The port the API LISTENS on, resolved the way a client resolves it:
+        # settings.conf, then the built-in default. Binding ctx.config.proxy_port made
+        # PROXY_PORT a setting that did nothing while GET /config reported it effective.
+        port = ctx.proxy_port()
     server = Controller((host, port), Handler)
     server.ctx = ctx
     return server

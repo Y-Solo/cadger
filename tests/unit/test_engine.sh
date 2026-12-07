@@ -86,4 +86,35 @@ assert_eq 'example.invalid/v:rocm@sha256:rocm' "$(engine_image vendor)" "generic
 gpu_flavor_keys() { printf 'FLAVOR_DEFAULT\n'; }
 assert_eq 'example.invalid/v:cuda13@sha256:cuda' "$(engine_image vendor)" "and the default is still used when nothing matches"
 
+t_begin "the GPU flavour list (the mapping itself, not a stub)"
+# The AMD-vendor bug lived HERE: a card whose gfx id matched no case fell through to the
+# generic list, and then to another vendor's image. The other test replaces
+# gpu_flavor_keys with a hard-coded list, so the mapping itself was never run.
+#
+# The stubs are real scripts on PATH - the function asks the SYSTEM which tool exists -
+# and PATH is set as a plain variable around the two calls, because a per-command
+# assignment is easy to get wrong and silently tests the real tools instead.
+#
+# The test above REPLACES gpu_flavor_keys with a hard-coded list, and that definition is
+# still in force here: without re-sourcing, this block would call the stub and pass for
+# the wrong reason (it did, twice).
+. src/shell/engine.sh
+BIN="$T/bin"; mkdir -p "$BIN"
+printf '#!/bin/sh\nexit 1\n'                         > "$BIN/nvidia-smi"
+printf '#!/bin/sh\necho "    Name:  gfx1100"\n'      > "$BIN/rocminfo"
+chmod +x "$BIN/nvidia-smi" "$BIN/rocminfo"
+saved="$PATH"; PATH="$BIN:$PATH"
+got="$(gpu_flavor_keys demo | tr '\n' ' ')"
+PATH="$saved"
+assert_match 'FLAVOR_AMD_RDNA3 FLAVOR_AMD FLAVOR_DEFAULT' "$got" \
+    "a gfx1100 card prefers RDNA3, then degrades to its vendor before the default"
+
+printf '#!/bin/sh\n[ "$1" = "-L" ] && { echo "GPU 0: Fake"; exit 0; }\necho "580.65.06"\n' > "$BIN/nvidia-smi"
+chmod +x "$BIN/nvidia-smi"
+saved="$PATH"; PATH="$BIN:$PATH"
+got="$(gpu_flavor_keys demo | tr '\n' ' ')"
+PATH="$saved"
+assert_match 'FLAVOR_NVIDIA_580 FLAVOR_NVIDIA FLAVOR_DEFAULT' "$got" \
+    "a 580-series driver prefers the 580 flavour"
+
 t_summary

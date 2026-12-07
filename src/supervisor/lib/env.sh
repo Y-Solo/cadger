@@ -46,14 +46,19 @@ read_user_env() {
     [ -r "$CADGER_ENGINE_ENV" ] || return 0
     line='' k='' v=''
     while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+        case "$line" in ''|'#'*) continue ;; *=*) ;; *) cadger_warn "engine.env: ignoring a line with no KEY=VALUE: '$line'"; continue ;; esac
         k=${line%%=*}; v=${line#*=}
         # Only a portable, shell-safe name: a key that is not could break `env`
-        # or the shell's own state.
-        case "$k" in [A-Za-z_]*) ;; *) continue ;; esac
-        case "$k" in *[!A-Za-z0-9_]*) continue ;; esac
-        # A handful of names would change how the shell or `env` itself behaves.
+        # or the shell's own state. Reported, not swallowed - a typo here means the
+        # engine runs WITHOUT the setting and nobody hears about it.
+        case "$k" in [A-Za-z_]*) ;; *) cadger_warn "engine.env: ignoring a key that is not a shell name: '$k'"; continue ;; esac
+        case "$k" in *[!A-Za-z0-9_]*) cadger_warn "engine.env: ignoring a key with odd characters: '$k'"; continue ;; esac
+        # A handful of names would change how the shell or `env` itself behaves - and
+        # CADGER_* are OURS: engine.env is host-written and group-writable, so a line
+        # there could otherwise point the stop flag at a decoy and leave the GPU
+        # borrowed forever, or set the poll interval to zero and spin.
         case "$k" in PATH|HOME|PWD|IFS|ENV|SHELL|USER|LOGNAME|LD_*) continue ;; esac
+        case "$k" in CADGER_*) cadger_warn "engine.env: '$k' is cadger's own - ignoring"; continue ;; esac
         if is_model_key "$k"; then
             cadger_warn "engine.env: '$k' names the model - set it with models.conf (the pull command), ignoring"
             continue

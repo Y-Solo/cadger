@@ -41,7 +41,10 @@ if [ -e /var/lib/cadger/models.conf ]; then
     after="$(stat -c '%Y' /var/lib/cadger/models.conf)"
     assert_eq "$before" "$after" "models.conf was not rewritten"
 else
-    t_ok "no state directory on this machine, so nothing could be written"
+    # On a machine without cadger, "nothing was written" must MEAN something: the
+    # directory the installer would create is still absent. The first version printed a
+    # passing line here, so on a CI runner this assertion asserted nothing at all.
+    assert_no_file /var/lib/cadger "a dry run created no state directory"
 fi
 
 t_begin "an unknown option is refused"

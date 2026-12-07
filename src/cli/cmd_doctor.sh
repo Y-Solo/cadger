@@ -46,8 +46,10 @@ doctor_fix() {
             local drv; drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')"
             run install -d -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_LLM_HOME/.config/cdi"
             if run_as_llm nvidia-ctk cdi generate --output="$CADGER_LLM_HOME/.config/cdi/nvidia.yaml"; then
-                kv_set "$CADGER_STATE_DIR/gpu.driver" "$(printf '%s' "$drv")" 0644 >/dev/null 2>&1 || \
-                    printf '%s\n' "$drv" > "$CADGER_STATE_DIR/gpu.driver"
+                # The RAW value, like the installer writes it (installer/lib/checks.sh):
+                # the readers compare it with nvidia-smi, so a kv_set call here stored
+                # '550.54.14=0644' and made every later check disagree with itself.
+                printf '%s\n' "$drv" > "$CADGER_STATE_DIR/gpu.driver"
                 chgrp "$CADGER_GROUP" "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null || true
                 log_ok "CDI specification regenerated for driver ${drv:-unknown} (in the service account's home)"
                 fixed=1

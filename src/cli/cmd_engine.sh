@@ -14,9 +14,12 @@ engine_latest_release() {  # engine_latest_release NAME
     local repo; repo="$(engine_get "$1" BUILD_REPO)"
     [ -n "$repo" ] || return 0
     command -v curl >/dev/null 2>&1 || return 0
+    # '|| true' is not decoration: 'cadger engines' runs under set -euo pipefail, and
+    # without it your machine offline (or a rate limit) turns an engine LIST into a
+    # crash. No network means no "up to date" line, which is what this returns.
     curl -fsSL -m 10 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
-        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
+        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true
 }
 
 cmd_engines() {

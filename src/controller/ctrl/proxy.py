@@ -60,6 +60,13 @@ def forward(handler, ctx):
                                           timeout=1800)
         conn.request(handler.command, handler.path, body=body, headers=headers)
         resp = conn.getresponse()
+    except ValueError as exc:
+        # http.client refuses to re-emit a header value holding a bare CR (or other
+        # illegal bytes). That is the CLIENT's fault, and without this the worker died
+        # with no response written at all - a traceback, and a caller left waiting.
+        log.warning("refused a malformed header from %s: %s", handler.client_address[0], exc)
+        _send_json_error(handler, ctx, 400, "malformed header")
+        return
     except (OSError, http.client.HTTPException) as exc:
         # The client address belongs here: this line is read when someone asks "why could
         # the NAS not reach the PC", and without it the log cannot say who was asking.

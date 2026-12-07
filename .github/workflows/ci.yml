@@ -49,7 +49,12 @@ jobs:
         run: make test
       - name: The installer's dry run
         # Runs the real detection path as an ordinary user and must change nothing.
-        run: sudo ./install.sh --dry-run | tee /tmp/dryrun.log
+        # pipefail: without it, 'tee' succeeds and the step is green even when the
+        # installer itself exited non-zero. The next step greps the log for one string,
+        # which a failing but chatty run could still contain.
+        run: |
+          set -o pipefail
+          sudo ./install.sh --dry-run | tee /tmp/dryrun.log
       - name: The dry run documented a usable endpoint
         run: grep -q 'SETUP TASK' /tmp/dryrun.log
 

@@ -27,8 +27,10 @@ EnvironmentFile=@@LLM_HOME@@/.config/cadger/cadger.env
 # NVIDIA GPU via CDI
 AddDevice=nvidia.com/gpu=all
 
-# Only this address can reach it — never the LAN. The second 8080 is the port
-# the descriptor's PORT declares; the supervisor makes the engine listen there.
+# Only this address can reach it — never the LAN. The port on the right is the
+# engine's OWN port, declared by its descriptor (PORT=) and passed to it by the
+# supervisor; the one on the left is the host side, from LLM_PORT. They are two
+# different numbers for two different namespaces, and this line is where they meet.
 PublishPort=127.0.0.1:8080:8080
 
 # Model store (writable) + shared control dir (read-only: /ctrl/stop, models.conf).

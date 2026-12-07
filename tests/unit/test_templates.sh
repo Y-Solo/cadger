@@ -73,7 +73,10 @@ for conf in engines/*.conf; do
     name="$(basename "$conf" .conf)"
     assert_not_contains "$(cat "$conf")" 'mooch' "$name: no trace of the old name"
     # A descriptor with no CMD, or with neither IMAGE nor BUILD_URL, cannot run.
-    assert_not_contains "$(grep '^CMD=' "$conf")" '^$' "$name: has a CMD"
+    # 'assert_not_contains' matches LITERALLY, so the needle '^$' could never occur and
+    # this assertion could never fail - it passed on a descriptor with no CMD at all,
+    # which the supervisor refuses to run. Ask for a non-empty value instead.
+    assert_ne '' "$(sed -n 's/^CMD=//p' "$conf")" "$name: has a CMD"
     if grep -q '^IMAGE=' "$conf"; then
         img="$(sed -n 's/^IMAGE=//p' "$conf")"
         case "$img" in
@@ -82,7 +85,7 @@ for conf in engines/*.conf; do
             *) t_ok "$name: image set";;
         esac
     else
-        assert_not_contains "$(grep '^BUILD_URL=' "$conf")" '^$' "$name: has a BUILD_URL"
+        assert_ne '' "$(sed -n 's/^BUILD_URL=//p' "$conf")" "$name: has a BUILD_URL"
     fi
 done
 

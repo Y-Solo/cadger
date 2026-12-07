@@ -161,11 +161,19 @@ class HumanSessionPresentTests(unittest.TestCase):
         self.assertFalse(human_session_present(self.cfg, runner=runner, locked=unlocked))
         self.assertEqual(calls, ["busctl", "loginctl"])
 
-    def test_both_failing_reports_no_human(self):
+    def test_a_failed_enumeration_assumes_a_human(self):
+        """An unreadable session table is NOT "nobody at the keyboard".
+
+        The module's own rule, one function above: an unreadable LOCK state counts as
+        a human, so that a failed read never cuts the engine under someone. The
+        enumeration deserves the same answer - assuming "nobody" here clears the stop
+        flag and can power the machine off while a human is sitting at it. This test
+        used to pin the unsafe answer.
+        """
         def runner(cmd, timeout=10):
             raise subprocess.SubprocessError("boom")
 
-        self.assertFalse(human_session_present(self.cfg, runner=runner, locked=unlocked))
+        self.assertTrue(human_session_present(self.cfg, runner=runner, locked=unlocked))
 
     # --- the fix this file was rewritten for ------------------------------------
 

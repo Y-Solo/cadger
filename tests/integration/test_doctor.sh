@@ -95,4 +95,35 @@ assert_not_contains "$out" "stopped at line" "no crash message"
 assert_not_contains "$out" "Nothing is half-done" "no installer reassurance"
 assert_ne 127 "$rc" "the command ran"
 
+# --- the failure mode the project actually suffered -------------------------------
+# "Everything looks installed and the machine serves the image from three days ago,
+# because a rebuild was never restarted." doctor_check_units is the only code that sees
+# it, and nothing exercised it. Everything it reads is stubbed here: the unit file, the
+# two podman reads, and the two systemd probes.
+t_begin "the doctor catches a rebuild that was never restarted"
+HOME_T="$T/home"; mkdir -p "$HOME_T/.config/containers/systemd"
+printf 'Image=localhost/engine-demo:latest\n' > "$HOME_T/.config/containers/systemd/cadger-llm.container"
+CADGER_LLM_HOME="$HOME_T"; export CADGER_LLM_HOME
+doctor_require_root() { return 0; }   # this shell is not root
+systemctl() { return 0; }             # both units report active
+run_as_llm() {
+    case "$*" in
+        *"podman image inspect"*) printf '222222222222\n' ;;   # what the tag points to NOW
+        *"podman inspect"*)       printf '111111111111\n' ;;   # what is RUNNING
+        *)                        printf 'localhost/engine-demo:latest\n' ;;
+    esac
+}
+out="$(doctor_check_units 2>&1)"
+assert_contains "$out" 'a rebuild was not restarted' "the drift is named, not missed"
+
+t_begin "and says nothing when they agree"
+run_as_llm() {
+    case "$*" in
+        *"podman image inspect"*|*"podman inspect"*) printf '333333333333\n' ;;
+        *) printf 'localhost/engine-demo:latest\n' ;;
+    esac
+}
+out="$(doctor_check_units 2>&1)"
+assert_not_contains "$out" 'was not restarted' "no warning when the running image is current"
+
 t_summary

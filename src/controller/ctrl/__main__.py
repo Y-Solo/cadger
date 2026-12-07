@@ -33,14 +33,12 @@ def main(argv=None):
     ctx.state.clear_all()
 
     power = PowerManager(cfg.poweroff_backend)
-    # idle= here is the ENVIRONMENT value, which settings.conf overrides at runtime
-    # (context.idle_limit reads the file first). Saying so matters: this line is what a
-    # log reader trusts, and reading "idle=300s" on a machine configured for 60 sends
-    # them chasing a bug that is not there. The effective value is in GET /config.
-    log.info("starting: port=%d llm=%s:%d idle=%ds (env default; settings.conf wins) "
-             "backend=%s auth=none (trusted LAN: any host that can reach this port "
-             "is served - never expose it)",
-             cfg.proxy_port, cfg.llm_host, cfg.llm_port, cfg.idle_timeout,
+    # These are the EFFECTIVE values - settings.conf first, then the built-in default -
+    # because this line is what a log reader trusts. Printing the environment copy sent
+    # people chasing a bug that was not there. GET /config reports the same pair.
+    log.info("starting: port=%d llm=%s:%d idle=%ds backend=%s auth=none (trusted LAN: "
+             "any host that can reach this port is served - never expose it)",
+             ctx.proxy_port(), cfg.llm_host, cfg.llm_port, ctx.idle_limit(),
              cfg.poweroff_backend)
 
     stop_event = threading.Event()

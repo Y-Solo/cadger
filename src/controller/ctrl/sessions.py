@@ -122,12 +122,14 @@ def human_session_present(config, runner=_run, locked=session_is_locked):
         try:
             result = runner(_LOGINCTL)
         except (OSError, subprocess.SubprocessError) as exc:
-            log.warning("loginctl list-sessions failed: %s", exc)
-            return False
+            log.warning("loginctl list-sessions failed: %s - assuming a human is at the "
+                        "keyboard (an unreadable session table must never cut the engine "
+                        "or power the machine off under someone)", exc)
+            return True
         if result.returncode != 0:
-            log.warning("loginctl rc=%s: %s", result.returncode,
-                        (result.stderr or result.stdout or "").strip())
-            return False
+            log.warning("loginctl rc=%s: %s - assuming a human is at the keyboard",
+                        result.returncode, (result.stderr or result.stdout or "").strip())
+            return True
         candidates = parse_loginctl_text(result.stdout, non_human)
     if not candidates:
         return False

@@ -7,6 +7,7 @@ read garbage. The file keeps the group it already had and stays mode 0664, so
 the human group can go on editing it after the controller rewrote it.
 """
 import os
+import tempfile
 import re
 
 # A reference is "family/size" or a Hugging Face "repo:quant": letters, digits
@@ -53,9 +54,13 @@ def parse(text):
 
 def _write_atomic(path, text):
     directory = os.path.dirname(path) or "."
-    tmp = os.path.join(directory, ".cadger.tmp.%d" % os.getpid())
+    # A UNIQUE temporary name. The server runs each request in its own thread, and two
+    # concurrent selects sharing '.cadger.tmp.<pid>' overwrite each other's temp file:
+    # one thread can move a half-written file into place, or the other's cleanup can
+    # delete it out from under a replace.
+    fd, tmp = tempfile.mkstemp(prefix=".cadger.tmp.", dir=directory)
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
         os.chmod(tmp, _FILE_MODE)
         # Preserve owner and group of the existing file: the human group must

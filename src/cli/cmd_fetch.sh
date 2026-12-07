@@ -261,8 +261,11 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
         local_sha="$(sha256sum "$tmp/all" | cut -d' ' -f1)"
         if [ "$local_sha" != "$remote_sha" ]; then
             log_warn "checksum mismatch: got $local_sha, expected $remote_sha"
-            log_warn "the file was NOT installed. The parts are kept in $tmp — re-run to fetch them again."
-            rm -f "$tmp/all"
+            # The parts go too. They are complete and the fetch keeps whatever is
+            # complete, so re-running would reassemble the SAME bytes and fail the same
+            # way - forever. Discarding them is what makes "run it again" true.
+            log_warn "the file was NOT installed. The downloaded parts are discarded: re-run to fetch them again."
+            rm -f "$tmp/all" "$tmp"/part.*
             return 1
         fi
         log_ok "sha256 verified"
