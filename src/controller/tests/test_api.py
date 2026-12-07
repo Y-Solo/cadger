@@ -250,6 +250,39 @@ class ProxyTests(ServerTestCase):
         self.assertEqual(headers.get("X-LLM-State"), "free")
 
 
+class PauseIsNotFailureTests(ServerTestCase):
+    """A human at the PC stops the engine ON PURPOSE, and both cases answer 503.
+
+    The lesson comes from a real install: the controller tried the (deliberately stopped)
+    engine anyway, answered "LLM unavailable", logged a warning - and the client reported
+    "the PC did not come up" about a machine that was up, with its owner sitting at it. A
+    pause a client cannot distinguish from a failure is a pause that generates bug reports.
+    """
+
+    def test_a_busy_pc_reports_a_pause_and_its_reason(self):
+        self.start()
+        self.write_flag("stop")
+        status, headers, body = self.request("POST", "/v1/chat/completions", body=b"{}")
+        self.assertEqual(503, status)
+        self.assertEqual("busy", headers.get("X-LLM-State"))
+        payload = json.loads(body)
+        self.assertIn("human", payload["detail"])
+        self.assertIn("NOT an error", payload["detail"])
+        self.assertFalse(payload["retryable"], "a pause must not invite a retry loop")
+        self.assertNotIn("not answering", payload["detail"])
+        self.assertNotIn("unavailable", payload["detail"])
+
+    def test_an_engine_that_is_not_answering_is_not_dressed_up_as_a_pause(self):
+        self.start()          # no flag: the state is FREE, and the upstream refuses
+        status, headers, body = self.request("GET", "/boom")
+        self.assertEqual(503, status)
+        self.assertEqual("free", headers.get("X-LLM-State"))
+        payload = json.loads(body)
+        self.assertTrue(payload["retryable"], "this one IS retryable, and says so")
+        self.assertNotIn("human", payload["detail"])
+        self.assertNotIn("PAUSE", payload["detail"])
+
+
 class StateTests(ServerTestCase):
     def test_busy_when_stop_flag_present(self):
         self.start()

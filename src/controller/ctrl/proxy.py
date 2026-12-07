@@ -8,7 +8,9 @@ that carries no body at all (204, 304, 1xx) is answered with no body and no
 Transfer-Encoding, so we never announce a chunked body that never comes.
 """
 import http.client
+import json
 import logging
+from .state import STATE_BUSY
 
 log = logging.getLogger("ctrl.proxy")
 
@@ -36,6 +38,16 @@ def forward(handler, ctx):
     body = handler.read_body()
     if body is None:
         return
+    if ctx.llm_state() == STATE_BUSY:
+        # The engine is STOPPED ON PURPOSE while a human is at the PC. That is a pause, not
+        # a failure - and answering it with a doomed connection attempt followed by "LLM
+        # unavailable" is how a real client came to report "the PC did not come up" about a
+        # machine that was up and deliberately idle. Same status code (503), different
+        # truth: the body has to carry it, and this must not look like a problem in the log.
+        log.info("a human is at the PC: refusing %s as a PAUSE (engine stopped)",
+                 handler.client_address[0])
+        _send_paused(handler, ctx)
+        return
     ctx.idle.touch()   # an accepted request is what keeps the box alive
 
     headers = {k: v for k, v in handler.headers.items() if k.lower() not in DROP}
@@ -49,7 +61,10 @@ def forward(handler, ctx):
         conn.request(handler.command, handler.path, body=body, headers=headers)
         resp = conn.getresponse()
     except (OSError, http.client.HTTPException) as exc:
-        log.warning("LLM unreachable: %s", exc)
+        # The client address belongs here: this line is read when someone asks "why could
+        # the NAS not reach the PC", and without it the log cannot say who was asking.
+        log.warning("LLM unreachable (%s -> %s:%d): %s", handler.client_address[0],
+                    ctx.config.llm_host, ctx.config.llm_port, exc)
         if conn is not None:
             conn.close()
         _send_unavailable(handler, ctx)
@@ -92,11 +107,41 @@ def _relay(handler, ctx, resp):
         pass   # the client hung up; nothing left to say
 
 
+def _send_paused(handler, ctx):
+    """503 for the deliberate case: a human holds the GPU.
+
+    The distinction is the whole point. A client that cannot tell "someone is using this
+    machine" from "this machine failed to start" reports the first as the second, and the
+    human then gets a bug report about their own presence at the keyboard.
+    """
+    _send_json_error(handler, ctx, 503, {
+        "detail": "PAUSE - this is NOT an error: a human is using this PC, so the engine is "
+                  "stopped to give them the GPU. Stop retrying; it resumes by itself once "
+                  "nobody is at the keyboard.",
+        "retryable": False,
+        "state": "busy",
+    })
+
+
 def _send_unavailable(handler, ctx):
-    body = b"LLM unavailable"
-    handler.send_response(503)
+    """503 for the other case: nothing holds the GPU and the engine does not answer.
+
+    That one IS a problem - still starting, or failed - and it is logged as one.
+    """
+    _send_json_error(handler, ctx, 503, {
+        "detail": "the engine is not answering: it may still be starting up (a cold start "
+                  "takes minutes), or it failed to start. Look at the engine logs on the PC "
+                  "if this persists.",
+        "retryable": True,
+        "state": ctx.llm_state(),
+    })
+
+
+def _send_json_error(handler, ctx, status, payload):
+    body = json.dumps(payload).encode("utf-8")
+    handler.send_response(status)
     handler.send_header("X-LLM-State", ctx.llm_state())
-    handler.send_header("Content-Type", "text/plain; charset=utf-8")
+    handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body)
