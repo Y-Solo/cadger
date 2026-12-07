@@ -125,4 +125,25 @@ out="$("$CLI" status 2>&1)"
 assert_contains "$out" 'DOWN' "reports the controller as down"
 assert_contains "$out" 'http://127.0.0.1:18081' "uses the configured port"
 
+t_begin "a catalogue reference with no file on disk can be forgotten"
+# A client may POST /models/select with any well-formed pair, and the controller remembers
+# the reference and advertises it to every other client. A real user saw "nope/x" in their
+# model picker for exactly that reason - and `cadger rm` used to die on it with "nothing in
+# the store matches", leaving no way to clean the catalogue without editing state by hand.
+printf 'demo/QUANT-X\nnope/x\n' > "$CADGER_STATE_DIR/known.list"
+if "$CLI" rm 'nope/x' >/dev/null 2>&1; then
+    t_ok "a reference without a file is accepted"
+else
+    t_fail "cadger rm refused a catalogue reference" "the entry can no longer be removed"
+fi
+assert_not_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'nope/x' "the reference is gone"
+assert_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'demo/QUANT-X' "the real one is untouched"
+
+t_begin "and nonsense is still refused"
+if "$CLI" rm 'a/../../etc/passwd' >/dev/null 2>&1; then
+    t_fail "cadger rm accepted a path escape" ""
+else
+    t_ok "a path escape is refused"
+fi
+
 t_summary

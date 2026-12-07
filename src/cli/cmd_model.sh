@@ -28,23 +28,32 @@ active_ref() {
 #     folder and cannot become a command-line option;
 #   * anything else — letters, digits, dot, plus, slash, colon, dash: no shell
 #     metacharacter, no "../", no "//", no leading dot or dash.
-validate_ref() {
+# The syntactic rules for a reference, WITHOUT the fatal part. `cadger rm` has to ask
+# whether a name is a file slug or a catalogue reference before deciding what to remove,
+# and a validator that exits would take the command with it.
+looks_like_ref() {  # looks_like_ref REF -> 0/1
     local ref="$1" name
     case "$ref" in
         file:*)
             name="${ref#file:}"
             case "$name" in
-                ''|*/*|.*) cadger_die "invalid file reference: $ref (expected file:<name.gguf>)" ;;
-                *[!A-Za-z0-9._+-]*) cadger_die "invalid file reference: $ref" ;;
+                ''|*/*|.*) return 1 ;;
+                *[!A-Za-z0-9._+-]*) return 1 ;;
             esac
-            [ "${#name}" -le 128 ] || cadger_die "file name too long (max 128 characters)"
+            [ "${#name}" -le 128 ] || return 1
             return 0
             ;;
     esac
-    case "$ref" in *[!A-Za-z0-9._+/:-]*) cadger_die "a model reference may only use A-Za-z0-9._+/-:" ;; esac
-    case "$ref" in .*|/*|-*) cadger_die "invalid model reference: $ref" ;; esac
-    case "$ref" in *..*|*//*|*/) cadger_die "invalid model reference: $ref" ;; esac
-    [ "${#ref}" -le 128 ] || cadger_die "model reference too long (max 128 characters)"
+    case "$ref" in *[!A-Za-z0-9._+/:-]*) return 1 ;; esac
+    case "$ref" in .*|/*|-*) return 1 ;; esac
+    case "$ref" in *..*|*//*|*/) return 1 ;; esac   # no "..", no "//", no trailing slash
+    [ "${#ref}" -le 128 ] || return 1
+    return 0          # a bare slug is a reference too: "model.gguf" is what the API writes
+                      # for a family-less select, and the old rule accepted it.
+}
+
+validate_ref() {  # validate_ref REF - dies on anything looks_like_ref refuses
+    looks_like_ref "$1" || cadger_die "invalid model reference: $1 (expected family/model or file:<name.gguf>)"
 }
 
 # Rewrite models.conf for a new reference, keeping the tuning that is already
@@ -88,8 +97,11 @@ forget_known() {
     tmp="$(mktemp)" || return 0
     while IFS= read -r line; do
         [ -n "$line" ] || continue
+        # The reference as a caller wrote it ("nope/x", "family/model") is remembered by
+        # the controller and advertised to every client. Without this exact case, such an
+        # entry could only be removed by editing the state file by hand.
         case "$line" in
-            "file:$name" | */"$name") continue ;;
+            "$name" | "file:$name" | */"$name") continue ;;
         esac
         printf '%s\n' "$line"
     done < "$CADGER_KNOWN_LIST" > "$tmp"
@@ -151,8 +163,15 @@ cmd_ls() {
 # escape), the total is shown, and the answer is asked for explicitly.
 cmd_rm() {
     local name="${1:-}" hit
-    [ -n "$name" ] || cadger_die "usage: cadger rm <name>   (see: cadger ls)"
-    valid_slug "$name" || cadger_die "name may only contain A-Za-z0-9._+-"
+    [ -n "$name" ] || cadger_die "usage: cadger rm <name|ref>   (see: cadger ls, cadger current)"
+    # Two kinds of name live here. A slug is a file in the store. A reference
+    # ("family/model", or "file:<name>") may exist ONLY in the catalogue: a client can POST
+    # /models/select with any syntactically valid pair, and the controller remembers it -
+    # so a catalogue can advertise something that no file matches, and that is exactly what
+    # a puzzled user sees in their model picker.
+    if ! valid_slug "$name" && ! looks_like_ref "$name"; then
+        cadger_die "not a model name or reference: '$name' (see: cadger ls)"
+    fi
     require_state_dir
     [ -d "$CADGER_DATA_DIR" ] || cadger_die "$CADGER_DATA_DIR not found (is cadger installed?)"
 
@@ -167,7 +186,18 @@ cmd_rm() {
         esac
     done < <(find "$CADGER_DATA_DIR" -mindepth 1 -maxdepth 4 -name "*$name*" -not -type l -print 2>/dev/null | sort)
 
-    [ "${#hits[@]}" -gt 0 ] || cadger_die "nothing in the store matches '$name' (see: cadger ls)"
+    if [ "${#hits[@]}" -eq 0 ]; then
+        # Nothing on disk, but the catalogue may advertise it: forgetting is the only
+        # useful action, and it must stay available.
+        if [ -e "$CADGER_KNOWN_LIST" ] && grep -qxF -- "$name" "$CADGER_KNOWN_LIST" 2>/dev/null; then
+            ui_confirm "No file matches '$name'. Forget the reference (the catalogue offers it)?" yes \
+                || { echo "cancelled."; return 0; }
+            forget_known "$name"
+            echo "forgotten '$name' (nothing on disk to delete)"
+            return 0
+        fi
+        cadger_die "nothing in the store matches '$name' (see: cadger ls)"
+    fi
     echo "About to delete:"
     printf '  %s\n' "${hits[@]}"
     ui_confirm "Frees $(du -sch "${hits[@]}" 2>/dev/null | tail -1 | cut -f1). Confirm?" no || {

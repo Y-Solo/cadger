@@ -30,6 +30,25 @@ t_begin "the idle timeout it announces is the machine's, not the shipped default
 # what is left is the deployed value, which is the one being tested.
 assert_contains "$out" "rearms a 42 s idle timer" "the deployed value, not the shipped 300"
 
+t_begin "the prompt survives its own expansion"
+# The prompt is one big unquoted heredoc, so a backtick in it is EXECUTED, not printed - the
+# text between them silently disappears, and the same mistake was made twice before this
+# test existed. Both halves are checked: no backticks in the heredoc, and the phrases they
+# ate are present in what a client actually receives.
+heredoc="$(sed -n '/cat <<EOF/,/^EOF$/p' src/cli/agent_prompt.sh)"
+assert_not_contains "$heredoc" '`' "no backtick is waiting to be executed"
+assert_contains "$out" "hermes model" "the picker command survived the expansion"
+
+t_begin "the prompt says how to register this PC as a provider"
+# The whole point of the task for a Hermes client: the models must end up selectable in its
+# own picker, and the documented way is a named custom provider in its config.
+assert_contains "$out" "REGISTER ME IN YOUR CONFIG" "the config block is there"
+assert_contains "$out" "providers:" "with the documented shape"
+assert_contains "$out" "transport: chat_completions" "and the right transport"
+assert_contains "$out" "no api_key and no key_env on purpose" "and no key, since there is none"
+assert_contains "$out" "$(sed -n 's/^REF=file://p' "$T/state/models.conf")" "naming the model it holds"
+assert_contains "$out" "context_length" "and the context window that must not be guessed"
+
 t_begin "the prompt promises no secret to manage"
 # The API has no authentication. A prompt that mentions a token, a key or a header would
 # send a client looking for a credential that does not exist - which a real one did, for

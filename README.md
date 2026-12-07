@@ -220,7 +220,7 @@ directory, so a member of the `cadger` group can add, list and delete models.
 cadger pull <model>            # download and switch (e.g. cadger pull qwen36/UD-Q3_K_M)
 cadger current                 # the active engine + model
 cadger ls                      # what is stored on disk, with sizes
-cadger rm <name>               # delete a stored model (asks first)
+cadger rm <name|ref>           # delete a stored model, or forget a catalogue reference
 ```
 
 The reference is interpreted by the active engine: `family/size` (e.g.

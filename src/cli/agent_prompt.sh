@@ -39,6 +39,18 @@ print_agent_prompt() {
     [ -n "${ENGINE:-}" ] || ENGINE="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
     [ -n "${ENGINE:-}" ] || ENGINE=llamacpp
     local api="http://${PC_IP}:${PROXY_PORT}"
+    local active active_id known_one line ctx_raw ctx_tokens
+
+    # The context window this PC was told to use: models.conf carries it as the engine gets
+    # it ("256k" or a raw number). A client that guesses it wrong compresses too late, which
+    # is the kind of failure nobody thinks to attribute to a number in their config.
+    ctx_raw="$(kv_get "$CADGER_MODELS_CONF" CONTEXT 2>/dev/null || true)"
+    case "$ctx_raw" in
+        *[kK])       ctx_tokens=$(( ${ctx_raw%[kK]} * 1024 )) ;;
+        ''|*[!0-9]*) ctx_tokens="" ;;
+        *)           ctx_tokens="$ctx_raw" ;;
+    esac
+    [ -n "$ctx_tokens" ] || ctx_tokens=32768   # a conservative floor, never a guess
     # WHAT THIS PC ACTUALLY HOLDS, rendered into the task. A prompt that says "let me
     # choose among the models" is not checkable; one that names the reference makes the
     # last line of the agent's answer a verification instead of a claim.
@@ -103,9 +115,30 @@ Target machine ("the PC"):
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
   OpenAI endpoints : ${api}/v1/...           <- engine: chat/completions only
 
+  REGISTER ME IN YOUR CONFIG so I appear in your model picker. This is the documented
+  "Named Custom Provider" shape (~/.hermes/config.yaml, under providers:):
+
+    providers:
+      cadger:
+        api: ${api}/v1
+        transport: chat_completions
+        # no api_key and no key_env on purpose: this PC requires no key at all
+        default_model: ${active_id}
+        context_length: ${ctx_tokens}      # this PC reports ${ctx_raw:-nothing}; treat it as approximate
+        models:
+          ${active_id}:
+            context_length: ${ctx_tokens}
+
+  The id must match what GET /v1/models publishes. If you run your own relay in front of
+  me, register the RELAY here instead - one layer, not two.
+
 What this PC holds right now:
   active : ${active}
   known  : ${known_one}
+  * "known" is a HISTORY, not a promise: it lists what this PC has been asked to serve, and
+    a reference can sit there that no longer resolves (a client may post any well-formed
+    pair). Offer only what actually runs - confirm it with a real request - and treat
+    "cadger ls" on the PC, which lists the files that exist, as the ground truth.
 
 How it behaves (please respect this design):
   * The PC is normally OFF to save power. Wake it by sending a Wake-on-LAN magic
@@ -167,11 +200,18 @@ service — that is expected, and you do not need to ask me first:
      diagnoses, and they must never look the same in what you show me; do not count busy
      as an error.
   7. To change what the PC serves: POST /models/select with one of the pairs above.
-  8. Do not implement any handshake or periodic state exchange with the PC.
+  8. Make me SELECTABLE IN YOUR UI, not merely reachable by curl. Your picker lists what a
+     provider's endpoint publishes, so add the "Named Custom Provider" entry printed above
+     to ~/.hermes/config.yaml, then confirm the id really is offered in "hermes model" (or
+     your dashboard's model list) and that choosing it starts a conversation. Without this
+     step the work is invisible to whoever has to pick a model.
+  9. Do not implement any handshake or periodic state exchange with the PC.
 
 Then PROVE it, and show me the evidence:
   * GET your own provider's /v1/models and paste the list: it must contain the id you
     chose for "${active_id}" — currently the only model on the PC.
+  * Show the picker: the id must be selectable in "hermes model" (or the dashboard's model
+    list), not only reachable by hand-rolling a request.
   * Tell me which file you changed and which service you restarted.
   * If a step is impossible for your provider, say which one and why, rather than
     "done": a list I cannot check is worse than a limitation I know about.
