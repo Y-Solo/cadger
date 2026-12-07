@@ -20,11 +20,24 @@ _FILE_MODE = 0o664
 
 # Keys written first, in this order, so the file reads the same everywhere.
 _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
-_DEFAULTS = {"CONTEXT": "256k", "KV": "q4_0", "VISION": "off"}
+# q8_0, not q4_0: upstream REFUSES q4_0 for these families and silently runs fp16
+# instead - the exact bug the shell side already documents and avoids. An API
+# selection (the remote agent) must not reintroduce it.
+_DEFAULTS = {"CONTEXT": "256k", "KV": "q8_0", "VISION": "off"}
 
 
 def valid_name(name):
-    return bool(NAME_RE.match(name or ""))
+    """The charset of a reference. '..' is refused outright: no legitimate name
+    contains it, and it is the one sequence that turns a name into a path - a
+    client could otherwise ask for 'a/../../etc/passwd'."""
+    return bool(NAME_RE.match(name or "")) and ".." not in (name or "")
+
+
+def valid_file_name(name):
+    """A 'file:' model names ONE .gguf in the shared folder, so it is a bare
+    filename: no directory separator, no traversal. Anything else would have the
+    controller write a reference pointing outside the store."""
+    return valid_name(name) and "/" not in (name or "")
 
 
 def parse(text):

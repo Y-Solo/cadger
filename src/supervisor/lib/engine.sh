@@ -76,6 +76,36 @@ engine_descendants() {
     printf '%s' "$KE_LIST"
 }
 
+# tree_alive LIST — is any process in this SNAPSHOT still running? A snapshot, not a
+# fresh walk: as soon as the direct child dies its children are RE-PARENTED (to PID 1,
+# or to the container's init), so walking parent/child links from the child a second
+# time finds NOTHING and declares the stop finished while the VRAM is still held. The
+# list is taken before anything is signalled, and it is the list that decides.
+#
+# A ZOMBIE counts as dead: `kill -0` answers "yes" for one, and an unreaped child holds
+# nothing. Counting it as alive made every stop wait the full grace and log a misleading
+# "engine ignored TERM".
+tree_alive() {
+    for KE_P in $1; do
+        [ -n "$KE_P" ] || continue
+        KE_S=$(ps -o stat= -p "$KE_P" 2>/dev/null | tr -d ' ')
+        case "$KE_S" in
+            ''|Z*) continue ;;   # gone, or a zombie: not holding anything
+            *) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# kill_tree SIG LIST — signal every pid of a snapshot.
+kill_tree() {
+    KE_SIG="$1"
+    for KE_PID in $2; do
+        [ -n "$KE_PID" ] || continue
+        command kill -s "$KE_SIG" "$KE_PID" 2>/dev/null || true
+    done
+}
+
 # kill_engine SIG — signal the engine AND everything it started.
 kill_engine() {
     KE_SIG="$1"
@@ -101,16 +131,21 @@ kill_engine() {
 stop_engine() {
     [ -n "$CHILD" ] || return 0
     cadger_log "the GPU is needed elsewhere -> stopping engine=$ENGINE (pid $CHILD)"
+    # The tree is photographed ONCE, before the first signal, because the shell we
+    # start can die before its grandchildren do - and from that moment they are
+    # re-parented and unreachable from $CHILD. This list is what the escalation and
+    # the liveness test both use.
+    KE_TREE="$(engine_descendants "$CHILD")"
     # The plain pid is the fallback for the case where job control is unavailable.
     kill_engine TERM
     i=0
-    while [ "$i" -lt "$CADGER_STOP_GRACE" ] && kill -0 "$CHILD" 2>/dev/null; do
+    while [ "$i" -lt "$CADGER_STOP_GRACE" ] && tree_alive "$KE_TREE"; do
         sleep 1
         i=$((i + 1))
     done
-    if kill -0 "$CHILD" 2>/dev/null; then
+    if tree_alive "$KE_TREE"; then
         cadger_warn "engine ignored TERM for ${CADGER_STOP_GRACE}s -> sending KILL"
-        kill_engine KILL
+        kill_tree KILL "$KE_TREE"
         sleep 1
     else
         cadger_log "engine stopped on TERM"

@@ -4,7 +4,7 @@ import stat
 import tempfile
 import unittest
 
-from ctrl.models import Models, valid_name
+from ctrl.models import Models, valid_file_name, valid_name
 
 
 class ValidNameTests(unittest.TestCase):
@@ -36,7 +36,27 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(cfg["MODEL"], "Llama-3-8B")
         self.assertEqual(cfg["REF"], "meta-llama/Llama-3-8B")
         self.assertEqual(cfg["CONTEXT"], "256k")   # defaults applied
+        # KV TOO, and it is the one that matters: the documented default is q8_0, while
+        # q4_0 makes these families fall back to fp16 upstream - silently. Asserting
+        # CONTEXT alone let the controller reintroduce exactly that bug for every model
+        # selected through the API.
+        self.assertEqual(cfg["KV"], "q8_0")
         self.assertEqual(self.store.known(), ["meta-llama/Llama-3-8B"])
+
+    def test_a_name_cannot_walk_up_a_directory(self):
+        """'..' is refused in every reference: no legitimate family or model contains it,
+        and it is the one sequence that turns a name into a path."""
+        self.assertFalse(valid_name("a/../../etc/passwd"))
+        self.assertFalse(valid_name("../x"))
+        self.assertTrue(valid_name("meta-llama/Llama-3-8B"))   # a family keeps its slash
+
+    def test_a_file_model_is_a_bare_filename(self):
+        """A 'file:' model names ONE .gguf in the shared folder - never a path out of
+        it, which the controller would write into models.conf and the engine follow."""
+        self.assertTrue(valid_file_name("Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"))
+        self.assertFalse(valid_file_name("sub/dir/x.gguf"))
+        self.assertFalse(valid_file_name(".."))
+        self.assertFalse(valid_file_name("/etc/passwd"))
 
     def test_conf_is_mode_0664(self):
         self.store.select("f", "m")

@@ -24,6 +24,13 @@ cadger_log "supervising engine=$ENGINE (ctrl=$CADGER_CTRL store=$CADGER_STORE po
 start_engine
 LAST=$(conf_snapshot)
 
+# A container stop sends SIGTERM to PID 1. Without this trap the default action kills
+# the shell immediately, the engine is orphaned, and it is only SIGKILLed at the end
+# of the unit's TimeoutStopSec - so the generous timeout buys nothing and the engine
+# dies UNCLEANLY, which is what makes the next start slow. Handing the GPU back is
+# the whole job; do it on the way out.
+trap 'cadger_log "signal received: handing the GPU back"; stop_engine; exit 0' TERM INT
+
 while :; do
     if held; then
         stop_engine
@@ -38,9 +45,12 @@ while :; do
         LAST=$(conf_snapshot)
     fi
 
-    if ! kill -0 "$CHILD" 2>/dev/null; then
-        # The engine died on its own. Propagate ITS code so Restart=on-failure
-        # (or a clean stop) decides what happens next.
+    if ! kill -0 "$CHILD" 2>/dev/null \
+       || case "$(ps -o stat= -p "$CHILD" 2>/dev/null | tr -d ' ')" in Z*) true ;; *) false ;; esac
+    then
+        # The engine died on its own - or is a zombie we have not reaped yet, which
+        # is dead too. Propagate ITS code so Restart=on-failure (or a clean stop)
+        # decides what happens next.
         wait "$CHILD" 2>/dev/null
         rc=$?
         cadger_log "engine exited on its own (code $rc) - supervisor exits"

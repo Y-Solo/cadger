@@ -325,6 +325,17 @@ class SelectFileModelTests(ServerTestCase):
         return self.request("POST", "/models/select",
                             body=json.dumps({"family": family, "model": model}))
 
+    def test_a_path_instead_of_a_name_is_refused(self):
+        """A client on the LAN must not be able to point the controller outside the
+        store: 'a/../../etc/passwd' was accepted as a name and only failed later, on
+        the existence check - which answered whether an arbitrary file existed."""
+        self.start()
+        status, _, body = self._select("file", "a/../../etc/passwd")
+        self.assertEqual(400, status)   # refused as a name: the charset rule catches it
+        status, _, body = self._select("file", "sub/x.gguf")   # a slash, but no '..'
+        self.assertEqual(400, status)
+        self.assertIn(b"plain .gguf name", body)               # refused as a path
+
     def test_absent_file_is_refused(self):
         self.start()
         status, _, body = self._select("file", "nope.gguf")

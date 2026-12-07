@@ -53,6 +53,17 @@ t_begin "a file that is not ours is reported, never deleted"
 assert_file "$CADGER_UNIT_DIR/someone-elses.service" "it survives"
 assert_contains "$out" 'not mine, left alone' "and the installer says so out loud"
 
+# The installer runs under 'set -e'. A legacy name that exists only as a .container
+# has no loaded unit, so 'systemctl stop' fails with "Unit ... not loaded" - and an
+# unguarded failure aborts the whole reinstall on the very machines this cleanup is
+# for. The stub below is what systemd does in that case.
+t_begin "a systemctl that fails does not abort the installer (which runs with -e)"
+systemctl() { return 4; }   # "Unit ... not loaded."
+: > "$CADGER_SYSTEMD_SYSTEM_DIR/llm-controller.service"
+( set -e; installer_remove_stale_units >/dev/null 2>&1 ); rc=$?
+assert_status 0 "$rc" "the cleanup survived it"
+assert_no_file "$CADGER_SYSTEMD_SYSTEM_DIR/llm-controller.service" "and still removed the file"
+
 t_begin "which names are ours"
 if installer_unit_is_ours cadger-llm.container; then t_ok "cadger-* is ours"; else t_fail "cadger-* is ours"; fi
 if installer_unit_is_ours llm-headless.container; then t_ok "the previous name is ours"; else t_fail "the previous name is ours"; fi

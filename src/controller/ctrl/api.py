@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from . import proxy
-from .models import valid_name
+from .models import valid_file_name, valid_name
 
 log = logging.getLogger("ctrl.api")
 
@@ -144,6 +144,12 @@ class Handler(BaseHTTPRequestHandler):
         # A 'file' model is a .gguf in the shared folder: refuse the switch when it is
         # not there. The engine would restart and fail, and the caller would have to
         # read container logs to learn why.
+        # A 'file' model names ONE .gguf, so a bare filename: without this, 'a/../../x'
+        # would be a path, and the controller would write a reference pointing outside
+        # the store (and answer whether an arbitrary file exists).
+        if family == "file" and not valid_file_name(model):
+            self.send_error(400, "a file model is a plain .gguf name: no '/' and no '..'")
+            return
         if family == "file" and not os.path.exists(self.ctx.models.gguf_path(model)):
             log.warning("selected file model is absent: %s", model)
             self.send_error(404, "no such file in the shared folder: %s" % model)

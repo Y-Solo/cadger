@@ -24,6 +24,11 @@ installer_ensure_account() {
     else
         run useradd --create-home --shell /bin/bash "$CADGER_LLM_USER"
         log_ok "created"
+        # Record that WE created it, so 'cadger uninstall' can tell the difference
+        # between an account of ours and one that was already there.
+        run install -d "$CADGER_STATE_DIR"
+        run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" /dev/null \
+            "$CADGER_STATE_DIR/account-created"
     fi
     # Linger is what starts the account's containers at BOOT, with nobody logged
     # in. Without it the machine would only serve after someone logged in — the

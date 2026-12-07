@@ -23,11 +23,14 @@ printf '# nothing yet\n' > "$CTRL/engine.env"
 # the server that holds the GPU can be a GRANDCHILD of the supervisor. Asking for
 # the helper's pid makes the test prove the whole tree dies — a supervisor that
 # killed only its direct child would leave the helper (and a real engine's VRAM)
-# behind. The descriptors are generated with the paths expanded, like the installer
+# behind. The STUBBORN child (it ignores TERM) goes further: it proves the KILL
+# escalation fires, because a grandchild that outlives the shell must not outlive
+# the stop. Testing the direct child's liveness - rather than the tree's - is
+# exactly how a supervisor declared "engine stopped" while the VRAM stayed held. The descriptors are generated with the paths expanded, like the installer
 # does, so nothing depends on the engine being able to read the environment.
 cat > "$CTRL/engines/demo.conf" <<EOF
 NAME=demo
-CMD=sh -c 'env > $CTRL/engine.env.seen; echo \$\$ > $CTRL/engine.pid; sleep 300 & echo \$! > $CTRL/helper.pid; wait'
+CMD=sh -c 'env > $CTRL/engine.env.seen; echo \$\$ > $CTRL/engine.pid; sleep 300 & echo \$! > $CTRL/helper.pid; sh -c "trap \"\" TERM; sleep 300" & echo \$! > $CTRL/stubborn.pid; wait'
 EOF
 
 # Wait for a file to appear (bounded), so the test never sleeps more than needed.
@@ -82,6 +85,7 @@ first="$(engine_pid)"
 
 t_begin "a human session stops the engine (it gives the GPU back)"
 helper="$(cat "$CTRL/helper.pid" 2>/dev/null || printf 0)"
+stubborn="$(cat "$CTRL/stubborn.pid" 2>/dev/null || printf 0)"
 touch "$CTRL/stop"
 if wait_gone "$first" 100; then
     t_ok "engine stopped"
@@ -99,6 +103,14 @@ else
     t_fail "the engine's helper survived the stop" "pid $helper still running"
 fi
 assert_contains "$(cat "$T/sup.log")" 'stopping' "the reason is logged"
+# The one that ignored TERM must have been KILLed once the grace ran out, and the
+# journal must say which signal did the job.
+if wait_gone "$stubborn" 100; then
+    t_ok "a descendant that ignored TERM was KILLed, not left holding the GPU"
+else
+    t_fail "the descendant that ignored TERM survived the stop" "pid $stubborn still running"
+fi
+assert_contains "$(cat "$T/sup.log")" 'ignored TERM' "the escalation is logged, not silent"
 
 t_begin "the engine comes back when the human leaves"
 # The pid file must be removed first, or the wait would succeed on the OLD file
@@ -151,5 +163,21 @@ out="$(CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" "$SUP" 2>&1)"
 assert_contains "$out" 'no CMD' "the reason is stated"
 CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" "$SUP" >/dev/null 2>&1
 assert_ne 0 $? "and the exit status is non-zero"
+
+t_begin "a container stop hands the GPU back instead of being SIGKILLed"
+# 'systemctl stop' sends SIGTERM to PID 1. With no trap the shell dies on the spot,
+# the engine is orphaned, and only podman's SIGKILL at the end of TimeoutStopSec ends
+# it - so the generous stop timeout buys nothing and the engine dies UNCLEANLY, which
+# is what makes the next start slow.
+eng="$(engine_pid)"
+kill -TERM "$SUP_PID" 2>/dev/null
+if wait_gone "$eng" 100; then
+    t_ok "the engine was stopped on the way out, not left for SIGKILL"
+else
+    t_fail "the engine outlived the supervisor" "pid $eng still running"
+fi
+assert_contains "$(cat "$T/sup.log")" 'handing the GPU back' "and the journal says why"
+wait "$SUP_PID" 2>/dev/null
+SUP_PID=""   # the EXIT trap must not signal a dead pid
 
 t_summary

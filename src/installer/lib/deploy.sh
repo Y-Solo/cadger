@@ -121,11 +121,15 @@ installer_remove_stale_units() {
     for u in $CADGER_LEGACY_UNITS; do
         for r in "$sys/$u.service" "$sys/$u.container"; do
             [ -e "$r" ] || continue
-            run systemctl stop "$u.service"
+            # Best-effort on purpose: the file may be the .container variant, which
+            # systemd never loaded as a unit, and 'systemctl stop' then fails. Under
+            # the installer's 'set -e' that would abort the whole reinstall - on the
+            # very machines this cleanup exists for.
+            run systemctl stop "$u.service" 2>/dev/null || true
             run rm -f "$r"
             log_ok "removed a unit from an earlier name: $r"
             gone=$((gone + 1))
-            run systemctl daemon-reload
+            run systemctl daemon-reload 2>/dev/null || true
         done
     done
     for r in $CADGER_LEGACY_RULES; do

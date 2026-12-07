@@ -24,7 +24,10 @@ fi
 LLM_USER=llm
 LLM_HOME="/home/$LLM_USER"
 GROUP=cadger
-STATE_DIR=/var/lib/cadger
+# Overridable ONLY for the test suite, which runs the whole script against a
+# temporary tree. LLM_HOME deliberately is NOT: it is the one this script deletes,
+# and a wrong environment variable there would delete somebody else's directory.
+STATE_DIR="${CADGER_STATE_DIR:-/var/lib/cadger}"
 CALLER="${SUDO_USER:-root}"
 KEEP_DATA="${KEEP_DATA:-0}"
 POLKIT_FILE=/etc/polkit-1/rules.d/50-cadger.rules
@@ -36,6 +39,7 @@ CONTROLLER_UNIT=cadger-controller.service
 LLM_UNIT=cadger-llm.service
 
 step() { printf '\n[uninstall] %s\n' "$*"; }
+die() { printf '\n[uninstall] %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
 
 [ "$(id -u)" = 0 ] || { echo "uninstall.sh: run me with sudo" >&2; exit 1; }
@@ -52,9 +56,17 @@ fi
 
 step "2/5 model store"
 if [ "$KEEP_DATA" = 1 ] && [ -d "$STATE_DIR/data" ] && [ "$CALLER" != root ]; then
-    backup="/home/$CALLER/cadger-models.bak"
+    # The caller's home comes from the account database, not from a guess: '/home/$CALLER'
+    # is simply wrong for a home elsewhere. And the move is CHECKED: the next step
+    # deletes the state directory, so a move that failed silently would destroy the only
+    # copy of a multi-gigabyte model while this line announced it was safe.
+    home="$(getent passwd "$CALLER" | cut -d: -f6)"
+    [ -n "$home" ] && [ -d "$home" ] || die "cannot find '$CALLER' home directory: refusing to touch the model store"
+    backup="$home/cadger-models.bak"
     rm -rf "$backup"
-    mv "$STATE_DIR/data" "$backup"
+    if ! mv "$STATE_DIR/data" "$backup" || [ ! -d "$backup" ]; then
+        die "the model store could not be moved to $backup: REFUSING to remove $STATE_DIR"
+    fi
     chown -R "$CALLER:$CALLER" "$backup" 2>/dev/null || true
     note "backed up to $backup"
 else
@@ -71,11 +83,18 @@ if [ -n "$uid" ]; then
     systemctl stop "user@$uid.service" 2>/dev/null || true
     for _ in $(seq 1 20); do [ ! -d "/run/user/$uid" ] && break; sleep 0.5; done
 fi
-rm -rf "$LLM_HOME" 2>/dev/null || true
-[ -n "$uid" ] && rm -rf "/run/user/$uid" 2>/dev/null || true
-if id "$LLM_USER" >/dev/null 2>&1; then
-    userdel -r "$LLM_USER" 2>/dev/null || userdel "$LLM_USER" 2>/dev/null || true
-    id "$LLM_USER" >/dev/null 2>&1 && note "!! the '$LLM_USER' account survived — remove it: sudo userdel -r $LLM_USER"
+# The account is ours only if the installer created it - it records that when it does.
+# A machine that already had a user called 'llm' must keep it: reversibility does not
+# extend to deleting somebody else's account and home directory.
+if [ -f "$STATE_DIR/account-created" ]; then
+    rm -rf "$LLM_HOME" 2>/dev/null || true
+    [ -n "$uid" ] && rm -rf "/run/user/$uid" 2>/dev/null || true
+    if id "$LLM_USER" >/dev/null 2>&1; then
+        userdel -r "$LLM_USER" 2>/dev/null || userdel "$LLM_USER" 2>/dev/null || true
+        id "$LLM_USER" >/dev/null 2>&1 && note "!! the '$LLM_USER' account survived — remove it: sudo userdel -r $LLM_USER"
+    fi
+else
+    note "the '$LLM_USER' account was not created by cadger: leaving it and its home alone"
 fi
 
 step "4/5 removing what the installer wrote"
