@@ -112,7 +112,6 @@ class ServerTestCase(unittest.TestCase):
             "CADGER_CTRL": self.tmp,
             "LLM_HOST": "127.0.0.1",
             "LLM_PORT": str(self.upstream.port),
-            "IDLE_TIMEOUT": idle,
             "CADGER_POWEROFF_BACKEND": backend,
         }
         if max_body is not None:
@@ -121,6 +120,12 @@ class ServerTestCase(unittest.TestCase):
             env.update(extra)
 
         self.cfg = Config.load(env)
+        # The settings a human changes go where they go on a real machine:
+        # settings.conf, read by Context. Putting them in the environment would
+        # test a path this project deliberately removed.
+        if idle is not None:
+            with open(os.path.join(self.tmp, "settings.conf"), "w") as fh:
+                fh.write("IDLE_TIMEOUT=%s\n" % idle)
         self.ctx = Context(self.cfg)
         self.app = _ControllerServer(self.ctx).start()
         self.addCleanup(self.app.stop)

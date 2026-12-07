@@ -47,16 +47,21 @@ class Context:
                 return int(raw)
             except ValueError:
                 self.log.warning("IDLE_TIMEOUT=%r in settings.conf is not an "
-                                 "integer, using the environment default", raw)
+                                 "integer, using the built-in default", raw)
         return self.config.idle_timeout
 
     def proxy_port(self):
+        """The port the API listens on: settings.conf, then the built-in default."""
         raw = self.settings.get("PROXY_PORT")
         if raw is not None:
             try:
-                return int(raw)
+                port = int(raw)
             except ValueError:
-                pass
+                port = None
+            if port is not None and 1 <= port <= 65535:
+                return port
+            self.log.warning("PROXY_PORT=%r in settings.conf is not a usable port, "
+                             "using the built-in default %d", raw, self.config.proxy_port)
         return self.config.proxy_port
 
     def engine(self):

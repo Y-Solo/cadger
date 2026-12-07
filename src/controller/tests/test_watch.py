@@ -21,7 +21,7 @@ from ctrl import watch
 
 def _ctx():
     tmp = tempfile.mkdtemp(prefix="cadger-watch-")
-    cfg = Config.load({"CADGER_CTRL": tmp, "IDLE_TIMEOUT": "60",
+    cfg = Config.load({"CADGER_CTRL": tmp,
                        "CADGER_POWEROFF_BACKEND": "log"})
     return Context(cfg)
 

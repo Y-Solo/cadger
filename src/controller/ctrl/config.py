@@ -76,11 +76,17 @@ class Config:
                 "CADGER_POWEROFF_BACKEND must be one of %s, got %r"
                 % (", ".join(POWEROFF_BACKENDS), backend))
         return cls(
-            proxy_port=_int(env, "PROXY_PORT", DEFAULT_PROXY_PORT, 1, 65535),
+            # PROXY_PORT and IDLE_TIMEOUT are NOT read here. They are runtime
+            # settings a human changes, so they live in exactly one place:
+            # settings.conf, resolved by Context. Reading them from the
+            # environment as well gave every one of them two sources, and the
+            # environment is mode 0600 - you could not even see the copy that was
+            # losing. The value below is the built-in default, the last link.
+            proxy_port=DEFAULT_PROXY_PORT,
             llm_host=env.get("LLM_HOST") or DEFAULT_LLM_HOST,
             llm_port=_int(env, "LLM_PORT", DEFAULT_LLM_PORT, 1, 65535),
             upstream_key=(env.get("API_KEY") or "").strip(),
-            idle_timeout=_int(env, "IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT, 0),
+            idle_timeout=DEFAULT_IDLE_TIMEOUT,
             non_human_users=_csv(env.get("NON_HUMAN_USERS") or DEFAULT_NON_HUMAN),
             ctrl_dir=ctrl_dir,
             settings_path=os.path.join(ctrl_dir, "settings.conf"),
