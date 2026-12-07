@@ -65,4 +65,12 @@ t_begin "and it does not suggest a command that no longer exists"
 assert_contains "$out" "do not suggest 'cadger set clients'" "the removed command is flagged"
 assert_not_contains "$out" "cadger set clients <ip" "and not offered as an option"
 
+t_begin "the busy bullet is a sentence, not a splice"
+# It was one: a later edit cut the line mid-sentence and left an orphan 'the GPU).'
+# behind. This bullet is what a remote agent reads to decide what a 503 means, so its
+# wording is load-bearing - and nothing asserted it.
+assert_contains "$out" 'their screen is UNLOCKED' "the unlock state is named"
+assert_contains "$out" 'the LLM is paused to give them the GPU.' "the sentence survives on one line"
+assert_not_contains "$out" 'a human is logged in right now' "and the old, misleading wording is gone"
+
 t_summary

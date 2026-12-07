@@ -156,10 +156,10 @@ How it behaves (please respect this design):
         human is using it.
   * Response header "X-LLM-State":
       - "free" : no human on the PC — the LLM is loading or serving.
-      - "busy" : a human is at the keyboard right now (their screen is UNLOCKED) -
-                 the LLM is paused to give them
-                 the GPU). STOP retrying for now; it resumes by itself once
-                 nobody is at the keyboard, so a later attempt may succeed.
+      - "busy" : a human is at the keyboard right now (their screen is UNLOCKED) —
+                 the LLM is paused to give them the GPU. STOP retrying for now;
+                 it resumes by itself once nobody is at the keyboard, so a later
+                 attempt may succeed.
   * Every request under /v1/* rearms a ${IDLE_TIMEOUT} s idle timer.
     GET /health does NOT rearm it — use it for liveness only, never in a loop.
   * If nobody is logged in and no request arrives for ${IDLE_TIMEOUT} s, the PC
