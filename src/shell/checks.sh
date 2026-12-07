@@ -415,6 +415,28 @@ doctor_check_units() {
     else
         doctor_warn "no cadger image in the service account's storage"
     fi
+    # The failure this project is prone to: everything LOOKS installed, and the
+    # machine serves the image from three days ago because a rebuild was never
+    # restarted. Comparing the container's image ID with the ID the tag points to
+    # now is the only check that sees the difference.
+    local unit_f want want_id run_id
+    unit_f="${CADGER_LLM_HOME:-/home/$CADGER_LLM_USER}/.config/containers/systemd/${CADGER_LLM_UNIT%.service}.container"
+    if [ -r "$unit_f" ]; then
+        want="$(sed -n 's/^Image=//p' "$unit_f" | head -1)"
+        if [ -n "$want" ]; then
+            run_id="$(run_as_llm podman inspect --format '{{.Image}}' "${CADGER_LLM_UNIT%.service}" 2>/dev/null | head -1)"
+            want_id="$(run_as_llm podman image inspect --format '{{.Id}}' "$want" 2>/dev/null | head -1)"
+            if [ -z "$run_id" ]; then
+                doctor_info "${CADGER_LLM_UNIT%.service} has no container right now (expected while a human is logged in)"
+            elif [ -n "$want_id" ] && [ "$want_id" != "$run_id" ]; then
+                doctor_warn "the engine running is NOT the image ${want} names now — a rebuild was not restarted: cadger restart"
+            else
+                doctor_ok "the running engine is the image ${want} names now"
+            fi
+        fi
+    else
+        doctor_info "unit file not readable as this user: $unit_f"
+    fi
 }
 
 # --- 13. journal (root) ------------------------------------------------------

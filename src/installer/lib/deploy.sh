@@ -17,9 +17,10 @@
 installer_deploy_env() {
     log_step "Container environment and Quadlets"
     run install -d -m 0700 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_ENV_DIR"
-    # 0600: this file can hold API_KEY, the token the ENGINE expects on its own port.
-# present). The human never needs to read it — settings.conf, which they can
-    # read and edit, carries the values they are allowed to change.
+    # 0600: this file is the containers' environment. It is DERIVED from the
+    # package on every install, so an edit here is overwritten by design — the
+    # values a human is allowed to change live in settings.conf, which they can
+    # read and edit, and which always wins.
     run install -m 0600 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
         "$SELF/config/cadger.env" "$CADGER_ENV_DIR/cadger.env"
     log_ok "$CADGER_ENV_DIR/cadger.env (0600)"
@@ -66,6 +67,74 @@ installer_render_quadlets() {
         any=1
     done
     [ "$any" = 1 ] || cadger_die "no Quadlet template in $SELF/systemd (the package is incomplete)"
+    installer_remove_stale_units
+}
+
+# Names this project has used since its first release, and rules it installed.
+# Re-running the installer must MOVE the machine forward, which includes getting
+# rid of what it used to put there: a leftover engine unit is not inert, systemd
+# keeps starting it, and two engines compete for the same GPU.
+CADGER_LEGACY_UNITS="llm-headless llm-controller"
+
+# A name is "ours" only if this project has actually used it. The alternative -
+# assuming every file in that directory is ours - is one careless command away
+# from deleting something somebody else put there.
+installer_unit_is_ours() {
+    case "$1" in
+        cadger-*) return 0 ;;
+        llm-headless*|llm-controller*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+CADGER_LEGACY_RULES="50-mooch.rules 50-llm-headless.rules 50-llm-controller.rules"
+
+# Two different places, two different levels of nerve:
+#   * inside the service account's own unit directory, created by this installer
+#     and written by nobody else, anything the current package does not render is
+#     a leftover - removed, and said out loud one by one;
+#   * on the host, only the names this project has actually used. A directory
+#     scan that GUESSES which unit is ours is how you delete somebody's service.
+installer_remove_stale_units() {
+    log_step "Leftovers (units and rules an earlier version installed)"
+    local dir="$CADGER_UNIT_DIR" f base t name want gone=0
+    if [ -d "$dir" ]; then
+        for f in "$dir"/*.container "$dir"/*.service "$dir"/*.socket; do
+            [ -e "$f" ] || continue
+            base="$(basename "$f")"
+            if ! installer_unit_is_ours "$base"; then
+                log_warn "not mine, left alone: $dir/$base (remove it yourself if you disagree)"
+                continue
+            fi
+            want=0
+            for t in "$SELF"/systemd/*.container.in; do
+                [ -e "$t" ] || continue
+                name="$(basename "$t" .in)"
+                [ "$base" = "$name" ] && want=1
+            done
+            [ "$want" = 1 ] && continue
+            run rm -f "$f"
+            log_ok "removed $base (this version no longer ships it)"
+            gone=$((gone + 1))
+        done
+    fi
+    local u r sys="${CADGER_SYSTEMD_SYSTEM_DIR:-/etc/systemd/system}" rel="${CADGER_POLKIT_DIR:-/etc/polkit-1/rules.d}"
+    for u in $CADGER_LEGACY_UNITS; do
+        for r in "$sys/$u.service" "$sys/$u.container"; do
+            [ -e "$r" ] || continue
+            run systemctl stop "$u.service"
+            run rm -f "$r"
+            log_ok "removed a unit from an earlier name: $r"
+            gone=$((gone + 1))
+            run systemctl daemon-reload
+        done
+    done
+    for r in $CADGER_LEGACY_RULES; do
+        [ -e "$rel/$r" ] || continue
+        run rm -f "$rel/$r"
+        log_ok "removed an earlier privilege rule: $rel/$r"
+        gone=$((gone + 1))
+    done
+    [ "$gone" -gt 0 ] || log_ok "nothing left from an earlier version"
 }
 
 # The build contexts: what the container images are built FROM. The supervisor is

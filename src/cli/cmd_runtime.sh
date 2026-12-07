@@ -32,7 +32,7 @@ cmd_config() {
     else
         echo "(no settings.conf yet)"
     fi
-    printf '\nfile: %s   (edit directly, or use: cadger set <idle|clients|engine>)\n' "$CADGER_SETTINGS_CONF"
+    printf '\nfile: %s   (edit directly, or use: cadger set <idle|engine>)\n' "$CADGER_SETTINGS_CONF"
 }
 
 # IPv4 and IPv6, both strict: the allowlist is a security control, so "almost an

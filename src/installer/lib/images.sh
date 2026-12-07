@@ -90,6 +90,13 @@ installer_build_engine_from_source() {
     ref="$RESOLVED_REF"
     dockerfile="$(engine_get "$ENGINE" BUILD_DOCKERFILE)"; dockerfile="${dockerfile:-Dockerfile}"
     src="$CADGER_BUILD_DIR/engine-src"
+
+    # The image about to be replaced is kept under ":previous" before anything is
+    # built. One extra tag, not a second engine: it is what makes a rollback
+    # possible without a rebuild, and what tells the prune below what to spare.
+    if run_as_llm podman image exists "localhost/engine-$ENGINE:latest" 2>/dev/null; then
+        run_as_llm podman tag "localhost/engine-$ENGINE:latest" "localhost/engine-$ENGINE:previous"
+    fi
     built="$CADGER_ENGINES_DIR/$ENGINE.built"
 
     # Re-clone only when the resolved ref changed: re-running the installer must
@@ -159,5 +166,10 @@ installer_build_engine_from_source() {
         run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" "$rec" "$built"
         rm -f "$rec"
     fi
+    # Everything untagged is debris from the build (intermediate layers, the
+    # controller image we just replaced). The running image and the ":previous"
+    # rollback tag are tagged, so they survive. Without this, every install
+    # leaves a few hundred megabytes behind and nothing ever says so.
+    run_as_llm podman image prune -f 2>/dev/null || true
     log_ok "engine $ref (${commit:0:12})"
 }
