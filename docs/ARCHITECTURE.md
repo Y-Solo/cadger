@@ -141,7 +141,7 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 | `/var/lib/cadger/settings.conf` | `llm:cadger` `0664` | CLI (`set`), installer | engine, idle timeout, port |
 | `/var/lib/cadger/engine.env` | `llm:cadger` `0664` | CLI (`arg`) | extra per-engine settings |
 | `/var/lib/cadger/known.list` | `llm:cadger` `0664` | controller, CLI | models already asked for |
-| `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human is at the keyboard |
+| `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human is at the keyboard (unlocked session) |
 | `/var/lib/cadger/try` | `llm:cadger` `0664` | **the human's try unit** | a `cadger try` holds the GPU |
 | `/var/lib/cadger/data/` | `llm:cadger` | the engine (as `llm`) | model store, mounted `/data`; deleted by CLI `rm` |
 | `/var/lib/cadger/engines/*.conf` | `llm:cadger` `0664` | installer | engine descriptors, refreshed each install |

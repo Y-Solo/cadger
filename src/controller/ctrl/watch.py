@@ -34,7 +34,7 @@ def watch_loop(ctx, power, stop_event):
 def _tick(ctx, power, no_human):
     if human_session_present(ctx.config):
         if ctx.state.ensure_stop():
-            log.info("human session detected -> wrote %s: cutting the LLM",
+            log.info("unlocked human session detected -> wrote %s: cutting the LLM",
                      ctx.config.stop_path)
         return 0
 

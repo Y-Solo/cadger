@@ -162,7 +162,8 @@ How the agent talks to the PC:
 - **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
   the idle timer.
 - The response header **`X-LLM-State`** is `free` when no human is on the PC (the
-  LLM is loading or serving) and `busy` when a human is logged in (the LLM is
+  LLM is loading or serving) and `busy` when a human is at the keyboard with their screen
+unlocked (the LLM is
   paused to give them the GPU). On `busy`, the agent is told to stop retrying and
   try again later.
 
