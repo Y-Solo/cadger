@@ -36,39 +36,67 @@ export CADGER_DESCRIPTORS_DIR="$PWD/engines"
 # shellcheck source=/dev/null
 . src/installer/lib/model.sh                     # the question, and its answer
 
-t_begin "every suggestion in a shipped descriptor is coherent"
-suggesting=0
+t_begin "every model a shipped descriptor offers is coherent"
+offering=0
 for name in $(engine_names); do
-    file="$(engine_get "$name" SUGGEST_FILE)"
-    if [ -z "$file" ]; then
-        t_ok "$name suggests no model (allowed: the installer then asks nothing)"
+    ENGINE="$name"
+    n="$(installer_model_count)"
+    if [ "$n" = 0 ]; then
+        t_ok "$name offers no model (allowed: the install then asks nothing)"
         continue
     fi
-    suggesting=$((suggesting + 1))
-    url="$(engine_get "$name" SUGGEST_URL)"
-    sha="$(engine_get "$name" SUGGEST_SHA256)"
-    size="$(engine_get "$name" SUGGEST_SIZE)"
-    why="$(engine_get "$name" SUGGEST_WHY)"
-    case "$file" in
-        *.gguf) t_ok "$name: $file is a .gguf" ;;
-        *) t_fail "$name: SUGGEST_FILE is not a .gguf" "$file" ;;
-    esac
-    case "$url" in
-        https://*/"$file") t_ok "$name: the URL is https and ends with the file name" ;;
-        *) t_fail "$name: SUGGEST_URL must be https and end with /$file" "$url" ;;
-    esac
-    assert_match '^[0-9a-f]{64}$' "$sha" "$name: SUGGEST_SHA256 is a full sha256"
-    assert_match '^[0-9]+$' "$size" "$name: SUGGEST_SIZE is a number"
-    assert_ne '' "$why" "$name: SUGGEST_WHY says why this model"
-    # A zero or absurd size would make the question a lie about what it will move.
-    if [ "$size" -gt 1000000000 ] 2>/dev/null; then
-        t_ok "$name: the size looks like a real model ($(installer_human_size "$size"))"
-    else
-        t_fail "$name: SUGGEST_SIZE is not a plausible model size" "$size"
-    fi
+    i=1
+    while [ "$i" -le "$n" ]; do
+        offering=$((offering + 1))
+        label="$(installer_offer_field "$i" NAME)"
+        ref="$(installer_offer_field "$i" REF)"
+        size="$(installer_offer_field "$i" SIZE)"
+        why="$(installer_offer_field "$i" WHY)"
+        assert_ne '' "$label" "$name offer $i: has a name the question can show"
+        assert_ne '' "$why" "$name offer $i: says why this model"
+        case "$ref" in
+            file:*.gguf) t_ok "$name offer $i: the reference names a file in the shared folder" ;;
+            *) t_fail "$name offer $i: REF is a 'file:<name>.gguf' reference" "$ref" ;;
+        esac
+        # Every file of the offer, because a split model whose second shard is missing
+        # does not load: half of it is worse than none.
+        parts=0; total=0; m=1
+        while :; do
+            part="$(installer_offer_part "$i" "$m")"
+            [ -n "$part" ] || break
+            pname="${part%%|*}"; rest="${part#*|}"; pbytes="${rest%%|*}"
+            rest="${rest#*|}"; psha="${rest%%|*}"; purl="${rest#*|}"
+            case "$pname" in
+                *.gguf) t_ok "$name offer $i part $m: $pname" ;;
+                *) t_fail "$name offer $i part $m: not a .gguf" "$pname" ;;
+            esac
+            case "$purl" in
+                https://*/"$pname") t_ok "$name offer $i part $m: https URL ending with the file name" ;;
+                *) t_fail "$name offer $i part $m: the URL must be https and end with /$pname" "$purl" ;;
+            esac
+            assert_match '^[0-9a-f]{64}$' "$psha" "$name offer $i part $m: a full sha256"
+            parts=$((parts + 1))
+            total=$((total + ${pbytes:-0}))
+            m=$((m + 1))
+        done
+        if [ "$parts" -gt 0 ]; then
+            t_ok "$name offer $i: $parts file(s) to fetch"
+        else
+            t_fail "$name offer $i: no file at all" "the reference names a file that is never fetched"
+        fi
+        # The size the question shows must be the size of what it will actually move,
+        # or the question is a lie told 32 GB in advance.
+        assert_eq "$total" "$size" "$name offer $i: SIZE is the sum of its parts"
+        if [ "${size:-0}" -gt 1000000000 ] 2>/dev/null; then
+            t_ok "$name offer $i: $label, $(installer_human_size "$size")"
+        else
+            t_fail "$name offer $i: SIZE is not a plausible model size" "$size"
+        fi
+        i=$((i + 1))
+    done
 done
-if [ "$suggesting" -gt 0 ]; then
-    t_ok "$suggesting descriptor(s) offer a model (the feature is not dead code)"
+if [ "$offering" -gt 0 ]; then
+    t_ok "$offering model(s) offered across the descriptors (the feature is not dead code)"
 else
     t_fail "no descriptor offers a model" "the guided install would never offer one"
 fi
@@ -97,25 +125,57 @@ no_tty_out="$(bash -c ". src/shell/log.sh; . src/shell/paths.sh; . src/shell/eng
     printf '%s' \"\$MODEL_CHOICE\"" 2>/dev/null)"
 assert_eq no "$no_tty_out" "no terminal: the model question does not download without being asked"
 
+t_begin "ticking what to download: none, one, several, all, or nonsense"
+# ui.sh is BASH (arrays): the file opts into it through bash -c rather than sourcing
+# it, because this test runs under sh and dash cannot even parse it.
+multi_out="$(bash -c '. src/shell/ui.sh
+    pick() { _ui_multi_pick "$1" a b c | paste -sd+ -; }
+    printf "none=%s\n" "$(pick none)"
+    printf "all=%s\n" "$(pick all)"
+    printf "two=%s\n" "$(pick 2)"
+    printf "list=%s\n" "$(pick 1,3)"
+    printf "by_name=%s\n" "$(pick b)"
+    printf "out_of_range=%s\n" "$(pick 99)"
+    printf "junk=%s\n" "$(pick junk)"' 2>/dev/null)"
+assert_contains "$multi_out" 'none=' "nothing ticked is a real answer"
+assert_contains "$multi_out" 'all=a+b+c' "all takes everything"
+assert_contains "$multi_out" 'two=b' "a number takes that entry"
+assert_contains "$multi_out" 'list=a+c' "a list takes each of them"
+assert_contains "$multi_out" 'by_name=b' "a name is understood too"
+# A mis-typed tick must take nothing - never something ELSE, which would download the
+# wrong 32 GB model.
+assert_contains "$multi_out" 'out_of_range=' "a number past the end takes nothing"
+assert_contains "$multi_out" 'junk=' "an unparsable tick takes nothing"
+
 if [ "${CADGER_TEST_NETWORK:-0}" = 1 ]; then
-    t_begin "the suggested URL really serves that file (network)"
+    t_begin "each offered URL really serves that file (network)"
     for name in $(engine_names); do
-        url="$(engine_get "$name" SUGGEST_URL)"
-        size="$(engine_get "$name" SUGGEST_SIZE)"
-        [ -n "$url" ] || continue
-        # The same two steps fetch_remote_size() takes, because a CDN may refuse to
-        # announce a size on a HEAD and answer with a redirect instead: HEAD first,
-        # then a one-byte range whose Content-Range carries the total.
-        len="$(curl -sSIL -m 30 "$url" 2>/dev/null | tr -d '\r' \
-                | awk 'tolower($1)=="content-length:"{v=$2} END{print v}')"
-        case "${len:-}" in
-            ''|*[!0-9]*)
-                len="$(curl -sSL -m 30 -r 0-0 -o /dev/null -D - "$url" 2>/dev/null | tr -d '\r' \
-                        | awk 'tolower($1)=="content-range:"{n=split($0,a,"/"); v=a[n]} END{gsub(/[^0-9]/,"",v); print v}')" ;;
-        esac
-        assert_eq "$size" "$len" "$name: the URL serves the exact size the descriptor claims"
-        code="$(curl -sSL -o /dev/null -m 30 -w '%{http_code}' -r 0-1023 "$url" 2>/dev/null)"
-        assert_eq 206 "$code" "$name: the source honours Range requests (parallel fetch works)"
+        ENGINE="$name"
+        i=1
+        while [ "$i" -le "$(installer_model_count)" ]; do
+            m=1
+            while :; do
+                part="$(installer_offer_part "$i" "$m")"
+                [ -n "$part" ] || break
+                pname="${part%%|*}"; rest="${part#*|}"; pbytes="${rest%%|*}"
+                purl="${rest#*|}"
+                # The same two steps fetch_remote_size() takes, because a CDN may refuse
+                # to announce a size on a HEAD and answer with a redirect instead: HEAD
+                # first, then a one-byte range whose Content-Range carries the total.
+                len="$(curl -sSIL -m 30 "$purl" 2>/dev/null | tr -d '\r' \
+                        | awk 'tolower($1)=="content-length:"{v=$2} END{print v}')"
+                case "${len:-}" in
+                    ''|*[!0-9]*)
+                        len="$(curl -sSL -m 30 -r 0-0 -o /dev/null -D - "$purl" 2>/dev/null | tr -d '\r' \
+                                | awk 'tolower($1)=="content-range:"{n=split($0,a,"/"); v=a[n]} END{gsub(/[^0-9]/,"",v); print v}')" ;;
+                esac
+                assert_eq "$pbytes" "$len" "$name $pname: the URL serves the exact size the descriptor claims"
+                code="$(curl -sSL -o /dev/null -m 30 -w '%{http_code}' -r 0-1023 "$purl" 2>/dev/null)"
+                assert_eq 206 "$code" "$name $pname: the source honours Range requests (parallel fetch works)"
+                m=$((m + 1))
+            done
+            i=$((i + 1))
+        done
     done
 fi
 

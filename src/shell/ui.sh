@@ -83,6 +83,62 @@ ui_choose() {
     printf '%s' "$ans"
 }
 
+# ui_choose_multi "Title" DEFAULT "name:description" ... -> prints the chosen names,
+# one per line (nothing at all when none is chosen).
+#
+# The DEFAULT is both what a terminal answers on Enter and what a non-terminal answers
+# outright, and it is an ARGUMENT rather than a colour-in because the safe answer is not
+# the same twice: for moving 32 GB of model it is "none", for choosing which engine
+# images to keep on the disk it may be the one card this machine has. It takes "none",
+# "all", or numbers ("1", "1,3").
+ui_choose_multi() {
+    local title="$1" def="$2"; shift 2
+    local -a names=() descs=()
+    local item n d i ans default_words
+    for item in "$@"; do
+        n="${item%%:*}"; d="${item#*:}"
+        names+=("$n"); descs+=("$d")
+    done
+    [ "${#names[@]}" -gt 0 ] || return 0
+    if ! ui_tty_available; then
+        _ui_multi_pick "$def" "${names[@]}"
+        return 0
+    fi
+    printf '\n  %s%s%s\n' "$C_STEP" "$title" "$C_OFF" > /dev/tty
+    for i in "${!names[@]}"; do
+        printf '    %s%d)%s %s %s\n' "$C_STEP" "$((i + 1))" "$C_OFF" \
+            "${names[$i]}" "${descs[$i]}" > /dev/tty
+    done
+    default_words="$(_ui_multi_pick "$def" "${names[@]}" | paste -sd' + ' -)"
+    printf '  tick what you want [1,3 / all / none; Enter = %s] ' "${default_words:-none}" > /dev/tty
+    read -r ans < /dev/tty || ans=""
+    _ui_multi_pick "${ans:-$def}" "${names[@]}"
+}
+
+# _ui_multi_pick SPEC NAME... — the names a spec selects: "none", "all", numbers, or
+# names. A number out of range, or a name that matches nothing, is simply not chosen:
+# a mis-typed tick must not fail an install, and must not select something else.
+_ui_multi_pick() {
+    local spec="$1"; shift
+    local -a names=("$@") chosen=()
+    local item i
+    case "${spec:-}" in
+        ''|none|no|non|0) return 0 ;;
+        all|tous|'*') printf '%s\n' "${names[@]}"; return 0 ;;
+    esac
+    for item in $(printf '%s' "$spec" | tr ',' ' '); do
+        case "$item" in
+            *[!0-9]*) for i in "${!names[@]}"; do
+                          [ "${names[$i]}" = "$item" ] && chosen+=("${names[$i]}")
+                      done ;;
+            *) [ "$item" -ge 1 ] && [ "$item" -le "${#names[@]}" ] \
+                   && chosen+=("${names[$((item - 1))]}") ;;
+        esac
+    done
+    [ "${#chosen[@]}" -gt 0 ] && printf '%s\n' "${chosen[@]}"
+    return 0
+}
+
 # ui_spin "message" cmd args... — a progress indicator for long steps (image
 # builds take minutes) that shows the elapsed seconds and replays the command's
 # output if it fails. On a non-terminal, DRY_RUN, or piped output it simply runs
