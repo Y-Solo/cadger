@@ -35,7 +35,23 @@ mkdir -p "$CADGER_UNIT_DIR" "$CADGER_SYSTEMD_SYSTEM_DIR" "$CADGER_POLKIT_DIR"
 : > "$CADGER_POLKIT_DIR/50-llm-headless.rules"
 : > "$CADGER_POLKIT_DIR/50-cadger.rules"
 
+# The cleanup really does run systemctl, so it must not be the HOST's. Redirected
+# directories are not enough here: the FILE is fake but the NAME is real, so the live
+# systemd was asked to stop a unit it does not have - and that is an action it wants
+# authorization for. Every test run opened two password windows (the stop, then the
+# daemon-reload) on a machine where nothing was wrong. Recorded instead, and asserted
+# below: the test then proves what the cleanup ASKS systemd to do, which is more than
+# the real call ever proved.
+sysctl_calls="$T/systemctl.calls"
+systemctl() { printf 'systemctl %s\n' "$*" >> "$sysctl_calls"; return 0; }
+
 out="$(installer_remove_stale_units 2>&1)"
+
+t_begin "the host's systemd is asked - through the stub, never the live bus"
+assert_contains "$(cat "$sysctl_calls")" 'systemctl stop llm-headless.service' \
+    "the legacy unit is stopped before its file goes"
+assert_contains "$(cat "$sysctl_calls")" 'systemctl daemon-reload' \
+    "and systemd is told to reload once it has"
 
 t_begin "the leftovers of an earlier version go"
 assert_no_file "$CADGER_UNIT_DIR/cadger-old-thing.container" "a unit this version no longer ships"
