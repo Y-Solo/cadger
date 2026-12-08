@@ -7,7 +7,7 @@ by a Wake-on-LAN magic packet, serving over your LAN while nobody is using the P
 yielding the GPU the moment you log in, and powering itself off again once it is idle
 and empty. **Nothing is ever installed into the distribution's `/usr`.**
 
-<p align="center"><img src="docs/img/cycle.svg" width="100%" alt="The cadger cycle: your agent wakes the gaming PC with a magic packet, sends OpenAI requests, and streams tokens back; when you log in the engine stops and the GPU is yours, when you log out it comes back on its own, and once nobody is logged in and nothing is asked the PC powers itself off."></p>
+<p align="center"><img src="docs/img/cycle.svg" width="100%" alt="Three states: off (no human, no request), serving (the LLM answers over your LAN), yours (the GPU is back the second you log in) — and back to off."></p>
 
 **Jump to:** [The idea](#the-idea) · [How it works](#how-it-works) · [Install](#install) ·
 [Meet your agent](#meet-your-agent) · [Engines](#engines) · [Models](#models) ·
@@ -313,7 +313,7 @@ no token to leak or rotate. That is deliberate: cadger assumes a network you tru
 never meant to be on the internet. Your network is the boundary. If you ever need it from
 outside, put it behind a VPN rather than inventing a secret.
 
-<p align="center"><img src="docs/img/isolation.svg" width="100%" alt="The controller is the only surface exposed on the LAN; the engine container is sealed — no system bus, no home directory, read-only root file system, listening on 127.0.0.1:8080 only — and the LAN has no direct path to it."></p>
+<p align="center"><img src="docs/img/isolation.svg" width="100%" alt="Your LAN reaches the controller, the only door; there is no path from the network to the sealed engine."></p>
 
 The engine runs sealed — no system bus, `DropCapability=ALL`, `NoNewPrivileges`, a
 read-only root filesystem, one writable volume — and its only view of the control
@@ -327,8 +327,6 @@ The full model — every grant, and how to verify a release — is in
 ## What it touches on your machine
 
 Everything CADGER writes, so that "reversible" is a claim you can check against a table.
-
-<p align="center"><img src="docs/img/footprint.svg" width="100%" alt="What cadger writes: three programs in /usr/local, one state directory /var/lib/cadger, the service account's home, and one polkit rule. Your distribution is untouched, and sudo ./uninstall.sh removes it all."></p>
 
 | Path | Written by | Purpose | To remove |
 |---|---|---|---|

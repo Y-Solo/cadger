@@ -1,127 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 700" role="img" aria-label="The cadger cycle, numbered: wake on LAN, serve, yield on login, resume on logout, power off when idle">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" role="img" aria-label="Three states: off, serving, yours — and back to off">
   <defs>
     <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
       <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
     </pattern>
-    <marker id="cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+    <marker id="cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" fill="#22d3ee"/>
     </marker>
-    <marker id="emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+    <marker id="emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" fill="#34d399"/>
     </marker>
-    <marker id="rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M0,0 L10,5 L0,10 z" fill="#fb7185"/>
-    </marker>
-    <marker id="slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+    <marker id="slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
-    </marker>
-    <marker id="violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M0,0 L10,5 L0,10 z" fill="#a78bfa"/>
     </marker>
   </defs>
 
-  <rect width="1040" height="700" rx="14" fill="#020617"/>
-  <rect width="1040" height="700" rx="14" fill="url(#grid)"/>
+  <rect width="900" height="300" rx="14" fill="#020617"/>
+  <rect width="900" height="300" rx="14" fill="url(#grid)"/>
 
-  <!-- your agent -->
-  <rect x="40" y="150" width="230" height="130" rx="10" fill="#0f172a" stroke="#22d3ee" stroke-width="1.5"/>
-  <text x="58" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#22d3ee">your agent</text>
-  <text x="58" y="200" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">always on, never asleep</text>
-  <text x="58" y="222" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">Hermes, or any</text>
-  <text x="58" y="238" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">OpenAI-compatible client</text>
-  <text x="58" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#475569">it holds the MAC</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect x="40" y="80" width="230" height="120" rx="8" fill="#0f172a" stroke="#475569" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <text x="62" y="124" font-size="18" fill="#94a3b8">off</text>
+    <text x="62" y="156" font-size="12" fill="#64748b">no human, no request</text>
+    <text x="62" y="180" font-size="12" fill="#64748b">the meter stops noticing</text>
 
-  <!-- the PC panel -->
-  <rect x="320" y="60" width="680" height="440" rx="12" fill="#0b1120" stroke="#334155" stroke-width="1.5" stroke-dasharray="8,4"/>
-  <text x="342" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#94a3b8">your gaming PC</text>
-  <text x="342" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#475569">two rootless containers, one shared directory — nothing in /usr</text>
+    <rect x="335" y="80" width="230" height="120" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="2"/>
+    <text x="357" y="124" font-size="18" fill="#34d399">serving</text>
+    <text x="357" y="156" font-size="12" fill="#94a3b8">the LLM answers</text>
+    <text x="357" y="180" font-size="12" fill="#94a3b8">over your LAN</text>
 
-  <rect x="350" y="130" width="290" height="96" rx="6" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
-  <text x="368" y="156" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#34d399">cadger-controller</text>
-  <text x="368" y="176" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">the only door on the LAN</text>
-  <text x="368" y="191" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">watches logind · powers off</text>
-  <text x="368" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#475569">API :8081 · relays /v1/*</text>
+    <rect x="630" y="80" width="230" height="120" rx="8" fill="#0f172a" stroke="#fb7185" stroke-width="2"/>
+    <text x="652" y="124" font-size="18" fill="#fb7185">yours</text>
+    <text x="652" y="156" font-size="12" fill="#94a3b8">the GPU is back</text>
+    <text x="652" y="180" font-size="12" fill="#94a3b8">the second you log in</text>
 
-  <rect x="680" y="130" width="290" height="96" rx="6" fill="#0f172a" stroke="#a78bfa" stroke-width="1.5"/>
-  <text x="698" y="156" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#a78bfa">cadger-llm</text>
-  <text x="698" y="176" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">sealed: no system bus, no home,</text>
-  <text x="698" y="191" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">read-only root file system</text>
-  <text x="698" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#475569">127.0.0.1:8080 — never on the LAN</text>
+    <line x1="274" y1="140" x2="330" y2="140" stroke="#22d3ee" stroke-width="2" marker-end="url(#cyan)"/>
+    <text x="302" y="130" text-anchor="middle" font-size="12" fill="#22d3ee">wake</text>
 
-  <line x1="646" y1="156" x2="674" y2="156" stroke="#34d399" stroke-width="1.5" marker-end="url(#emerald)"/>
-  <text x="660" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="8" fill="#64748b">relay</text>
+    <line x1="569" y1="140" x2="625" y2="140" stroke="#34d399" stroke-width="2" marker-end="url(#emerald)"/>
+    <text x="597" y="130" text-anchor="middle" font-size="12" fill="#34d399">log in</text>
 
-  <rect x="350" y="260" width="620" height="70" rx="6" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
-  <text x="368" y="286" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#94a3b8">/var/lib/cadger — the whole coupling (seen as /ctrl)</text>
-  <text x="368" y="306" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">models.conf · settings.conf · engine.env — and one flag:</text>
-  <text x="368" y="322" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#fb7185">/ctrl/stop</text>
-  <text x="452" y="322" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">present = the GPU is a human's again</text>
+    <path d="M 745 204 L 745 244 L 155 244 L 155 206" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#slate)"/>
+    <rect x="320" y="232" width="260" height="24" rx="4" fill="#020617"/>
+    <text x="450" y="249" text-anchor="middle" font-size="12" fill="#94a3b8">you leave, nobody asks</text>
 
-  <line x1="495" y1="226" x2="495" y2="256" stroke="#34d399" stroke-width="1.5" marker-end="url(#emerald)"/>
-  <path d="M 940 226 L 940 256 L 700 256" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#violet)"/>
-
-  <rect x="350" y="360" width="290" height="80" rx="6" fill="#0f172a" stroke="#fbbf24" stroke-width="1.5"/>
-  <text x="368" y="386" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#fbbf24">the GPU</text>
-  <text x="368" y="407" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">yours when you sit down,</text>
-  <text x="368" y="422" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">the model's when you leave</text>
-
-  <rect x="680" y="360" width="290" height="80" rx="6" fill="#0f172a" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,4"/>
-  <text x="698" y="386" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#94a3b8">off</text>
-  <text x="698" y="407" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">the meter stops noticing,</text>
-  <text x="698" y="422" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">silent until a magic packet</text>
-
-  <path d="M 700 330 L 700 356" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#slate)"/>
-  <circle cx="716" cy="343" r="9" fill="#1e293b" stroke="#94a3b8" stroke-width="1"/>
-  <text x="716" y="347" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#e2e8f0">6</text>
-
-  <!-- the three calls, numbered on the wire -->
-  <line x1="270" y1="170" x2="346" y2="170" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#cyan)"/>
-  <circle cx="308" cy="170" r="9" fill="#1e293b" stroke="#22d3ee" stroke-width="1"/>
-  <text x="308" y="174" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#e2e8f0">1</text>
-
-  <line x1="270" y1="200" x2="346" y2="200" stroke="#34d399" stroke-width="1.5" marker-end="url(#emerald)"/>
-  <circle cx="308" cy="200" r="9" fill="#1e293b" stroke="#34d399" stroke-width="1"/>
-  <text x="308" y="204" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#e2e8f0">2</text>
-
-  <line x1="346" y1="230" x2="270" y2="230" stroke="#34d399" stroke-width="1.5" marker-end="url(#emerald)"/>
-  <circle cx="308" cy="230" r="9" fill="#1e293b" stroke="#34d399" stroke-width="1"/>
-  <text x="308" y="234" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#e2e8f0">3</text>
-
-  <!-- you, at the keyboard -->
-  <line x1="270" y1="300" x2="346" y2="300" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#rose)"/>
-  <circle cx="308" cy="300" r="9" fill="#1e293b" stroke="#fb7185" stroke-width="1"/>
-  <text x="308" y="304" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#e2e8f0">4</text>
-
-  <line x1="270" y1="340" x2="346" y2="340" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#emerald)"/>
-  <circle cx="308" cy="340" r="9" fill="#1e293b" stroke="#34d399" stroke-width="1"/>
-  <text x="308" y="344" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#e2e8f0">5</text>
-
-  <!-- the legend, where nothing can collide -->
-  <rect x="40" y="524" width="960" height="140" rx="8" fill="#0b1120" stroke="#1e293b" stroke-width="1"/>
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">
-    <text x="60" y="552" fill="#22d3ee">1</text>
-    <text x="80" y="552">a magic packet — Wake-on-LAN: the PC boots, the engine</text>
-    <text x="80" y="566">loads its model and starts answering.</text>
-
-    <text x="60" y="594" fill="#34d399">2</text>
-    <text x="80" y="594">POST /v1/chat/completions, and the agent gets</text>
-    <text x="80" y="608">OpenAI-shaped answers back.</text>
-
-    <text x="540" y="552" fill="#fb7185">4</text>
-    <text x="560" y="552">you log in → the flag file appears → the engine</text>
-    <text x="560" y="566">stops, the GPU is yours. No reboot, no re-login.</text>
-
-    <text x="540" y="594" fill="#34d399">5</text>
-    <text x="560" y="594">you log out → after a couple of polls the flag</text>
-    <text x="560" y="608">clears and the LLM comes back on its own.</text>
-
-    <text x="60" y="636" fill="#34d399">3</text>
-    <text x="80" y="636">tokens stream back, however long that takes:</text>
-    <text x="80" y="650">an answer in flight is never cut short.</text>
-
-    <text x="540" y="636" fill="#94a3b8">6</text>
-    <text x="560" y="636">idle, nobody logged in, nothing asked: the PC powers off.</text>
+    <text x="40" y="288" font-size="12" fill="#64748b">The cut that frees your GPU is a plain file, not a socket. The PC never calls back.</text>
   </g>
-
-  <text x="40" y="686" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#64748b">The cut that frees your GPU is a plain file, not a socket — the smallest surface this problem has. The PC never calls back.</text>
 </svg>
