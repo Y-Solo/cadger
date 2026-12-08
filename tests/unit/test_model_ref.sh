@@ -26,17 +26,23 @@ mkdir -p "$CADGER_STATE_DIR"
 : > "$CADGER_KNOWN_LIST"
 
 t_begin "a catalogue reference splits into family and model"
+# Each case below is about how a reference is SPLIT, so each needs a machine with no
+# selection yet - otherwise the re-install guard (which is correct, and tested in
+# test_set_model_ref.sh) makes the second write a deliberate no-op.
+rm -f "$CADGER_MODELS_CONF"
 installer_set_model_ref "qwen36/UD-Q3_K_M"
 assert_eq qwen36 "$(kv_get "$CADGER_MODELS_CONF" FAMILY)" "family"
 assert_eq UD-Q3_K_M "$(kv_get "$CADGER_MODELS_CONF" MODEL)" "model"
 assert_eq qwen36/UD-Q3_K_M "$(kv_get "$CADGER_MODELS_CONF" REF)" "and the reference is kept whole"
 
 t_begin "a Hugging Face reference keeps its quant in the model name"
+rm -f "$CADGER_MODELS_CONF"
 installer_set_model_ref "Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q8_0"
 assert_eq Qwen "$(kv_get "$CADGER_MODELS_CONF" FAMILY)" "family is the owner"
 assert_eq Qwen2.5-0.5B-Instruct-GGUF:Q8_0 "$(kv_get "$CADGER_MODELS_CONF" MODEL)" "model keeps the quant"
 
 t_begin "a fetched file is a 'file:' model, not a family with an empty name"
+rm -f "$CADGER_MODELS_CONF"
 installer_set_model_ref "file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"
 assert_eq file "$(kv_get "$CADGER_MODELS_CONF" FAMILY)" "family is 'file'"
 assert_eq Qwen3.6-35B-A3B-UD-IQ4_XS.gguf "$(kv_get "$CADGER_MODELS_CONF" MODEL)" "model is the file name"

@@ -115,8 +115,30 @@ installer_ensure_state() {
 }
 
 # Set REF/FAMILY/MODEL in models.conf, keeping the tuning (CONTEXT/KV/VISION).
+#
+# NEVER over an existing selection. A re-install must not change what the machine
+# serves: a human chose that, with 'cadger pull' or the API, and no install has the
+# standing to undo it in silence. Two callers used to write here unconditionally -
+# the download step ("the engine will serve this file") and the engine's
+# DEFAULT_MODEL - and a real install reverted a model a human had selected minutes
+# earlier, which also left the file's VISION describing the model that was no longer
+# there. A model downloaded by an install is offered (it lands in the store, so it
+# appears in 'available'), not imposed.
+#
+# The exception is an ENGINE change: the reference shapes differ between engines
+# ("repo:quant" means nothing to the poly engine), so a selection made for another
+# engine is stale and IS replaced.
 installer_set_model_ref() {  # installer_set_model_ref REF
-    local ref="$1" family model
+    local ref="$1" family model current current_engine
+    current="$(kv_get "$CADGER_MODELS_CONF" REF 2>/dev/null || true)"
+    current_engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
+    if [ -n "$current" ] && [ "$current_engine" = "${ENGINE:-}" ]; then
+        log_info "keeping the model this machine serves: $current  (a re-install does not switch it)"
+        return 0
+    fi
+    if [ -n "$current" ]; then
+        log_info "engine changed ($current_engine -> ${ENGINE:-}): replacing the stale reference $current"
+    fi
     family="${ref%%/*}"; model="${ref#*/}"; [ "$model" = "$ref" ] && model=""
     # "file:<name>" is a .gguf already in the store (see the CLI's fetch). It holds no
     # slash, so the split above would put the whole reference in FAMILY and leave MODEL
