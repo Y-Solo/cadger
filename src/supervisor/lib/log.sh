@@ -1,10 +1,11 @@
 # =============================================================================
 # src/supervisor/lib/log.sh — the supervisor's own output.
 #
-# The supervisor runs as PID 1 of the engine container and its only reader is
-# `journalctl`. So every line starts with [cadger] (grep-able), never uses
-# colour (a journal is not a terminal, and ANSI bytes only make it noisier), and
-# goes to stdout/stderr without buffering games. Nothing here is optional: a
+# The supervisor is the container's MAIN process, NOT its PID 1: the quadlet runs
+# podman with --init, so PID 1 is catatonit, which reaps the engine's grandchildren
+# and forwards a container stop's signal here. Its only reader is `journalctl`, so
+# every line starts with [cadger] (grep-able) and never uses colour (a journal is
+# not a terminal, and ANSI bytes only make it noisier). Nothing here is optional: a
 # step that is not logged is a step nobody can see happened.
 # =============================================================================
 # shellcheck shell=sh

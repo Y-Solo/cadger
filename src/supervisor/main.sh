@@ -27,6 +27,14 @@ fi
 command -v ps >/dev/null 2>&1 || cadger_warn "no 'ps' in this image: the engine's process tree cannot be reaped, only its direct child can be stopped"
 command -v awk >/dev/null 2>&1 || cadger_warn "no 'awk' in this image: the engine's process tree cannot be reaped, only its direct child can be stopped"
 
+# A container stop sends SIGTERM to the container's PID 1 (catatonit, see --init),
+# which forwards it here. Install the trap BEFORE the first start_engine: a signal
+# arriving during the up-to-30s wait_stale_flags, or the first start, would otherwise
+# kill the shell by default and orphan a just-started engine - which is then only
+# SIGKILLed at the end of the unit's TimeoutStopSec, so the generous timeout buys
+# nothing and the engine dies UNCLEANLY, which is what makes the next start slow.
+# stop_engine is a no-op while nothing has been started ($CHILD empty).
+trap 'cadger_log "signal received: handing the GPU back"; stop_engine; exit 0' TERM INT
 wait_stale_flags
 cadger_log "supervising engine=$ENGINE (ctrl=$CADGER_CTRL store=$CADGER_STORE poll=${CADGER_POLL}s stop-grace=${CADGER_STOP_GRACE}s)"
 # Only start when nothing is asking for the GPU. wait_stale_flags returns after 30s
@@ -38,13 +46,6 @@ if ! held; then
     start_engine
 fi
 LAST=$(conf_snapshot)
-
-# A container stop sends SIGTERM to PID 1. Without this trap the default action kills
-# the shell immediately, the engine is orphaned, and it is only SIGKILLed at the end
-# of the unit's TimeoutStopSec - so the generous timeout buys nothing and the engine
-# dies UNCLEANLY, which is what makes the next start slow. Handing the GPU back is
-# the whole job; do it on the way out.
-trap 'cadger_log "signal received: handing the GPU back"; stop_engine; exit 0' TERM INT
 
 while :; do
     if held; then

@@ -40,11 +40,15 @@ start_engine() {
     if [ -n "$WORKDIR" ]; then
         cd "$WORKDIR" 2>/dev/null || cadger_warn "cannot enter workdir $WORKDIR - running in $(pwd)"
     fi
-    # shellcheck disable=SC2086
     # ENVV is intentionally unquoted: it is a list of KEY=VALUE words for `env`.
-    # engine.env keys are already exported, so `env` inherits them too.
+    # engine.env keys are already exported, so `env` inherits them too. Globbing is
+    # disabled for this one expansion: a value holding * or ? would otherwise be
+    # expanded against the current directory before `env` ever saw it.
+    set -f
+    # shellcheck disable=SC2086
     env $ENVV sh -c "$CMD" &
     CHILD=$!
+    set +f
     cadger_log "engine pid $CHILD"
 }
 
