@@ -119,6 +119,23 @@ installer_build_engine_from_source() {
     [ -n "$commit" ] || cadger_die \
         "cannot read the commit of the engine source in $src (upstream refuses 'unknown')"
 
+    # Nothing to do when the image already IS what this ref and this commit produce.
+    # The record is written only AFTER a successful build, so a record that matches,
+    # plus an image that exists, means the image is that build - and NOT rebuilding is
+    # the point: the build runs cmake and nvcc over the whole fork, so a re-install
+    # that changes nothing used to cost minutes of compilation for nothing.
+    local built_ref="" built_commit=""
+    if [ -e "$built" ]; then
+        built_ref="$(sed -n 's/^ref=//p' "$built" | head -1)"
+        built_commit="$(sed -n 's/^commit=//p' "$built" | head -1)"
+    fi
+    if [ -n "$built_ref" ] && [ "$built_ref" = "$ref" ] && [ "$built_commit" = "$commit" ] \
+       && run_as_llm podman image exists "localhost/engine-$ENGINE:latest" 2>/dev/null; then
+        log_ok "engine image already built from $ref ($(printf '%.12s' "$commit")): not rebuilding"
+        ENGINE_REF="localhost/engine-$ENGINE:latest"
+        return 0
+    fi
+
     local -a bargs=()
     for arg in $(engine_get "$ENGINE" BUILD_ARGS); do
         arg="${arg//\{cuda_arch\}/$CUDA_ARCH}"
@@ -166,10 +183,15 @@ installer_build_engine_from_source() {
         run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" "$rec" "$built"
         rm -f "$rec"
     fi
-    # Everything untagged is debris from the build (intermediate layers, the
-    # controller image we just replaced). The running image and the ":previous"
-    # rollback tag are tagged, so they survive. Without this, every install
-    # leaves a few hundred megabytes behind and nothing ever says so.
-    run_as_llm podman image prune -f 2>/dev/null || true
+    # NO 'podman image prune' HERE, deliberately, and this comment is the reason it
+    # is not coming back. An untagged image is not only debris: it is a BUILD-CACHE
+    # LAYER. Pruning after every install threw away the cache that makes the next
+    # build cheap, so the engine was recompiled from scratch on every re-install.
+    # What the purge aimed at is either tagged ":previous" (kept on purpose - it is
+    # the rollback) or a superseded controller image of a few hundred megabytes. The
+    # honest trade is to keep the cache and reclaim by hand when space matters:
+    #   sudo systemd-run --collect --wait --pipe --quiet --uid=<llm uid> --gid=<llm gid> \
+    #     --setenv=HOME=/home/<llm> --setenv=XDG_RUNTIME_DIR=/run/user/<llm uid> \
+    #     podman image prune -f
     log_ok "engine $ref (${commit:0:12})"
 }
