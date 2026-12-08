@@ -23,20 +23,22 @@ PARK_POLL = 0.5
 
 def watch_loop(ctx, power, stop_event):
     no_human = 0
+    said_busy = False
     while not stop_event.is_set():
         try:
-            no_human = _tick(ctx, power, no_human)
+            no_human, said_busy = _tick(ctx, power, no_human, said_busy)
         except Exception as exc:  # noqa: BLE001 - keep watching through anything
             log.warning("watch loop: %s", exc)
         stop_event.wait(ctx.config.poll_secs)
 
 
-def _tick(ctx, power, no_human):
+def _tick(ctx, power, no_human, said_busy=False):
+    """One pass. Returns (no_human, said_busy) so the caller keeps both counters."""
     if human_session_present(ctx.config):
         if ctx.state.ensure_stop():
             log.info("unlocked human session detected -> wrote %s: cutting the LLM",
                      ctx.config.stop_path)
-        return 0
+        return 0, False
 
     # Nobody at the keyboard: let the LLM serve again, but only after a couple
     # of polls so a fast logout/login does not flap the GPU.
@@ -47,11 +49,25 @@ def _tick(ctx, power, no_human):
 
     idle = ctx.idle.idle_seconds()
     limit = ctx.idle_limit()
-    if limit > 0 and idle > limit and power.due():
-        log.info("nobody logged in and idle for %.0fs -> power off", idle)
-        park_engine(ctx)
-        power.perform()
-    return no_human
+    if limit <= 0 or idle <= limit or not power.due():
+        return no_human, said_busy
+
+    # The delay has run out and nobody is at the keyboard. One thing still holds the
+    # power-off: a request being SERVED right now. Its answer can outlast the delay, and
+    # cutting this short is not "the machine went to sleep between two requests" - the park
+    # that comes first stops the engine under the answer, and takes the rest of whatever
+    # the caller was sending with it. Said once per wait, not once per poll.
+    inflight = ctx.idle.inflight()
+    if inflight > 0:
+        if not said_busy:
+            log.info("power-off is due, held: %d request(s) being served", inflight)
+            said_busy = True
+        return no_human, said_busy
+
+    log.info("nobody logged in and idle for %.0fs -> power off", idle)
+    park_engine(ctx)
+    power.perform()
+    return no_human, False
 
 
 def park_engine(ctx, timeout=PARK_TIMEOUT, sleep=time.sleep, listening=None):

@@ -16,10 +16,25 @@ from .state import State
 
 
 class IdleClock:
+    """How long since this machine was last ASKED to do something.
+
+    Two facts, and both are needed: WHEN activity last happened, and whether a request is
+    being SERVED right now. Without the second, a generation longer than the idle delay
+    looks exactly like an idle machine - the timer was rearmed when the request arrived and
+    never after, so a ten-minute answer against a five-minute delay powered the host off in
+    the middle of it, and the park that comes first stops the engine: that is a caller's
+    queue being cut, not a slow reply.
+
+    So a request marks itself in flight for as long as it is being served, and the timer is
+    rearmed when it FINISHES. An idle delay therefore means "this long with nothing asked
+    and nothing being served", which is what the machine's owner understands it to mean.
+    """
+
     def __init__(self, now=time.monotonic):
         self._now = now
         self._last = now()
         self._lock = threading.Lock()
+        self._inflight = 0
 
     def touch(self):
         with self._lock:
@@ -28,6 +43,21 @@ class IdleClock:
     def idle_seconds(self):
         with self._lock:
             return self._now() - self._last
+
+    def begin(self):
+        """A request is being served from now on: nothing may power this off."""
+        with self._lock:
+            self._inflight += 1
+
+    def end(self):
+        """It is done. The wait starts from HERE, not from when it arrived."""
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+            self._last = self._now()
+
+    def inflight(self):
+        with self._lock:
+            return self._inflight
 
 
 class Context:

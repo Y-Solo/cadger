@@ -273,6 +273,22 @@ class ProxyTests(ServerTestCase):
         finally:
             conn.close()
 
+    def test_a_served_request_is_not_left_counted_as_in_flight(self):
+        """The counter that holds the power-off must come back to zero.
+
+        A leak here is silent and permanent: one straggler and the machine would never
+        power itself off again - the opposite failure of the one it exists to prevent.
+        Bounded wait rather than an instant check: the client can finish reading the last
+        chunk a moment before the worker leaves its 'finally', and that is not a leak.
+        """
+        self.start()
+        status, _, _ = self.request("GET", "/stream")
+        self.assertEqual(status, 200)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and self.ctx.idle.inflight():
+            time.sleep(0.02)
+        self.assertEqual(0, self.ctx.idle.inflight(), "the count came back to zero")
+
     def test_no_body_status_has_no_transfer_encoding(self):
         self.start()
         status, headers, body = self.request("GET", "/nobody")

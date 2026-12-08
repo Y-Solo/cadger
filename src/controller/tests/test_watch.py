@@ -91,12 +91,13 @@ class EngineListeningTests(unittest.TestCase):
 
 
 class TickOrderTests(unittest.TestCase):
-    """The regression: the engine must be parked BEFORE the power is cut."""
+    """The two regressions: the engine is parked BEFORE the power goes, and an answer
+    being served is never cut by the idle delay running out under it."""
 
-    def _tick_with_records(self, idle_seconds):
+    def _tick_with_records(self, idle_seconds, inflight=0):
         ctx = _ctx()
         order = []
-        ctx.idle = mock.Mock(idle_seconds=lambda: idle_seconds)
+        ctx.idle = mock.Mock(idle_seconds=lambda: idle_seconds, inflight=lambda: inflight)
         power = mock.Mock()
         power.due.return_value = True
         power.perform.side_effect = lambda: order.append("power")
@@ -106,18 +107,33 @@ class TickOrderTests(unittest.TestCase):
 
         with mock.patch.object(watch, "human_session_present", return_value=False), \
              mock.patch.object(watch, "park_engine", side_effect=parked):
-            watch._tick(ctx, power, ctx.config.human_clear_polls)
-        return order, power
+            state = watch._tick(ctx, power, ctx.config.human_clear_polls)
+        return order, power, state
 
     def test_the_engine_is_parked_before_the_power_goes(self):
-        order, power = self._tick_with_records(idle_seconds=10 ** 6)
+        order, power, _ = self._tick_with_records(idle_seconds=10 ** 6)
         self.assertEqual(order, ["park", "power"], "park, then power off")
         power.perform.assert_called_once()
 
     def test_a_machine_that_is_still_busy_is_not_powered_off(self):
-        order, power = self._tick_with_records(idle_seconds=1)
+        order, power, _ = self._tick_with_records(idle_seconds=1)
         self.assertEqual(order, [], "idle under the limit: nothing happens")
         power.perform.assert_not_called()
+
+    def test_an_answer_being_served_holds_the_power_off(self):
+        # The caller's scenario: a generation (or a long prefill, which sends nothing for
+        # minutes) outlasting the delay. Powering off here does not just cut that answer -
+        # park_engine stops the engine first, so the rest of what the caller was sending
+        # dies with it. The hold is said ONCE, for the log.
+        order, power, state = self._tick_with_records(idle_seconds=10 ** 6, inflight=1)
+        self.assertEqual(order, [], "nothing is parked and nothing is powered off")
+        power.perform.assert_not_called()
+        self.assertTrue(state[1], "and the hold is reported, once")
+
+    def test_the_hold_lifts_when_the_answer_is_done(self):
+        order, power, state = self._tick_with_records(idle_seconds=10 ** 6, inflight=0)
+        self.assertEqual(order, ["park", "power"])
+        self.assertFalse(state[1], "and the next wait starts fresh")
 
     def test_a_human_session_cuts_the_llm_without_powering_off(self):
         ctx = _ctx()

@@ -275,7 +275,10 @@ How it behaves (please respect this design):
                  the LLM is paused to give them the GPU. STOP retrying for now;
                  it resumes by itself once nobody is at the keyboard, so a later
                  attempt may succeed.
-  * Every request under /v1/* rearms a ${IDLE_TIMEOUT} s idle timer.
+  * Every request under /v1/* rearms a ${IDLE_TIMEOUT} s idle timer - and so does its
+    END, and nothing in flight is ever cut: the PC powers itself off only after the delay
+    has passed with nothing asked AND nothing being served. A long answer, or a long
+    prompt being read, is therefore left to finish, however long it takes.
     GET /health does NOT rearm it — use it for liveness only, never in a loop.
   * If nobody is logged in and no request arrives for ${IDLE_TIMEOUT} s, the PC
     powers itself off. That is intended: do not poll to keep it awake.

@@ -49,6 +49,11 @@ def forward(handler, ctx):
         _send_paused(handler, ctx)
         return
     ctx.idle.touch()   # an accepted request is what keeps the box alive
+    # ...and it is held alive for as long as it is being SERVED: a generation can outlast
+    # the idle delay, and the power-off that came with it stopped the engine under the
+    # answer. begin()/end() around the whole relay, with end() in the finally so no path
+    # out of here leaves a request counted as in flight for ever.
+    ctx.idle.begin()
 
     headers = {k: v for k, v in handler.headers.items() if k.lower() not in DROP}
     if ctx.config.upstream_key:
@@ -56,30 +61,30 @@ def forward(handler, ctx):
 
     conn = None
     try:
-        conn = http.client.HTTPConnection(ctx.config.llm_host, ctx.config.llm_port,
-                                          timeout=1800)
-        conn.request(handler.command, handler.path, body=body, headers=headers)
-        resp = conn.getresponse()
-    except ValueError as exc:
-        # http.client refuses to re-emit a header value holding a bare CR (or other
-        # illegal bytes). That is the CLIENT's fault, and without this the worker died
-        # with no response written at all - a traceback, and a caller left waiting.
-        log.warning("refused a malformed header from %s: %s", handler.client_address[0], exc)
-        _send_json_error(handler, ctx, 400, "malformed header")
-        return
-    except (OSError, http.client.HTTPException) as exc:
-        # The client address belongs here: this line is read when someone asks "why could
-        # the NAS not reach the PC", and without it the log cannot say who was asking.
-        log.warning("LLM unreachable (%s -> %s:%d): %s", handler.client_address[0],
-                    ctx.config.llm_host, ctx.config.llm_port, exc)
-        if conn is not None:
-            conn.close()
-        _send_unavailable(handler, ctx)
-        return
-    try:
+        try:
+            conn = http.client.HTTPConnection(ctx.config.llm_host, ctx.config.llm_port,
+                                              timeout=1800)
+            conn.request(handler.command, handler.path, body=body, headers=headers)
+            resp = conn.getresponse()
+        except ValueError as exc:
+            # http.client refuses to re-emit a header value holding a bare CR (or other
+            # illegal bytes). That is the CLIENT's fault, and without this the worker died
+            # with no response written at all - a traceback, and a caller left waiting.
+            log.warning("refused a malformed header from %s: %s", handler.client_address[0], exc)
+            _send_json_error(handler, ctx, 400, "malformed header")
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            # The client address belongs here: this line is read when someone asks "why
+            # could the NAS not reach the PC", and without it the log cannot say who asked.
+            log.warning("LLM unreachable (%s -> %s:%d): %s", handler.client_address[0],
+                        ctx.config.llm_host, ctx.config.llm_port, exc)
+            _send_unavailable(handler, ctx)
+            return
         _relay(handler, ctx, resp)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+        ctx.idle.end()
 
 
 def _relay(handler, ctx, resp):

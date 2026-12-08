@@ -166,8 +166,11 @@ How the agent talks to the PC:
   to load a picture reader only while it sets a model up, so omitting `vision` — the
   default — is what keeps a stale "yes" from meeting the next text-only model and
   costing a refused start.
-- **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
-  the idle timer.
+- **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms** the idle
+  timer **when it arrives and again when it ends**, and it is **never** cut short: the
+  machine only powers itself off once the delay has run out with nothing asked *and nothing
+  being served*, so a generation (or a prefill) that outlasts the delay is left to finish
+  rather than killed by it.
 - **`GET /host`** answers which machine runs the models: CPU and cores, RAM total and
   available, load, uptime, the disk behind the store, and the graphics card with its VRAM
   and driver. The controller reads the first ones from `/proc` (it shares this machine's
