@@ -104,6 +104,90 @@ class HealthTests(ServerTestCase):
         self.assertEqual(400, status)
 
 
+class ConfigWriteTests(ServerTestCase):
+    """POST /config: the runtime settings a caller may change over the LAN.
+
+    idle_timeout and engine are the two. The port and the client list are not, and the
+    message says why rather than leaving a caller to guess at a 400.
+    """
+
+    def settings_text(self):
+        try:
+            with open(os.path.join(self.ctrl, "settings.conf"), encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+    def test_a_caller_can_change_the_idle_timeout(self):
+        self.start(idle="60")
+        status, _, body = self.request("POST", "/config", body=b'{"idle_timeout": 15}')
+        self.assertEqual(200, status)
+        self.assertEqual(15, json.loads(body)["idle_timeout"])
+        self.assertIn("IDLE_TIMEOUT=15", self.settings_text())
+        _, _, body = self.request("GET", "/config")
+        self.assertEqual(15, json.loads(body)["idle_timeout"], "and that is what is in force")
+
+    def test_the_comments_in_settings_conf_survive_the_write(self):
+        # The file is mostly the prose that explains each key. A writer that re-rendered it
+        # would delete every word of it, which is why this one edits in place.
+        self.start(idle="60")
+        self.write_settings("# what the timeout means\nIDLE_TIMEOUT=60\n# and the engine\n")
+        self.request("POST", "/config", body=b'{"idle_timeout": 7}')
+        text = self.settings_text()
+        self.assertIn("# what the timeout means", text)
+        self.assertIn("IDLE_TIMEOUT=7", text)
+        self.assertTrue(text.endswith("# and the engine\n"), "nothing is lost at the end")
+
+    def test_an_unknown_setting_is_refused_with_the_reason(self):
+        self.start()
+        status, _, body = self.request("POST", "/config", body=b'{"proxy_port": 9999}')
+        self.assertEqual(400, status)
+        self.assertIn("trust boundary", body.decode())
+
+    def test_a_client_list_cannot_be_widened_from_here(self):
+        # THE security boundary: a caller able to change it could open this machine to
+        # anything that can reach it. It stays one line of settings.conf, at the keyboard.
+        self.start()
+        status, _, body = self.request(
+            "POST", "/config", body=b'{"allowed_clients": "0.0.0.0/0"}')
+        self.assertEqual(400, status)
+        self.assertIn("trust boundary", body.decode())
+
+    def test_a_bad_idle_timeout_is_refused_and_nothing_is_written(self):
+        self.start(idle="60")
+        for bad in (b'{"idle_timeout": "soon"}', b'{"idle_timeout": -1}', b'{"idle_timeout": ""}'):
+            status, _, _ = self.request("POST", "/config", body=bad)
+            self.assertEqual(400, status, bad)
+        self.assertIn("IDLE_TIMEOUT=60", self.settings_text())
+
+    def test_an_engine_that_is_not_installed_is_refused_by_name(self):
+        self.start()
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "llamacpp.conf"), "w") as fh:
+            fh.write("NAME=llamacpp\n")
+        status, _, body = self.request("POST", "/config", body=b'{"engine": "vllm"}')
+        self.assertEqual(400, status)
+        self.assertIn("llamacpp", body.decode(), "the answer names what IS installed")
+        self.assertNotIn("ENGINE=vllm", self.settings_text())
+
+    def test_an_installed_engine_can_be_selected(self):
+        self.start()
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "llamacpp.conf"), "w") as fh:
+            fh.write("NAME=llamacpp\n")
+        status, _, body = self.request("POST", "/config", body=b'{"engine": "llamacpp"}')
+        self.assertEqual(200, status)
+        self.assertEqual("llamacpp", json.loads(body)["engine"])
+        _, _, body = self.request("GET", "/models")
+        self.assertEqual("llamacpp", json.loads(body)["engine"])
+
+    def test_nothing_to_set_is_refused(self):
+        self.start()
+        status, _, body = self.request("POST", "/config", body=b'{}')
+        self.assertEqual(400, status)
+        self.assertIn("nothing to set", body.decode())
+
+
 class BodyLimitTests(ServerTestCase):
     def test_oversized_body_is_413(self):
         self.start(max_body=16)
@@ -164,7 +248,7 @@ class ModelsRouteTests(ServerTestCase):
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["object"], "list")
-        self.assertEqual(data["active"], {"family": "", "model": "", "context": ""})
+        self.assertEqual(data["active"], {"family": "", "model": "", "context": "", "kv": ""})
         self.assertEqual(data["known"], [])
         # Nothing is chosen yet, and the state SAYS so: a machine that installed without
         # a model is waiting, not broken. 'free' would claim something is being served and
@@ -212,7 +296,41 @@ class ModelsRouteTests(ServerTestCase):
         # to the ENGINE - cadger presets nothing - so the field is empty rather than a
         # number cadger invented.
         self.assertEqual(json.loads(body)["active"],
-                         {"family": "f", "model": "m", "context": ""})
+                         {"family": "f", "model": "m", "context": "", "kv": ""})
+
+    def test_a_kv_format_can_be_set_on_its_own(self):
+        # The shape a caller already uses for the window: a setting alone keeps the model.
+        # kv decides what the window COSTS in VRAM, so it belongs beside context rather
+        # than only in the engine's own flags.
+        self.start()
+        self.request("POST", "/models/select",
+                     body=b'{"family":"qwen4","model":"UD-IQ4_XS","context":262144}')
+        status, _, body = self.request("POST", "/models/select", body=b'{"kv":"q8_0"}')
+        self.assertEqual(200, status)
+        self.assertEqual("q8_0", json.loads(body)["kv"])
+        self.assertEqual("q8_0", self.ctx.models.read()["KV"])
+        self.assertEqual("qwen4", self.ctx.models.read()["FAMILY"], "the model is kept")
+        _, _, body = self.request("GET", "/models")
+        self.assertEqual("q8_0", json.loads(body)["active"]["kv"])
+
+    def test_q4_0_is_refused_and_the_reason_is_the_useful_half(self):
+        # Upstream REFUSES q4_0 for these families and silently runs fp16, the most
+        # expensive format there is. A 200 here would be a caller believing it saved VRAM
+        # while the machine did the opposite.
+        self.start()
+        self.request("POST", "/models/select", body=b'{"family":"qwen4","model":"UD-IQ4_XS"}')
+        status, _, body = self.request("POST", "/models/select", body=b'{"kv":"q4_0"}')
+        self.assertEqual(400, status)
+        self.assertIn("fp16", body.decode())
+        self.assertIn("q8_0", body.decode(), "the refusal names the way that works")
+        self.assertNotIn("KV", self.ctx.models.read(), "and nothing was written")
+
+    def test_a_kv_that_is_not_a_format_name_is_refused(self):
+        self.start()
+        self.request("POST", "/models/select", body=b'{"family":"qwen4","model":"UD-IQ4_XS"}')
+        status, _, _ = self.request("POST", "/models/select", body=b'{"kv":"q8_0; rm -rf /"}')
+        self.assertEqual(400, status)
+        self.assertNotIn("KV", self.ctx.models.read())
 
     def test_select_rejects_invalid_name(self):
         self.start()
@@ -528,7 +646,8 @@ class EngineRouteTests(ServerTestCase):
         """
         self.start()
         _, _, body = self.request("GET", "/config")
-        self.assertEqual(sorted(json.loads(body)), ["auth", "idle_timeout", "proxy_port"])
+        self.assertEqual(sorted(json.loads(body)),
+                         ["auth", "engine", "idle_timeout", "proxy_port"])
         status, _, body = self.request("GET", "/engine/settings")
         self.assertEqual(200, status)
         self.assertEqual(json.loads(body)["path"], "/config")   # the ENGINE was asked

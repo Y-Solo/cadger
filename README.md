@@ -117,7 +117,8 @@ The short version of the API:
 |---|---|
 | `GET /health` | liveness only — and it deliberately does **not** rearm the idle timer. Never poll it in a loop. |
 | `GET /models` | what this PC serves (`active`), what the store holds (`available`), and what it once knew (`known`). Offer the first two. |
-| `POST /models/select` | switch model — and set the context window in the same breath |
+| `POST /models/select` | switch model — and set the context window (`context`) and the cache format (`kv`) in the same breath |
+| `POST /config` | cadger's own two: the idle timeout, and which engine to run |
 | `/v1/*` | the OpenAI-compatible API, streamed. A request here keeps the machine awake for as long as it is being served. |
 | `GET /host` | the machine: CPU, RAM, load, disk, and the GPU with its VRAM and driver |
 | `GET /engine` | the engine itself: its descriptor, the tuning in force, your options, and the tail of its log |

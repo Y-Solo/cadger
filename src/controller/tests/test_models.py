@@ -1,10 +1,12 @@
 """models.conf / known.list: validation, atomic writes, group and mode kept."""
 import os
+import shutil
 import stat
 import tempfile
 import unittest
 
-from ctrl.models import (Models, is_model_file, valid_context, valid_file_name,
+from ctrl.models import (Models, is_model_file, kv_error, set_key, valid_context,
+                        valid_file_name,
                          valid_name, valid_vision)
 
 
@@ -232,3 +234,68 @@ class SelectContextTests(unittest.TestCase):
     def test_tune_without_a_model_says_so(self):
         with self.assertRaises(ValueError):
             self.models.tune(context=131072)
+
+
+class KvFormatTests(unittest.TestCase):
+    """kv_error: one format refused, for a reason, and nothing else refused at all.
+
+    The reason is the useful half. A caller told only "invalid" tries the same value
+    again, and the one format worth refusing is refused for something specific it does:
+    upstream runs it as fp16 in silence, the opposite of what asking for q4_0 wanted.
+    """
+
+    def test_q4_0_is_refused_with_the_reason(self):
+        why = kv_error("q4_0")
+        self.assertIsNotNone(why)
+        self.assertIn("fp16", why)
+        self.assertIn("q8_0", why, "the refusal names the way that works")
+
+    def test_the_formats_that_work_pass(self):
+        for good in ("q8_0", "f16", "bf16", "q5_1", "Q8_0", " q8_0 "):
+            self.assertIsNone(kv_error(good), good)
+
+    def test_nothing_a_person_types_is_refused_for_being_unknown(self):
+        # cadger presets no KV format and refuses none: upstream's vocabulary grows, and a
+        # closed list here would refuse a format that works tomorrow.
+        self.assertIsNone(kv_error("q4_K_M_future"))
+
+    def test_an_empty_or_impossible_value_is_refused(self):
+        for bad in ("", "   ", "q8/0", "-q8", "a" * 40):
+            self.assertIsNotNone(kv_error(bad), repr(bad))
+
+
+class SetKeyTests(unittest.TestCase):
+    """set_key: the same edit kv_set makes in shell, comments included."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cadger-setkey-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = os.path.join(self.tmp, "settings.conf")
+
+    def test_the_value_is_replaced_where_it_was_and_comments_survive(self):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("# why\nIDLE_TIMEOUT=60\n# after\n")
+        set_key(self.path, "IDLE_TIMEOUT", "15")
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "# why\nIDLE_TIMEOUT=15\n# after\n")
+
+    def test_a_key_with_no_live_line_is_appended(self):
+        # Which is how a setting that was only ever commented out gets a real one.
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("# ENGINE is documented here, commented out:\n#ENGINE=vllm\n")
+        set_key(self.path, "ENGINE", "llamacpp")
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertTrue(fh.read().endswith("\nENGINE=llamacpp\n"))
+
+    def test_a_second_live_line_for_the_same_key_is_dropped(self):
+        # kv_set in shell drops every matching line. This keeps one, so the file cannot
+        # end up with a key whose winner depends on which reader looks at it.
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("K=1\nOTHER=x\nK=2\n")
+        set_key(self.path, "K", "3")
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "K=3\nOTHER=x\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

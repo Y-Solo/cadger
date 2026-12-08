@@ -16,7 +16,8 @@ inbound.
 
 - **`GET /models`** → three lists, and only one of them is a menu:
   - `active` — the model this PC is set to serve, with the context window it was
-    asked for (empty if nobody has asked for one, which is the honest answer);
+    asked for and the cache format (both empty if nobody has asked, which is the honest
+    answer: that value is the engine's choice, not cadger's);
   - `available` — everything the store **holds**, in a shape you can select right
     now: an inventory of the folder, so a file fetched a minute ago is already in it;
   - `known` — everything ever asked for, including what the disk no longer has.
@@ -27,8 +28,10 @@ inbound.
   is offering a model that cannot load.
 
 - **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
-  active model. Add `"context":N` to set the window in the same breath, and
-  `"vision":"yes"` when the model should read pictures — the engine is told to load
+  active model. Add `"context":N` to set the window in the same breath, `"kv":"q8_0"` to set the
+  cache format (which is what the window COSTS in VRAM — `q4_0` is refused here, with the
+  reason, because upstream silently runs it as `fp16`), and `"vision":"yes"` when the
+  model should read pictures — the engine is told to load
   a picture reader only while it sets a model up, so **omitting `vision`** (the
   default) is what keeps a stale "yes" from meeting the next text-only model and
   costing you a refused start.
@@ -65,6 +68,15 @@ inbound.
   names the model — is refused here too, **all or nothing**: a setting that is
   accepted is a setting that lands.
 
+- **`POST /config`** with `{"idle_timeout":N}` and/or `{"engine":"name"}` — cadger's own
+  runtime settings, and the only two a caller may change from here. `idle_timeout` is
+  seconds with nobody logged in and nothing being served (`0` = never power off); the
+  controller re-reads it within seconds, so nothing restarts. `engine` must be an installed
+  descriptor — a machine told to run one it does not have is a start that cannot work,
+  which the caller would never see. Two keys are refused **with their reason**: the API port
+  (the engine's container fixes it too) and the client list, which *is* the trust boundary —
+  a caller able to widen it could open this machine to anything that can reach it.
+
 - **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
   it accepts and what each one means, `POST {"set":{…}}` changes them (checked
   against that list, backed up, kept across starts). This is where an engine's
@@ -78,6 +90,27 @@ inbound.
   (`idle_timeout`, `proxy_port`, `auth`), and two things called `/config` is a name
   collision a caller should not have to discover. The engine's `/settings` (the
   sampling defaults every client gets) is reachable as itself.
+
+## What works while the engine is parked
+
+A human at the keyboard stops the engine to give them the GPU, and everything **relayed** to
+it answers `503` with `state: busy`. That is the park, not a missing route — and it is why a
+caller that tries one route and concludes "the rest is out of reach" is wrong about half the
+surface. Measured with the engine down:
+
+| Route | Parked | What it is for |
+|---|---|---|
+| `GET /health`, `/models`, `/config`, `/host`, `/engine` | **answers** | cadger's own view: what is selected, and what the machine is |
+| `POST /models/select` | **answers** | the model, `context`, `kv`, `vision` |
+| `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
+| `POST /engine/env` | **answers** | the environment the engine container receives |
+| `POST /config` | **answers** | `idle_timeout`, `engine` |
+| `GET /engine/settings`, `/props`, `/metrics`, `/v1/*` | `503` | the engine's own settings and its answers: these need it **up** |
+| `POST /engine/settings` | `503` | sampling (`temperature`, `top_p`, …) is the engine's to hold |
+
+Two things follow. Ask for sampling in the same breath as a measurement, not before it —
+that route needs the machine awake, and the machine is awake precisely when somebody is
+measuring. And never read a `503` as "unsupported".
 
 ## cadger presets nothing
 

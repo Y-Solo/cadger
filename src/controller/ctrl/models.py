@@ -95,6 +95,71 @@ def valid_context(value):
     return tokens
 
 
+# A KV cache format, in the engine's own vocabulary. cadger refuses nothing a person
+# types, because that vocabulary grows upstream and a closed list here would refuse a
+# format that works. One value is the exception, and it is the one this project has
+# already been bitten by: upstream REFUSES q4_0 for the families cadger ships and
+# silently falls back to fp16 - the most expensive format there is. Accepting q4_0 would
+# be accepting a setting that cannot land, which is the one thing a setting endpoint must
+# never do.
+_KV_REFUSED = {
+    "q4_0": "upstream refuses q4_0 for these families and silently runs fp16, the most "
+            "expensive format there is: use q8_0, which halves the cache (docs/Q8_KV.md)",
+}
+# A format NAME, not prose: letters, digits, a dot, an underscore, a dash. Not a validity
+# list - the engine is the arbiter of what it accepts, and its own log says why.
+_KV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
+
+
+def kv_error(value):
+    """Why this KV format cannot be used, or None when it can.
+
+    A REASON rather than a boolean: the reason is the useful half of the answer, and a
+    caller told only "invalid" will try the same value again.
+    """
+    raw = str(value).strip()
+    if not raw:
+        return "kv must be a format name such as q8_0, not an empty string"
+    if raw in _KV_REFUSED:
+        return _KV_REFUSED[raw]
+    if not _KV_RE.match(raw):
+        return "kv must be a format name like q8_0, f16 or bf16 - letters, digits, . _ -"
+    return None
+
+
+def set_key(path, key, value):
+    """Set one KEY=VALUE in a shell-read file, keeping every other line and comment.
+
+    The same edit `kv_set` makes in shell, and deliberately not a re-render:
+    settings.conf is mostly the prose that explains each key, and a writer that rebuilt
+    the file would delete every word of it. A key with no live line is appended - which
+    is how a setting that was only ever commented out gets a real one.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        lines = []
+    want = "%s=%s" % (key, value)
+    out, placed = [], False
+    for line in lines:
+        stripped = line.strip()
+        live = bool(stripped) and not stripped.startswith("#") and "=" in stripped
+        if live and stripped.split("=", 1)[0].strip() == key:
+            # kv_set in shell drops EVERY matching line. One live line for a key is the
+            # point: with two, which one wins depends on the reader, and the file stops
+            # being readable by eye.
+            if placed:
+                continue
+            out.append(want)
+            placed = True
+            continue
+        out.append(line)
+    if not placed:
+        out.append(want)
+    write_atomic(path, "\n".join(out) + "\n")
+
+
 def parse(text):
     data = {}
     for line in text.splitlines():
@@ -198,7 +263,7 @@ class Models:
         except OSError:
             return []
 
-    def select(self, family, model, vision=None, context=None):
+    def select(self, family, model, vision=None, context=None, kv=None):
         """Write FAMILY/MODEL, keeping tuning and every other key in the file.
 
         The caller has already validated the names; this method only writes.
@@ -227,6 +292,8 @@ class Models:
             cfg.setdefault(key, value)
         if context is not None:
             cfg["CONTEXT"] = str(context)
+        if kv is not None:
+            cfg["KV"] = str(kv)
         self._rewrite(cfg, ref)
 
         known = self.known()
@@ -239,7 +306,7 @@ class Models:
                 # is not worth failing the request over.
                 pass
 
-    def tune(self, context=None, vision=None):
+    def tune(self, context=None, vision=None, kv=None):
         """Change the tuning only, keeping the model that is already selected.
 
         An agent asked to make the window bigger should not have to name the model
@@ -255,6 +322,8 @@ class Models:
             cfg["CONTEXT"] = str(context)
         if vision is not None:
             cfg["VISION"] = vision or "no"
+        if kv is not None:
+            cfg["KV"] = str(kv)
         self._rewrite(cfg, ref)
 
     def _rewrite(self, cfg, ref):

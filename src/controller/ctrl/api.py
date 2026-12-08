@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from . import engine
 from . import proxy
-from .models import valid_context, valid_file_name, valid_name, valid_vision
+from .models import kv_error, set_key, valid_context, valid_file_name, valid_name, valid_vision
 from .state import STATE_FREE
 
 log = logging.getLogger("ctrl.api")
@@ -125,11 +125,96 @@ class Handler(BaseHTTPRequestHandler):
     def _config(self):
         self._json(200, {
             "idle_timeout": self.ctx.idle_limit(),
+            "engine": self.ctx.engine(),
             "proxy_port": self.ctx.proxy_port(),
             # Kept, with an honest value: a client that reads this key expects a string,
             # and "allowlist-only" would now be a lie.
             "auth": "none (trusted LAN)",
         })
+
+    def _set_config(self):
+        """Write cadger's OWN runtime settings: the ones a caller may change from here.
+
+        `idle_timeout` - 0 means never power the machine off. The controller re-reads
+        settings.conf, so a change applies within seconds and needs no restart.
+
+        `engine` - a NAME, and it must be an installed descriptor. Anything else would be
+        a machine told to run an engine it does not have: a start that cannot work, and a
+        failure that happens where the caller cannot see it.
+
+        Two keys are refused, with the reason rather than a bare 400:
+
+          * `proxy_port` is fixed by the engine container's own configuration too, so
+            changing it here would move the API away from the address its clients hold;
+          * the client list IS the trust boundary. A caller able to widen it could open
+            this machine to anything that can reach it, so that decision stays at the
+            keyboard - it is one line of settings.conf.
+
+        Validated all-or-nothing and written in one pass: a half-applied request leaves
+        the caller unable to say which half landed.
+        """
+        raw = self.read_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except (ValueError, TypeError):
+            self.send_error(400, "bad json")
+            return
+        if not isinstance(data, dict):
+            self.send_error(400, "bad json")
+            return
+        if not data:
+            self.send_error(400, "nothing to set (idle_timeout, engine)")
+            return
+        unknown = sorted(k for k in data if k not in ("idle_timeout", "engine"))
+        if unknown:
+            self.send_error(400, "unknown setting(s): %s - this endpoint sets idle_timeout "
+                                 "and engine; proxy_port belongs to the install and the "
+                                 "client list is the trust boundary, both changed at the "
+                                 "keyboard" % ", ".join(unknown))
+            return
+        planned = []
+        if "idle_timeout" in data:
+            seconds = str(data.get("idle_timeout", "")).strip()
+            if not seconds.isdigit():
+                self.send_error(400, "idle_timeout is a whole number of seconds "
+                                     "(0 = never power off)")
+                return
+            planned.append(("IDLE_TIMEOUT", seconds))
+        if "engine" in data:
+            name = str(data.get("engine", "") or "").strip()
+            if not valid_name(name) or "/" in name:
+                self.send_error(400, "engine is a descriptor name: A-Za-z0-9._-")
+                return
+            if not engine.descriptor(self.ctx.config, name):
+                try:
+                    installed = sorted(f[:-5] for f in os.listdir(self.ctx.config.engines_dir)
+                                       if f.endswith(".conf"))
+                except OSError:
+                    installed = []
+                self.send_error(400, "no such engine: %s (installed: %s)"
+                                     % (name, ", ".join(installed) or "none"))
+                return
+            planned.append(("ENGINE", name))
+        try:
+            for key, value in planned:
+                set_key(self.ctx.config.settings_path, key, value)
+        except OSError as exc:
+            log.warning("cannot write settings.conf: %s", exc)
+            self.send_error(500, "cannot write settings.conf")
+            return
+        self.ctx.idle.touch()   # an accepted request rearms the timer
+        log.info("runtime settings changed -> %s", ", ".join("%s=%s" % pair for pair in planned))
+        body = {"ok": True, "changed": [key for key, _ in planned],
+                "idle_timeout": self.ctx.idle_limit(), "engine": self.ctx.engine()}
+        if any(key == "ENGINE" for key, _ in planned):
+            # The engine holds the model it was told to serve: the reference in
+            # models.conf may not exist in the new one, and only GET /models can say.
+            body["note"] = ("which model this engine serves comes from models.conf: if that "
+                            "reference does not exist in the one you just selected, GET "
+                            "/models will say so once it has started")
+        self._json(200, body)
 
     def _models(self):
         cfg = self.ctx.models.read()
@@ -147,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
             "object": "list",
             "engine": self.ctx.engine(),
             "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", ""),
-                       "context": cfg.get("CONTEXT", "")},
+                       "context": cfg.get("CONTEXT", ""), "kv": cfg.get("KV", "")},
             "model_selected": chosen,
             "known": self.ctx.models.known(),
             "available": self.ctx.models.available(),
@@ -382,6 +467,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400, "context must be 4096 to 1048576 tokens, as a "
                                      "number or with a 'k' (e.g. 131072 or '128k')")
                 return
+        # The cache format decides what the window COSTS in VRAM, which is why it is a
+        # setting here and not a constant: q8_0 halves the cache against fp16, and on a
+        # 12 GB card that is the difference between serving 256k and not. q4_0 is refused
+        # upstream (silently, as fp16): kv_error carries that reason out to the caller.
+        kv = data.get("kv")
+        if kv is not None:
+            why = kv_error(kv)
+            if why is not None:
+                self.send_error(400, why)
+                return
+            kv = str(kv).strip()
         # A setting the descriptor does NOT hand the engine must not answer 200. That is
         # the whole shape of the bug this machine spent a day on: a value accepted here and
         # dropped there, so the caller believes a window it never got. llama.cpp is the
@@ -397,6 +493,12 @@ class Handler(BaseHTTPRequestHandler):
                                  "reads instead with POST /engine/env - the name its own "
                                  "manual gives it (llama.cpp: LLAMA_ARG_CTX_SIZE)")
             return
+        if desc and kv is not None and not passes["kv"]:
+            self.send_error(400, "this engine does not take its KV cache format from "
+                                 "models.conf (its descriptor carries no {kv}): set the "
+                                 "option it reads instead with POST /engine/flags or "
+                                 "POST /engine/env")
+            return
         if desc and vision is not None and not passes["vision"]:
             self.send_error(400, "this engine does not take its picture reader from "
                                  "models.conf (its descriptor carries no {vision}): set it "
@@ -407,12 +509,12 @@ class Handler(BaseHTTPRequestHandler):
         # again: a POST of {"context": N} used to be refused for a missing family, with
         # a message about model names that named the wrong problem.
         if not family and not model:
-            if context is None and vision is None:
+            if context is None and vision is None and kv is None:
                 self.send_error(400, "send a model (family + model) or a setting "
-                                     "(context, vision)")
+                                     "(context, kv, vision)")
                 return
             try:
-                self.ctx.models.tune(context, vision)
+                self.ctx.models.tune(context, vision, kv)
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
@@ -422,12 +524,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.ctx.idle.touch()   # an accepted request rearms the timer
             cfg = self.ctx.models.read()
-            log.info("tuning changed -> vision=%s context=%s",
-                     cfg.get("VISION", ""), cfg.get("CONTEXT", ""))
+            log.info("tuning changed -> vision=%s context=%s kv=%s",
+                     cfg.get("VISION", ""), cfg.get("CONTEXT", ""), cfg.get("KV", ""))
             self._json(200, {"ok": True, "family": cfg.get("FAMILY", ""),
                              "model": cfg.get("MODEL", ""),
                              "vision": cfg.get("VISION", ""),
-                             "context": cfg.get("CONTEXT", "")})
+                             "context": cfg.get("CONTEXT", ""),
+                             "kv": cfg.get("KV", "")})
             return
         # A model SWITCH needs both halves of the reference.
         if not valid_name(family) or not valid_name(model):
@@ -452,17 +555,18 @@ class Handler(BaseHTTPRequestHandler):
         # left over from a previous family would meet a text-only model and cost a
         # refused start. Reading images is asked for, never assumed.
         try:
-            self.ctx.models.select(family, model, vision, context)
+            self.ctx.models.select(family, model, vision, context, kv)
         except OSError as exc:
             log.warning("cannot write models.conf: %s", exc)
             self.send_error(500, "cannot write models.conf")
             return
         self.ctx.idle.touch()   # an accepted request rearms the timer
         cfg = self.ctx.models.read()
-        log.info("model selected -> %s/%s (vision=%s, context=%s)",
-                 family, model, vision or "no", cfg.get("CONTEXT", ""))
+        log.info("model selected -> %s/%s (vision=%s, context=%s, kv=%s)",
+                 family, model, vision or "no", cfg.get("CONTEXT", ""), cfg.get("KV", ""))
         self._json(200, {"ok": True, "family": family, "model": model,
-                         "vision": vision or "no", "context": cfg.get("CONTEXT", "")})
+                         "vision": vision or "no", "context": cfg.get("CONTEXT", ""),
+                         "kv": cfg.get("KV", "")})
 
     # --- dispatch -----------------------------------------------------------
     def _dispatch(self, method):
@@ -474,6 +578,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._models()
         if method == "GET" and normalized == "/config":
             return self._config()
+        if method == "POST" and normalized == "/config":
+            return self._set_config()
         if method == "GET" and normalized == "/engine":
             return self._engine()
         if method == "GET" and normalized == "/host":

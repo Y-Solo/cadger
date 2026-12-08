@@ -162,6 +162,9 @@ Target machine ("the PC"):
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
   ...read pictures : POST ${api}/models/select  {"family":"<family>","model":"<model>","vision":"yes"}
   Context window   : POST ${api}/models/select  {"context":262144}
+  Cache format     : POST ${api}/models/select  {"kv":"q8_0"}   (what the window costs in VRAM)
+  Idle timeout     : POST ${api}/config  {"idle_timeout":300}    (0 = never power off)
+  Engine to run    : POST ${api}/config  {"engine":"polystrata"}
                      (tokens; 4096 to 1048576, or "256k". Alone, it keeps the model you
                       already have - no need to name it again. GET ${api}/models reports
                       the one in force under active.context. A larger window costs nothing
