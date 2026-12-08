@@ -67,7 +67,7 @@ installer_build_images() {
     else
         case "$ENGINE_REF" in
             *@sha256:*) : ;;                                        # digest-pinned: best
-            *:latest)   cadger_die "engine '$ENGINE' pins a moving tag ($ENGINE_REF) — fix its descriptor" ;;
+            *) cadger_die "engine '$ENGINE' does not pin a digest ($ENGINE_REF) — its descriptor needs an IMAGE with a DIGEST_<flavor>, or a rebuild would change what runs. Refusing." ;;
         esac
     fi
 
@@ -107,8 +107,15 @@ installer_build_engine_from_source() {
         log_ok "engine source already at $ref"
     else
         [ -d "$src" ] && run rm -rf "$src"
-        ui_spin "fetching $url ($ref)" \
-            run_as_llm git clone --depth 1 ${ref:+--branch "$ref"} "$url" "$src"
+        # Branched rather than written as an unquoted ${ref:+--branch "$ref"}: the
+        # expansion sat outside quotes, so a ref with a space or a glob would be
+        # word-split into extra git arguments.
+        if [ -n "$ref" ]; then
+            ui_spin "fetching $url ($ref)" \
+                run_as_llm git clone --depth 1 --branch "$ref" "$url" "$src"
+        else
+            ui_spin "fetching $url" run_as_llm git clone --depth 1 "$url" "$src"
+        fi
     fi
 
     # The commit is read AS THE SERVICE ACCOUNT: it owns the clone, and git

@@ -12,6 +12,10 @@
 # is used for the account, the rule, the programs and the services — never to
 # change what the distribution ships.
 # =============================================================================
+# shellcheck disable=SC2034
+# The variables below (VERSION, CADGER_DESCRIPTORS_DIR, ENGINE, CALLER, …) are read
+# by the parts sourced further down; shellcheck cannot follow a '. file', so it would
+# report each of them as unused here.
 set -euo pipefail
 
 # Every part of cadger's shell is bash (arrays, associative arrays). Run under

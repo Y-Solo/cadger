@@ -64,10 +64,14 @@ installer_check_requirements() {
     # The Quadlet generator ships with podman itself, but a distribution can strip
     # it: without it the .container files would be ignored silently, and the
     # services would simply never start.
-    local gen
+    local gen found=""
     for gen in /usr/libexec/podman/quadlet /usr/lib/podman/quadlet; do
-        [ -x "$gen" ] && { log_ok "quadlet generator: $gen"; break; }
+        [ -x "$gen" ] && { log_ok "quadlet generator: $gen"; found=1; break; }
     done
+    [ -n "$found" ] || cadger_die \
+        "the podman Quadlet generator was not found ($(podman --version 2>/dev/null | head -1)).
+  Some distributions ship podman without it; the .container units are then ignored in
+  SILENCE and the services never start. Install the full podman >= 4.4, then re-run."
 
     command -v systemctl >/dev/null 2>&1 || cadger_die \
         "systemd is required (the services run as systemd user units)"
@@ -166,7 +170,7 @@ installer_ensure_cdi() {  # installer_ensure_cdi DRIVER_VERSION
     run install -d -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$(dirname "$spec")"
     if run_quiet "generating the GPU CDI specification" \
             run_as_llm nvidia-ctk cdi generate --output="$spec"; then
-        printf '%s\n' "$drv" > "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null || true
+        printf '%s\n' "$drv" | write_atomic "$CADGER_STATE_DIR/gpu.driver" 0664
         chgrp "$CADGER_GROUP" "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null || true
         log_ok "GPU CDI specification generated: $spec (driver ${drv:-unknown})"
     else

@@ -17,6 +17,10 @@
 ARG ENGINE_IMAGE
 FROM ${ENGINE_IMAGE}
 USER root
+# An install here is non-interactive by necessity: python3-venv / python3-pip pull
+# tzdata and friends, which block on a debconf prompt with no terminal and hang the
+# engine build.
+ENV DEBIAN_FRONTEND=noninteractive
 ARG BUILD_PACKAGES
 # --no-install-recommends keeps the image — and its attack surface — as small as
 # the package manager allows. The apt lists are removed in the same layer, so no

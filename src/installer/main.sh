@@ -198,8 +198,12 @@ installer_main() {
         return 0
     fi
 
-    installer_ensure_account
+    # The GROUP before the ACCOUNT: the account is created with '-g cadger', and
+    # 'install -o llm -g cadger' fails with "invalid group" when the group does not
+    # exist yet — which aborted a first install on a machine that had never seen
+    # cadger. Creating the group is cheap and idempotent, so it goes first.
     installer_ensure_group
+    installer_ensure_account
     installer_ask_timeout
     installer_ask_model
     installer_ensure_state

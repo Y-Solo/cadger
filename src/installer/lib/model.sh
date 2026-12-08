@@ -57,6 +57,14 @@ installer_ask_model() {
         log_step "model: not downloaded (unattended install; add --download-model for $file)"
         return 0
     fi
+    # No terminal to ask on is NOT a yes. ui_confirm would otherwise return its
+    # default ('yes' here, the right answer when someone IS there to answer), and a
+    # 'curl … | bash'-style or scripted run would move 17 GB without being asked.
+    # Same rule as the idle-timeout question: no answer means 'no'.
+    if ! ui_tty_available; then
+        log_step "model: not downloaded (no terminal to ask on; add --download-model for $file)"
+        return 0
+    fi
     if ui_confirm "Download $file now? ($(installer_human_size "$size") from $(installer_url_host "$url") — $why)" yes; then
         MODEL_CHOICE=yes
     fi
@@ -78,7 +86,14 @@ installer_fetch_model() {
     # resumes where it stopped, and it checks the hash before publishing the file.
     if run_as_llm "$CADGER_BIN" fetch --url "$url" --name "$file" --sha256 "$sha"; then
         installer_set_model_ref "file:$file"
-        log_ok "Model: $file is in the shared folder; the engine serves it on first wake"
+        # installer_set_model_ref KEEPS a model this machine already serves, so the
+        # download is the active one only when it did not have to preserve an earlier
+        # choice. Say which of the two happened instead of always claiming it serves.
+        if [ "$(kv_get "$CADGER_MODELS_CONF" REF)" = "file:$file" ]; then
+            log_ok "Model: $file is in the shared folder and is the active model"
+        else
+            log_ok "Model: $file is in the shared folder and is offered to clients; the machine keeps serving $(kv_get "$CADGER_MODELS_CONF" REF)"
+        fi
     else
         log_warn "Model: the download did not finish. The install is complete without it."
         log_warn "  Finish it later with:"

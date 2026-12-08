@@ -92,15 +92,16 @@ installer_ensure_state() {
     if [ ! -e "$CADGER_MODELS_CONF" ]; then
         run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" \
             "$SELF/config/models.conf" "$CADGER_MODELS_CONF"
-        # The shipped default model belongs to the default engine. On any other
-        # engine that reference may be unknown, so the engine's own DEFAULT_MODEL
-        # wins when it declares one — a fresh install must never start on a model
-        # its engine cannot resolve.
-        local dmodel; dmodel="$(engine_get "$ENGINE" DEFAULT_MODEL)"
-        if [ -n "$dmodel" ]; then
-            installer_set_model_ref "$dmodel"
-            log_ok "default model for $ENGINE: $dmodel"
-        fi
+    fi
+    # The engine's own DEFAULT_MODEL goes through installer_set_model_ref, which
+    # KEEPS a selection the human already made for THIS engine and replaces one made
+    # for another. Calling it only when models.conf was absent (as this did) left a
+    # stale reference behind whenever a re-install switched engine: settings.conf
+    # changed but models.conf kept the old engine's shape ("repo:quant" means nothing
+    # to the poly engine), and the engine could then not resolve its own model.
+    local dmodel; dmodel="$(engine_get "$ENGINE" DEFAULT_MODEL)"
+    if [ -n "$dmodel" ]; then
+        installer_set_model_ref "$dmodel"
     fi
     if [ ! -e "$CADGER_SETTINGS_CONF" ]; then
         run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" \
@@ -137,7 +138,11 @@ installer_set_model_ref() {  # installer_set_model_ref REF
         return 0
     fi
     if [ -n "$current" ]; then
-        log_info "engine changed ($current_engine -> ${ENGINE:-}): replacing the stale reference $current"
+        if [ -n "$current_engine" ]; then
+            log_info "engine changed ($current_engine -> ${ENGINE:-}): replacing the stale reference $current"
+        else
+            log_info "replacing the shipped default with the engine's own: $current -> $ref"
+        fi
     fi
     family="${ref%%/*}"; model="${ref#*/}"; [ "$model" = "$ref" ] && model=""
     # "file:<name>" is a .gguf already in the store (see the CLI's fetch). It holds no
@@ -152,11 +157,9 @@ installer_set_model_ref() {  # installer_set_model_ref REF
     kv_set "$CADGER_MODELS_CONF" MODEL "$model" 0664
 }
 
-# The runtime settings the human can change without root. The values come from
-# the shipped config/ files, and from the command line when the install is
-# unattended. settings.conf is the source of truth afterwards: the CLI and the
-# controller read it, which is why PROXY_PORT is mirrored here even though the
-# container's own environment also carries it.
+# The runtime settings the human can change without root. settings.conf is their
+# ONLY source: the CLI and the controller read it, and nothing here is a copy of
+# the container environment (the API port is not in cadger.env at all).
 installer_write_settings() {
     [ "${DRY_RUN:-0}" = 0 ] || return 0
     kv_set "$CADGER_SETTINGS_CONF" ENGINE "$ENGINE" 0664
@@ -167,14 +170,16 @@ installer_write_settings() {
     log_ok "settings: engine=$ENGINE port=$PROXY_PORT idle=${IDLE_TIMEOUT_ARG:-$IDLE_TIMEOUT}s"
 }
 
-# Read the values the containers get from config/cadger.env, so the installer can
-# report them and mirror them into settings.conf. The env file itself is installed
-# verbatim: it is the one file the containers read at startup.
+# Only the engine port lives in config/cadger.env. PROXY_PORT and IDLE_TIMEOUT do
+# NOT: they are runtime settings, and they live in exactly one place —
+# settings.conf (installed from config/settings.conf). Reading them out of
+# cadger.env, as this used to, always fell back to the default, because the keys
+# are simply not in that file.
 installer_read_env_config() {
     local env_file="$SELF/config/cadger.env"
     [ -r "$env_file" ] || cadger_die "the package is incomplete: $env_file is missing"
-    PROXY_PORT="$(sed -n 's/^PROXY_PORT=//p' "$env_file" | tail -1)"; PROXY_PORT="${PROXY_PORT:-$CADGER_PROXY_PORT_DEFAULT}"
+    PROXY_PORT="$CADGER_PROXY_PORT_DEFAULT"
+    IDLE_TIMEOUT="$CADGER_IDLE_TIMEOUT_DEFAULT"
     LLM_PORT="$(sed -n 's/^LLM_PORT=//p' "$env_file" | tail -1)"; LLM_PORT="${LLM_PORT:-$CADGER_LLM_PORT_DEFAULT}"
-    IDLE_TIMEOUT="$(sed -n 's/^IDLE_TIMEOUT=//p' "$env_file" | tail -1)"; IDLE_TIMEOUT="${IDLE_TIMEOUT:-$CADGER_IDLE_TIMEOUT_DEFAULT}"
-    log_step "API port $PROXY_PORT, engine port $LLM_PORT, idle timeout ${IDLE_TIMEOUT}s"
+    log_step "API port $PROXY_PORT (settings.conf), engine port $LLM_PORT, idle timeout ${IDLE_TIMEOUT}s"
 }

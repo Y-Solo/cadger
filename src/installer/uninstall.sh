@@ -21,20 +21,26 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
-LLM_USER=llm
-LLM_HOME="/home/$LLM_USER"
-GROUP=cadger
-# Overridable ONLY for the test suite, which runs the whole script against a
-# temporary tree. LLM_HOME deliberately is NOT: it is the one this script deletes,
-# and a wrong environment variable there would delete somebody else's directory.
-STATE_DIR="${CADGER_STATE_DIR:-/var/lib/cadger}"
+# These mirror src/shell/paths.sh exactly, and honour the SAME CADGER_* overrides, so
+# an install that was moved (a different account, a different group, a CADGER_ROOT test
+# tree) is still removable. The defaults are the normal install.
+_llm_user="${CADGER_LLM_USER:-llm}"
+_group="${CADGER_GROUP:-cadger}"
+_root="${CADGER_ROOT:-}"
+LLM_USER="$_llm_user"
+GROUP="$_group"
+# Overridable ONLY for the test suite, which runs the whole script against a temporary
+# tree. LLM_HOME deliberately is NOT settable on its own: it is the one this script
+# deletes, and a stray value there would delete somebody else's directory.
+LLM_HOME="${CADGER_LLM_HOME:-/home/$LLM_USER}"
+STATE_DIR="${CADGER_STATE_DIR:-${_root}/var/lib/cadger}"
 CALLER="${SUDO_USER:-root}"
 KEEP_DATA="${KEEP_DATA:-0}"
-POLKIT_FILE=/etc/polkit-1/rules.d/50-cadger.rules
-WOL_FALLBACK=/etc/systemd/network/50-cadger-wol.link
-BIN=/usr/local/bin/cadger
-ADMIN_BIN=/usr/local/libexec/cadger-admin
-UNINSTALL_PATH=/usr/local/libexec/cadger/uninstall.sh
+POLKIT_FILE="${CADGER_POLKIT_FILE:-${_root}/etc/polkit-1/rules.d/50-cadger.rules}"
+WOL_FALLBACK="${CADGER_WOL_FALLBACK:-${_root}/etc/systemd/network/50-cadger-wol.link}"
+BIN="${CADGER_BIN:-${_root}/usr/local/bin/cadger}"
+ADMIN_BIN="${CADGER_ADMIN_BIN:-${_root}/usr/local/libexec/cadger-admin}"
+UNINSTALL_PATH="${CADGER_UNINSTALL_PATH:-${_root}/usr/local/libexec/cadger/uninstall.sh}"
 CONTROLLER_UNIT=cadger-controller.service
 LLM_UNIT=cadger-llm.service
 
@@ -101,7 +107,7 @@ step "4/5 removing what the installer wrote"
 for f in "$POLKIT_FILE" "$BIN" "$ADMIN_BIN" "$UNINSTALL_PATH"; do
     [ -e "$f" ] && { rm -f "$f"; note "removed $f"; }
 done
-rmdir /usr/local/libexec/cadger 2>/dev/null || true
+rmdir "$(dirname "$ADMIN_BIN")" 2>/dev/null || true
 rm -rf "$STATE_DIR" && note "removed $STATE_DIR"
 # The Wake-on-LAN fallback link — only if it is the one we wrote.
 if [ -f "$WOL_FALLBACK" ] && grep -q 'WakeOnLan=magic' "$WOL_FALLBACK" 2>/dev/null; then
@@ -126,6 +132,12 @@ if [ "$CALLER" != root ]; then
         note "removed the test unit and its environment file from $home"
     fi
     gpasswd -d "$CALLER" "$GROUP" >/dev/null 2>&1 || true
+    # The installer also added the caller to 'systemd-journal' (so 'cadger logs' needs
+    # no sudo); uninstall must undo that too, or the machine keeps a grant cadger made.
+    if id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal; then
+        gpasswd -d "$CALLER" systemd-journal >/dev/null 2>&1 || true
+        note "removed $CALLER from 'systemd-journal'"
+    fi
 fi
 groupdel "$GROUP" >/dev/null 2>&1 || true
 systemctl daemon-reload 2>/dev/null || true

@@ -18,8 +18,6 @@ src/shell/checks.sh
 # `cadger prompt`. Shared for the same reason as the fetcher: two copies of a 120-line
 # contract would drift, and the one the user pastes would be the stale one.
 src/cli/agent_prompt.sh
-# The fetcher, reused verbatim so a guided install downloads the model through the
-# same code the human would call later — one implementation, tested once.
 
 src/installer/lib/checks.sh
 src/installer/lib/account.sh
