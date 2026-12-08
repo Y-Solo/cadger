@@ -239,6 +239,25 @@ class Handler(BaseHTTPRequestHandler):
             "state": state,
         })
 
+    def _engine_flags(self):
+        """The options a person has set on the model in force.
+
+        The same list GET /engine reports, under the route a caller would guess: POST
+        /engine/flags writes them, so GET /engine/flags reads them. Before this, GET on
+        that path fell through to the engine and answered 503 while POST answered 200 -
+        reading and writing looked like different routes, which is a trap for nobody's
+        benefit and one a careful caller has to spend a probe to find.
+        """
+        cfg = self.ctx.models.read()
+        path = engine.run_config_path(self.ctx.config, self.ctx.engine(), cfg)
+        stored = []
+        if path and os.path.exists(path):
+            try:
+                stored = engine.flags_of(engine.read_run_config(path))
+            except (OSError, ValueError):
+                stored = []
+        self._json(200, {"engine": self.ctx.engine(), "flags": stored, "flags_path": path})
+
     def _host(self):
         """Which machine runs the models, and what it has left.
 
@@ -586,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._host()
         if method == "POST" and normalized == "/engine/env":
             return self._set_engine_env()
+        if method == "GET" and normalized == "/engine/flags":
+            return self._engine_flags()
         if method == "POST" and normalized == "/engine/flags":
             return self._set_engine_flags()
         # The engine answers /config for ITS settings; cadger answers /config for its own

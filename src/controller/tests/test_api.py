@@ -773,6 +773,17 @@ class EngineFlagRouteTests(ServerTestCase):
         self.assertEqual(data["tuning_forwarded"],
                          {"context": True, "kv": True, "vision": True})
 
+    def test_the_flags_can_be_read_back_from_the_route_that_writes_them(self):
+        # POST writes them; GET reads them. It used to fall through to the engine and answer
+        # 503 while POST answered 200, so reading and writing looked like different routes.
+        path = self.useState()
+        self.flags(set=["--vram-reserve-mib", "700"])
+        status, _, body = self.request("GET", "/engine/flags")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["flags"], ["--vram-reserve-mib", "700"])
+        self.assertEqual(data["flags_path"], path)
+
     def test_a_caller_can_set_one_of_the_engines_options(self):
         path = self.useState()
         status, _, body = self.flags(set=["--vram-reserve-mib", "700"])

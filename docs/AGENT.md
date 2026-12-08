@@ -29,7 +29,8 @@ inbound.
 
 - **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
   active model. Add `"context":N` to set the window in the same breath, `"kv":"q8_0"` to set the
-  cache format (which is what the window COSTS in VRAM — `q4_0` is refused here, with the
+  cache format (the ones this project has checked on these families are `q8_0`, `f16` and
+  `bf16`; nothing else is refused, and `q4_0` is) (which is what the window COSTS in VRAM — `q4_0` is refused here, with the
   reason, because upstream silently runs it as `fp16`), and `"vision":"yes"` when the
   model should read pictures — the engine is told to load
   a picture reader only while it sets a model up, so **omitting `vision`** (the
@@ -53,6 +54,9 @@ inbound.
   tuning in force (*and which half of it the descriptor actually hands over* —
   `tuning_forwarded`), the options a person set on this model, and the tail of the
   engine's own log, where a start that failed says why.
+
+- **`GET /engine/flags`** reads the options a person has set on the model in force — the
+  same list `GET /engine` reports, under the route a caller would guess.
 
 - **`POST /engine/flags`** with `{"set":["--option","value"]}` and/or
   `{"clear":["--option"]}` — writes those options into the store the engine keeps as
@@ -108,9 +112,21 @@ surface. Measured with the engine down:
 | `GET /engine/settings`, `/props`, `/metrics`, `/v1/*` | `503` | the engine's own settings and its answers: these need it **up** |
 | `POST /engine/settings` | `503` | sampling (`temperature`, `top_p`, …) is the engine's to hold |
 
-Two things follow. Ask for sampling in the same breath as a measurement, not before it —
-that route needs the machine awake, and the machine is awake precisely when somebody is
-measuring. And never read a `503` as "unsupported".
+Three things follow, and the middle one cost a careful caller a wasted probe:
+
+* a `503` does **not** mean "unsupported": the half of the surface that works is exactly
+  the half that answers anyway;
+* a `503` does **not** mean "supported" either. **Every path this API does not know is
+  relayed to the engine**, so `/engine/bidule` and `/nexistepas` answer the same `PAUSE` as
+  a real route with the engine down — measured, not assumed. While parked, the only
+  evidence of a route existing is a **`200` on a write, or a `400` that speaks its
+  grammar**; a relayed route can only be proven with the engine **up**;
+* sampling is only tunable while the machine serves, so ask for it in the same breath as a
+  measurement — the machine is awake precisely when somebody is measuring.
+
+And one precaution that is not obvious: **do not write `engine.env` or the flags while a run
+is in flight.** A change to `engine.env` restarts the engine within seconds, and the slot is
+single — a probe during a job kills the job.
 
 ## cadger presets nothing
 
