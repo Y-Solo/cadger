@@ -1,0 +1,108 @@
+# The agent's side of the wire
+
+The README shows the shape of it. This is the fine print, for whoever writes the
+client: every endpoint, what it promises, and the two or three traps worth knowing
+before you find them at three in the morning.
+
+Nothing here needs a credential. CADGER trusts your LAN, which is deliberate — see
+*Security* in the README — and it never calls out. The only direction it knows is
+inbound.
+
+## Talking to the machine
+
+- **`GET /health`** → `200 ok` as soon as the controller is up. It is a **liveness
+  probe only** and deliberately does **not** rearm the idle timer: polling it in a
+  loop is how you keep a sleeping PC awake all night. Don't.
+
+- **`GET /models`** → three lists, and only one of them is a menu:
+  - `active` — the model this PC is set to serve, with the context window it was
+    asked for (empty if nobody has asked for one, which is the honest answer);
+  - `available` — everything the store **holds**, in a shape you can select right
+    now: an inventory of the folder, so a file fetched a minute ago is already in it;
+  - `known` — everything ever asked for, including what the disk no longer has.
+
+  **Offer `active` plus `available`.** Never offer `known`; never offer a picture
+  reader (`mmproj*`) as a chat model; and never offer the parts of a split model
+  (`…-NNNNN-of-NNNNN.gguf`) — the parts are one model, and offering a third of one
+  is offering a model that cannot load.
+
+- **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
+  active model. Add `"context":N` to set the window in the same breath, and
+  `"vision":"yes"` when the model should read pictures — the engine is told to load
+  a picture reader only while it sets a model up, so **omitting `vision`** (the
+  default) is what keeps a stale "yes" from meeting the next text-only model and
+  costing you a refused start.
+
+- **`/v1/*`** — the OpenAI-compatible API, streamed. A request here rearms the idle
+  timer **when it arrives and again when it ends**, and it is **never** cut short:
+  the machine powers itself off only once the delay has run out with nothing asked
+  *and nothing being served*. A long generation, or a long prompt being read, is
+  left to finish — however long it takes.
+
+- **`GET /host`** — which machine is serving you: CPU and cores, RAM total and
+  available, load, uptime, the disk behind the store, and the graphics card with its
+  VRAM and driver. The controller shares this machine's kernel, so the first ones
+  come from `/proc`; the **card** comes from a record the installer wrote, because
+  the device is mounted only into the engine's container. Every field is optional on
+  purpose: no card, or no record yet, is an answer rather than an error.
+
+- **`GET /engine`** — what the engine **is**: the descriptor that declares it, the
+  tuning in force (*and which half of it the descriptor actually hands over* —
+  `tuning_forwarded`), the options a person set on this model, and the tail of the
+  engine's own log, where a start that failed says why.
+
+- **`POST /engine/flags`** with `{"set":["--option","value"]}` and/or
+  `{"clear":["--option"]}` — writes those options into the store the engine keeps as
+  **the person's own**. Its setup does not eat them, and it applies them over what it
+  generated, at every start. Options its own launcher writes (`--model`, `--api-key`,
+  `--host`, `--port`…) are refused, with that reason. A request carrying one bad
+  option writes nothing at all.
+
+- **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or `{"unset":["KEY"]}` —
+  the one file a caller may write for an engine, with no root. The supervisor watches
+  it, so a change restarts the engine and the new value takes effect. A key the
+  supervisor would refuse — not a shell name, `PATH`, `LD_*`, `CADGER_*`, or one that
+  names the model — is refused here too, **all or nothing**: a setting that is
+  accepted is a setting that lands.
+
+- **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
+  it accepts and what each one means, `POST {"set":{…}}` changes them (checked
+  against that list, backed up, kept across starts). This is where an engine's
+  particularities live — **including the names it answers to**: set `aliases` and the
+  model appears in `/v1/models` under that name *as well as* its own, so the
+  dropdown on your always-on machine can say `Qwen4 35B` instead of a quantisation
+  string. Each alias gets its own id and an `alias_of`, so a client already pointed
+  at the old name is not broken by the new one.
+
+  It is **not** `/config`. That path answers cadger's own three keys
+  (`idle_timeout`, `proxy_port`, `auth`), and two things called `/config` is a name
+  collision a caller should not have to discover. The engine's `/settings` (the
+  sampling defaults every client gets) is reachable as itself.
+
+## cadger presets nothing
+
+`models.conf` carries no context window and no KV format until somebody asks for
+one, and a descriptor then passes no tuning flag at all: **the engine's own recorded
+setup stands.** `GET /models` reports an empty `active.context` when nobody has
+chosen one — which is the honest answer, because that value is the engine's choice,
+not cadger's.
+
+So if you want a window, ask for it, and say what you measured. The README's
+*Tuning this machine, from an AI* is the prompt for exactly that job.
+
+## The response header
+
+**`X-LLM-State`** rides on every answer:
+
+| Value | Means | What a client should do |
+|---|---|---|
+| `free` | nobody is on the PC; the LLM is loading or serving | carry on |
+| `busy` | a human is at the keyboard, screen unlocked; the LLM is paused | **stop retrying**; try again later |
+| `no model` | nobody at the keyboard, and no model selected | carry on — the machine is fine, it just has nothing to serve |
+
+## And if nobody is logged in...
+
+...and no request arrives before the idle timeout, the PC powers itself off. That is
+the product working, not a fault. The PC never calls back — waking it again is a
+Wake-on-LAN packet from your side, which the setup prompt the installer prints has
+the MAC for.
