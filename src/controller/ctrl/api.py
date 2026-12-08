@@ -135,6 +135,7 @@ class Handler(BaseHTTPRequestHandler):
             "engine": self.ctx.engine(),
             "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", "")},
             "known": self.ctx.models.known(),
+            "available": self.ctx.models.available(),
             "state": self.ctx.llm_state(),
         })
 

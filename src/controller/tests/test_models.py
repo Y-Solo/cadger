@@ -4,7 +4,7 @@ import stat
 import tempfile
 import unittest
 
-from ctrl.models import Models, valid_file_name, valid_name, valid_vision
+from ctrl.models import Models, is_model_file, valid_file_name, valid_name, valid_vision
 
 
 class ValidNameTests(unittest.TestCase):
@@ -31,6 +31,23 @@ class ValidVisionTests(unittest.TestCase):
             self.assertIsNone(valid_vision(word), word)
 
 
+class ShapeTests(unittest.TestCase):
+    def test_a_plain_gguf_is_a_model(self):
+        self.assertTrue(is_model_file("Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"))
+
+    def test_a_picture_reader_is_not(self):
+        for name in ("mmproj-BF16.gguf", "Qwen4-35B-A3B-MMPROJ-F16.gguf"):
+            self.assertFalse(is_model_file(name), name)
+
+    def test_no_part_of_a_split_model_is(self):
+        for name in ("Big-00001-of-00002.gguf", "Big-00002-of-00002.gguf"):
+            self.assertFalse(is_model_file(name), name)
+
+    def test_something_that_is_not_a_gguf_is_not(self):
+        for name in ("notes.txt", "model.gguf.part", "README"):
+            self.assertFalse(is_model_file(name), name)
+
+
 class ModelsTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="cadger-models-")
@@ -50,6 +67,16 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual("yes", self.store.read()["VISION"])
         self.store.select("qwen4", "UD-IQ4_XS", vision="gpu")
         self.assertEqual("gpu", self.store.read()["VISION"])
+
+    def test_available_inventories_the_folder_not_the_history(self):
+        # The bug this answers: a model fetched a minute ago was invisible to a
+        # client until somebody selected it by name, because the catalogue was only
+        # ever the history of what had been ASKED for.
+        folder = os.path.join(os.path.dirname(self.models_path), "data", "gguf")
+        os.makedirs(folder, exist_ok=True)
+        for name in ("Model-UD-IQ4_XS.gguf", "mmproj-BF16.gguf", "Big-00002-of-00002.gguf"):
+            open(os.path.join(folder, name), "w", encoding="utf-8").close()
+        self.assertEqual(["file:Model-UD-IQ4_XS.gguf"], self.store.available())
 
     def test_read_missing_is_empty(self):
         self.assertEqual(self.store.read(), {})

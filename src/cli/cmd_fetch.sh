@@ -294,12 +294,11 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
         *[Mm][Mm][Pp][Rr][Oo][Jj]*)
             log_info "not offered as a model: a picture reader is loaded beside one, never instead of one" ;;
         *-of-*.gguf)
-            part="${base%-of-*}"; part="${part##*-}"; part="${part#"${part%%[!0]*}"}"
-            if [ "$part" = 1 ]; then
-                add_known "file:$base"
-            else
-                log_info "not offered on its own: part $part of a split model is selected through its first part"
-            fi ;;
+            # Neither part: a split model is ONE model, and its reference is the
+            # engine's own name for it (qwen4/UD-IQ4_XS, say) - not a file name.
+            # A part advertised as a model is a switch that may not start, which is
+            # the same mistake as offering a picture reader.
+            log_info "not offered by file: a split model is served through its engine's own name, not through one of its parts" ;;
         *)
             add_known "file:$base" ;;
     esac

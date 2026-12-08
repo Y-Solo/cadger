@@ -67,14 +67,14 @@ assert_file "$CADGER_STATE_DIR/data/gguf/mmproj-BF16.gguf" "and it lands in the 
 assert_not_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'mmproj-BF16.gguf' \
     "but it is NOT registered as a model"
 
-t_begin "only the first part of a split model is offered"
-# The parts arrive out of order on purpose: the second one first, so a rule that only
-# looked at the first fetch would pass by luck.
+t_begin "no part of a split model is offered as a model"
+# Both orders, because a rule that only looked at the first fetch would pass by luck.
 "$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name Big-00002-of-00002.gguf --parts 3 --sha256 "$SRC_SHA" > "$T/out6" 2>&1
 "$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name Big-00001-of-00002.gguf --parts 3 --sha256 "$SRC_SHA" > "$T/out7" 2>&1
 known="$(cat "$CADGER_STATE_DIR/known.list")"
-assert_contains "$known" 'file:Big-00001-of-00002.gguf' "the first part is offered"
-assert_not_contains "$known" 'file:Big-00002-of-00002.gguf' "the rest are implied, not offered"
+assert_not_contains "$known" 'file:Big-00001-of-00002.gguf' "even the first part is not a reference"
+assert_not_contains "$known" 'file:Big-00002-of-00002.gguf' "and the second certainly is not"
+assert_file "$CADGER_STATE_DIR/data/gguf/Big-00001-of-00002.gguf" "both are on disk all the same"
 
 t_begin "a wrong checksum is refused, and nothing is installed"
 # A distinct name: the good file from the previous test must survive, because the

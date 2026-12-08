@@ -39,7 +39,7 @@ print_agent_prompt() {
     [ -n "${ENGINE:-}" ] || ENGINE="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
     [ -n "${ENGINE:-}" ] || ENGINE=llamacpp
     local api="http://${PC_IP}:${PROXY_PORT}"
-    local active active_id known_one line ctx_raw ctx_tokens
+    local active active_id known_one available_one name line ctx_raw ctx_tokens
 
     # The context window this PC was told to use: models.conf carries it as the engine gets
     # it ("256k" or a raw number). A client that guesses it wrong compresses too late, which
@@ -84,6 +84,21 @@ print_agent_prompt() {
         [ -n "$line" ] && IDLE_TIMEOUT="$line"
         [ -n "${IDLE_TIMEOUT:-}" ] || IDLE_TIMEOUT="$CADGER_IDLE_TIMEOUT_DEFAULT"
     fi
+    # The inventory: what the folder HOLDS, in the shapes that name a model. The same
+    # rule the controller applies in is_model_file() and the fetcher applies before it
+    # registers anything - a picture reader and a split model's parts are not models.
+    available_one=""
+    for f in "$CADGER_GGUF_DIR"/*.gguf; do
+        [ -e "$f" ] || continue
+        name="$(basename "$f")"
+        case "$name" in
+            *[Mm][Mm][Pp][Rr][Oo][Jj]*) continue ;;
+            *-of-*.gguf)                 continue ;;
+        esac
+        available_one="${available_one}${available_one:+, }file:${name}"
+    done
+    [ -n "$available_one" ] || available_one="(nothing in the shared folder yet)"
+
     known_one=""
     if [ -r "$CADGER_KNOWN_LIST" ]; then
         while IFS= read -r line; do
@@ -134,12 +149,25 @@ Target machine ("the PC"):
   me, register the RELAY here instead - one layer, not two.
 
 What this PC holds right now:
-  active : ${active}
-  known  : ${known_one}
-  * "known" is a HISTORY, not a promise: it lists what this PC has been asked to serve, and
-    a reference can sit there that no longer resolves (a client may post any well-formed
-    pair). Offer only what actually runs - confirm it with a real request - and treat
-    "cadger ls" on the PC, which lists the files that exist, as the ground truth.
+  active    : ${active}
+  available : ${available_one}
+  known     : ${known_one}
+
+  * OFFER what a client can actually select, and nothing else: **"active" plus
+    "available"**. "active" is the reference this PC is set to serve; "available" is an
+    inventory of the store, already restricted to files that name a model - so a model
+    fetched a minute ago is already there, with nobody having had to select it first.
+  * **Do NOT offer "known".** It is a HISTORY, not a promise: it lists what this PC has
+    been asked to serve, and any client may post any well-formed pair, so it can hold a
+    reference that no longer resolves. Offer only what actually runs, and confirm with a
+    real request rather than assuming.
+  * Two shapes are never a model of their own, wherever they appear: a picture reader
+    (any name containing "mmproj" - it is loaded BESIDE a model, never instead of one)
+    and the parts of a split model (a name ending in "-NNNNN-of-NNNNN.gguf"). A split
+    model is ONE model, served through its engine's own name - "qwen4/UD-IQ4_XS", say -
+    never through a file name.
+  * "active" alone is NOT enough: the list becomes a one-slot view, and a client that
+    switches models loses the way back to the one it left.
 
 How it behaves (please respect this design):
   * The PC is normally OFF to save power. Wake it by sending a Wake-on-LAN magic

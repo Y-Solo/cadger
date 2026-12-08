@@ -156,7 +156,11 @@ How the agent talks to the PC:
 - **`GET /health`** returns `200 ok` as soon as the controller is up. It is a
   liveness probe only and deliberately does **not** rearm the idle timer — never
   poll it in a loop.
-- **`GET /models`** lists the active model and every model already asked for.
+- **`GET /models`** lists the model this PC is set to serve (`active`), every model the
+  store **holds** in a selectable shape (`available` — an inventory of the folder, so a
+  file fetched a minute ago is already offered), and the history of everything ever asked
+  for (`known`). Offer `active` plus `available`; never offer `known`, a picture reader
+  (`mmproj*`) or a split model's parts (`-NNNNN-of-NNNNN.gguf`).
 - **`POST /models/select`** with `{"family":"...","model":"...","vision":"yes"}` sets
   the model, and — when `vision` is given — whether it should read pictures. Omit
   `vision` and the answer is "no": the engine is told to load a picture reader only

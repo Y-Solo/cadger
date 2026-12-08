@@ -91,6 +91,32 @@ def _write_atomic(path, text):
             os.remove(tmp)
 
 
+_MODEL_SUFFIX = ".gguf"
+_SPLIT_RE = re.compile(r"-[0-9]+-of-[0-9]+\.gguf$")
+
+
+def is_model_file(name):
+    """Is this the name of a file a client could select AS A MODEL?
+
+    The shared folder holds .gguf files that are not models of their own:
+
+      * a picture reader ("mmproj-*.gguf") is loaded BESIDE a model, never instead
+        of one;
+      * the parts of a split model ("...-00002-of-00002.gguf") are fragments: the set
+        is ONE model, and it is served through its engine's own name, not through
+        one of its parts.
+
+    'cadger fetch' applies the same rule in shell before it registers anything, and a
+    remote agent's own relay needs it too. Three copies, by necessity - so this
+    docstring is the definition, and each copy is pinned by a test.
+    """
+    if not name.endswith(_MODEL_SUFFIX):
+        return False
+    if "mmproj" in name.lower():
+        return False
+    return not _SPLIT_RE.search(name)
+
+
 class Models:
     def __init__(self, models_path, known_path):
         self._models = models_path
@@ -108,6 +134,22 @@ class Models:
         switching the engine to it: a reference to a file that is not there is a
         restart that cannot work, and the remote agent would see neither."""
         return os.path.join(os.path.dirname(self._models), "data", "gguf", name)
+
+    def available(self):
+        """The references a client could select for what the store HOLDS.
+
+        Not the same thing as `known`, which is the HISTORY of what has been asked
+        for - any well-formed pair, posted by any client, may sit there and no longer
+        resolve. This is an inventory of the folder, restricted to the shapes that
+        name a model, so a file fetched a minute ago is offered without anyone having
+        had to select it first.
+        """
+        folder = os.path.join(os.path.dirname(self._models), "data", "gguf")
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return []
+        return ["file:%s" % n for n in sorted(names) if is_model_file(n)]
 
     def known(self):
         try:
