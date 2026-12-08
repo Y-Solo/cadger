@@ -146,9 +146,19 @@ doctor_check_files() {
             doctor_info "$f: cannot check as this user (its directory is not readable)"
         fi
     done
-    [ -f "$CADGER_POLKIT_FILE" ] \
-        && doctor_ok "$CADGER_POLKIT_FILE (idle power-off + restart grant)" \
-        || doctor_info "$CADGER_POLKIT_FILE absent (idle power-off is disabled)"
+    # The same reasoning as above, and it bit for real: /etc/polkit-1/rules.d is
+    # drwxr-x--- root:polkitd on a stock system, so a plain user cannot even SEARCH it.
+    # '[ -f ]' then answers "no" for a rule that is sitting right there, and this check
+    # reported a machine with no power-off grant while it had one - a diagnostic crying
+    # wolf, which the header above says gets ignored. Only a check that could look gets
+    # to conclude anything; '-x' on the directory is exactly "can I stat a name in it".
+    if [ -f "$CADGER_POLKIT_FILE" ]; then
+        doctor_ok "$CADGER_POLKIT_FILE (idle power-off + restart grant)"
+    elif [ -x "$(dirname "$CADGER_POLKIT_FILE")" ]; then
+        doctor_info "$CADGER_POLKIT_FILE absent (idle power-off is disabled)"
+    else
+        doctor_skip "$CADGER_POLKIT_FILE: cannot check as this user (its directory is not searchable)"
+    fi
     # Wake-on-LAN: NetworkManager keeps it in the connection profile (no file at
     # all), the .link file is only the fallback for systems without NM.
     if [ -f "$CADGER_WOL_FALLBACK" ] && grep -q 'WakeOnLan=magic' "$CADGER_WOL_FALLBACK" 2>/dev/null; then

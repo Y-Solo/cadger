@@ -58,6 +58,39 @@ printf 'X=1\n' > "$T/env/cadger.env"
 out="$(doctor_check_files 2>&1)"
 assert_contains "$out" "[ OK ] $T/env/cadger.env" "present means present"
 
+# The polkit rule lives in /etc/polkit-1/rules.d, which is drwxr-x--- root:polkitd on a
+# stock system: a plain user cannot SEARCH it, so '[ -f ]' answers "no" for a rule that is
+# sitting right there. The doctor told the machine's owner "absent (idle power-off is
+# disabled)" on a machine that had the grant - it could not tell "gone" from "cannot look",
+# and sent them to worry about a power-off that worked. All three answers are pinned here.
+t_begin "a polkit rule it cannot search is not a rule that is missing"
+mkdir -p "$T/rules"
+CADGER_POLKIT_FILE="$T/rules/50-cadger.rules"
+export CADGER_POLKIT_FILE
+printf '// rendered rule\n' > "$CADGER_POLKIT_FILE"
+chmod 0000 "$T/rules"
+# Measured BEFORE restoring the mode: asked afterwards, the question answers itself.
+hidden=0
+if [ ! -e "$CADGER_POLKIT_FILE" ] && [ ! -x "$T/rules" ]; then hidden=1; fi
+out="$(doctor_check_files 2>&1)"
+chmod 0755 "$T/rules"
+if [ "$hidden" = 1 ]; then
+    assert_contains "$out" "cannot check as this user" "reported as uncheckable, honestly"
+    assert_not_contains "$out" "absent (idle power-off is disabled)" "and no wolf is cried"
+else
+    t_ok "this environment can stat through a 0000 directory (uid $(id -u)): nothing to assert"
+fi
+
+t_begin "a rule that really is absent is still reported"
+rm -f "$CADGER_POLKIT_FILE"
+out="$(doctor_check_files 2>&1)"
+assert_contains "$out" "absent (idle power-off is disabled)" "absent means absent"
+
+t_begin "and a rule that is there is reported present"
+printf '// rendered rule\n' > "$CADGER_POLKIT_FILE"
+out="$(doctor_check_files 2>&1)"
+assert_contains "$out" "$CADGER_POLKIT_FILE (idle power-off + restart grant)" "present means present"
+
 # The descriptors are written here with their flavour spelled out, so the verdict does not
 # depend on the host resolving a GPU flavour - the version of this test that copied
 # engines/llamacpp.conf passed on a gaming PC and failed on a CI runner with no GPU.
