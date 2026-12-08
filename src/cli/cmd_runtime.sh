@@ -34,12 +34,12 @@ cmd_config() {
     else
         echo "(no settings.conf yet)"
     fi
-    printf '\nfile: %s   (edit directly, or use: cadger set <idle|engine>)\n' "$CADGER_SETTINGS_CONF"
+    printf '\nfile: %s   (edit directly, or use: cadger set <idle|engine|context>)\n' "$CADGER_SETTINGS_CONF"
 }
 
-# The two settings a human changes without root. Each value is validated here (a
-# whole number of seconds, a known engine) and written with kv_set, so the file
-# keeps its comments, its mode and its group.
+# The settings a human changes without root. Each value is validated here (a whole
+# number of seconds, a known engine, a token count) and written with kv_set, so the
+# file keeps its comments, its mode and its group.
 cmd_set() {
     require_state_dir
     case "${1:-}" in
@@ -54,7 +54,35 @@ cmd_set() {
                 log_ok "idle timeout -> ${2}s (applies within a few seconds, no restart)"
             fi
             ;;
-        '')  cadger_die "usage: cadger set <engine|idle> ..." ;;
-        *)   cadger_die "unknown setting: $1 (engine, idle)" ;;
+        context) cmd_set_context "${2:-}" ;;
+        '')  cadger_die "usage: cadger set <engine|idle|context> ..." ;;
+        *)   cadger_die "unknown setting: $1 (engine, idle, context)" ;;
     esac
+}
+
+# The context window the engine is asked for. It lives in models.conf, not in
+# settings.conf: it belongs to the MODEL, and the descriptor hands it to the engine
+# while a model is being set up. So a change restarts the engine and re-runs that
+# setup - seconds, and no re-download. Nothing else is needed: the descriptor notices
+# that the context it is given is not the one the model was set up with, and drops the
+# recorded one so setup applies the new value. (Before that it did not, and a machine
+# asking for 256k quietly served 32k for good.)
+cmd_set_context() {
+    local arg="${1:-}" bare num
+    [ -n "$arg" ] || cadger_die "usage: cadger set context <tokens>   (e.g. 131072, or 128k)"
+    bare="$arg"
+    case "$bare" in *[kK]) bare="${bare%[kK]}" ;; esac
+    case "$bare" in ''|*[!0-9]*) cadger_die "the context is a token count: 131072, or 128k" ;; esac
+    num="$bare"
+    case "$arg" in *[kK]) num=$(( bare * 1024 )) ;; esac
+    # The engine's own bound (setup.py: 'takes 16 to 1048576 tokens'). The floor is
+    # set higher on purpose: a few thousand tokens cannot hold an agent's prompt, and
+    # the engine refuses an over-long prompt rather than truncating it.
+    if [ "$num" -lt 4096 ] || [ "$num" -gt 1048576 ]; then
+        cadger_die "the engine takes 4096 to 1048576 tokens of context, got $num"
+    fi
+    [ -f "$CADGER_MODELS_CONF" ] || cadger_die \
+        "no $CADGER_MODELS_CONF yet: choose a model first (cadger pull <model>)"
+    kv_set "$CADGER_MODELS_CONF" CONTEXT "$num" 0664
+    log_ok "context -> ${num} tokens (the engine restarts within seconds and re-runs the model's setup)"
 }

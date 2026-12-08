@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from . import proxy
-from .models import valid_file_name, valid_name, valid_vision
+from .models import valid_context, valid_file_name, valid_name, valid_vision
 
 log = logging.getLogger("ctrl.api")
 
@@ -133,7 +133,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {
             "object": "list",
             "engine": self.ctx.engine(),
-            "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", "")},
+            "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", ""),
+                       "context": cfg.get("CONTEXT", "")},
             "known": self.ctx.models.known(),
             "available": self.ctx.models.available(),
             "state": self.ctx.llm_state(),
@@ -180,16 +181,28 @@ class Handler(BaseHTTPRequestHandler):
             if vision is None:
                 self.send_error(400, "vision must be one of yes, no, gpu, cpu")
                 return
+        # The context window, optional: 'context': 262144 or 'context': "256k". It
+        # rides along with a selection because that is where the tuning lives, and it
+        # is what the descriptor hands the engine while it sets the model up.
+        context = data.get("context")
+        if context is not None:
+            context = valid_context(context)
+            if context is None:
+                self.send_error(400, "context must be 4096 to 1048576 tokens, as a "
+                                     "number or with a 'k' (e.g. 131072 or '128k')")
+                return
         try:
-            self.ctx.models.select(family, model, vision)
+            self.ctx.models.select(family, model, vision, context)
         except OSError as exc:
             log.warning("cannot write models.conf: %s", exc)
             self.send_error(500, "cannot write models.conf")
             return
         self.ctx.idle.touch()   # an accepted request rearms the timer
-        log.info("model selected -> %s/%s (vision=%s)", family, model, vision or "no")
+        cfg = self.ctx.models.read()
+        log.info("model selected -> %s/%s (vision=%s, context=%s)",
+                 family, model, vision or "no", cfg.get("CONTEXT", ""))
         self._json(200, {"ok": True, "family": family, "model": model,
-                         "vision": vision or "no"})
+                         "vision": vision or "no", "context": cfg.get("CONTEXT", "")})
 
     # --- dispatch -----------------------------------------------------------
     def _dispatch(self, method):

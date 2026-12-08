@@ -162,7 +162,7 @@ class ModelsRouteTests(ServerTestCase):
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["object"], "list")
-        self.assertEqual(data["active"], {"family": "", "model": ""})
+        self.assertEqual(data["active"], {"family": "", "model": "", "context": ""})
         self.assertEqual(data["known"], [])
         self.assertEqual(data["state"], "free")
 
@@ -193,7 +193,10 @@ class ModelsRouteTests(ServerTestCase):
                      headers={"Content-Type": "application/json"},
                      body=json.dumps({"family": "f", "model": "m"}).encode())
         _, _, body = self.request("GET", "/models")
-        self.assertEqual(json.loads(body)["active"], {"family": "f", "model": "m"})
+        # 'context' is the window in force; a switch that does not ask for one keeps
+        # the shipped default (_DEFAULTS in models.py).
+        self.assertEqual(json.loads(body)["active"],
+                         {"family": "f", "model": "m", "context": "256k"})
 
     def test_select_rejects_invalid_name(self):
         self.start()
@@ -372,6 +375,47 @@ class SelectFileModelTests(ServerTestCase):
         self.start()
         status, _, _ = self._select("qwen36", "UD-Q3_K_M")
         self.assertEqual(status, 200)
+
+
+class SelectContextTests(ServerTestCase):
+    """A selection may carry the context window, so a remote agent can set it too."""
+
+    def _select(self, **payload):
+        return self.request("POST", "/models/select", body=json.dumps(payload))
+
+    def test_a_context_lands_in_models_conf(self):
+        self.start()
+        status, _, body = self._select(family="qwen4", model="UD-IQ4_XS", context=262144)
+        self.assertEqual(200, status)
+        self.assertEqual("262144", json.loads(body)["context"])
+        with open(os.path.join(self.ctrl, "models.conf")) as fh:
+            self.assertIn("CONTEXT=262144", fh.read())
+
+    def test_a_k_suffix_is_accepted_and_stored_as_tokens(self):
+        self.start()
+        status, _, _ = self._select(family="qwen4", model="UD-IQ4_XS", context="128k")
+        self.assertEqual(200, status)
+        with open(os.path.join(self.ctrl, "models.conf")) as fh:
+            self.assertIn("CONTEXT=131072", fh.read())
+
+    def test_an_impossible_context_is_refused(self):
+        self.start()
+        for bad in (100, 1048577, "a lot"):
+            status, _, body = self._select(family="qwen4", model="UD-IQ4_XS", context=bad)
+            self.assertEqual(400, status, bad)
+            self.assertIn(b"4096 to 1048576", body)
+
+    def test_the_catalogue_reports_the_context_in_force(self):
+        self.start()
+        self._select(family="qwen4", model="UD-IQ4_XS", context=131072)
+        _, _, body = self.request("GET", "/models")
+        self.assertEqual("131072", json.loads(body)["active"]["context"])
+
+    def test_no_context_leaves_the_model_switch_alone(self):
+        self.start()
+        status, _, body = self._select(family="qwen4", model="UD-IQ4_XS")
+        self.assertEqual(200, status)
+        self.assertEqual("256k", json.loads(body)["context"])   # the shipped default
 
 
 if __name__ == "__main__":

@@ -55,6 +55,37 @@ def valid_file_name(name):
     return valid_name(name) and "/" not in (name or "")
 
 
+# The context window the engine is asked for, in tokens. setup.py enforces 16 to
+# 1048576; the floor here is higher on purpose, because the engine REFUSES an
+# over-long prompt instead of truncating it - a window that cannot hold a caller's
+# prompt is a hard failure for that caller, not a silent cut.
+_CONTEXT_MIN = 4096
+_CONTEXT_MAX = 1048576
+
+
+def valid_context(value):
+    """The token count of a context request, as int, or None if it is not usable.
+
+    Accepts 131072 and '128k' (the two spellings the descriptor understands).
+    None is the answer for 'nothing said' AND for 'not a value we accept'; the
+    caller decides which of those is an error.
+    """
+    if value is None:
+        return None
+    raw = str(value).strip().lower().replace("_", "")
+    if not raw:
+        return None
+    scale = 1
+    if raw.endswith("k"):
+        scale, raw = 1024, raw[:-1]
+    if not raw.isdigit():
+        return None
+    tokens = int(raw) * scale
+    if tokens < _CONTEXT_MIN or tokens > _CONTEXT_MAX:
+        return None
+    return tokens
+
+
 def parse(text):
     data = {}
     for line in text.splitlines():
@@ -158,10 +189,16 @@ class Models:
         except OSError:
             return []
 
-    def select(self, family, model, vision=None):
+    def select(self, family, model, vision=None, context=None):
         """Write FAMILY/MODEL, keeping tuning and every other key in the file.
 
         The caller has already validated the names; this method only writes.
+
+        `context` is the window the engine is asked for, in tokens. The descriptor
+        re-runs a model's setup when the context it is given differs from the one the
+        engine recorded, so setting it here takes effect at the next start - instead
+        of being silently outranked by the recorded config, which is how a machine
+        asking for 256k came to serve 32k.
 
         `vision` says whether the model about to be loaded should read pictures.
         A selection that says nothing means NO, and that default is deliberate: the
@@ -179,6 +216,8 @@ class Models:
         cfg["VISION"] = vision or "no"
         for key, value in _DEFAULTS.items():
             cfg.setdefault(key, value)
+        if context is not None:
+            cfg["CONTEXT"] = str(context)
         cfg.pop("REF", None)   # rewritten just below, in canonical position
         lines = ["# Managed by cadger - change with: cadger model <model>", "",
                  "REF=%s" % ref]

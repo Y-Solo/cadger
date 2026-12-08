@@ -40,6 +40,7 @@ Runtime:
   cadger status                 controller health + models (JSON)
   cadger config                 the runtime settings (engine, idle timeout)
   cadger set idle <seconds>     power off after N seconds idle (0 = never)
+  cadger set context <tokens>   the context window the engine is asked for (e.g. 128k)
   cadger doctor                 check the whole installation (--root, --fix)
   cadger logs                   follow the engine + controller log
   cadger restart                restart the engine and controller (needs root)

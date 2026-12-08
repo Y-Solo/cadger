@@ -4,7 +4,8 @@ import stat
 import tempfile
 import unittest
 
-from ctrl.models import Models, is_model_file, valid_file_name, valid_name, valid_vision
+from ctrl.models import (Models, is_model_file, valid_context, valid_file_name,
+                         valid_name, valid_vision)
 
 
 class ValidNameTests(unittest.TestCase):
@@ -176,3 +177,42 @@ class FileModelTests(unittest.TestCase):
         self.assertEqual(
             self.models.gguf_path("x.gguf"),
             os.path.join(os.path.dirname(self.models_path), "data", "gguf", "x.gguf"))
+
+
+class ValidContextTests(unittest.TestCase):
+    """The window an agent may ask for, in the two spellings the descriptor knows."""
+
+    def test_accepts_a_number_and_a_k_suffix(self):
+        for given, want in ((131072, 131072), ("131072", 131072), ("128k", 131072),
+                            ("256K", 262144), (" 32k ", 32768), (4096, 4096),
+                            (1048576, 1048576), ("1m", None)):
+            self.assertEqual(want, valid_context(given), repr(given))
+
+    def test_refuses_what_the_engine_cannot_honour(self):
+        # 16 is the engine's own floor; the controller's is higher on purpose, because
+        # the engine refuses an over-long prompt rather than truncating it - a window
+        # that cannot hold the caller's prompt is a hard failure, not a silent cut.
+        for bad in (None, "", "abc", "128k tokens", 0, -1, 100, 1048577, "1.5k", 1e9, True):
+            self.assertIsNone(valid_context(bad), repr(bad))
+
+
+class SelectContextTests(unittest.TestCase):
+    """A selection may carry the context, and it lands in models.conf."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="cadger-ctx-")
+        self.models = Models(os.path.join(self.dir, "models.conf"),
+                             os.path.join(self.dir, "known.list"))
+
+    def test_context_is_written_with_the_selection(self):
+        self.models.select("qwen4", "UD-IQ4_XS", context=262144)
+        self.assertEqual(self.models.read()["CONTEXT"], "262144")
+
+    def test_no_context_leaves_the_default_alone(self):
+        self.models.select("qwen4", "UD-IQ4_XS")
+        self.assertEqual(self.models.read()["CONTEXT"], "256k")   # the shipped default
+
+    def test_a_later_selection_keeps_the_context_it_was_given(self):
+        self.models.select("qwen4", "UD-IQ4_XS", context=131072)
+        self.models.select("qwen4", "UD-Q3_K_M")                  # a model switch
+        self.assertEqual(self.models.read()["CONTEXT"], "131072")
