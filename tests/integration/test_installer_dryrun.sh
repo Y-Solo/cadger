@@ -84,7 +84,10 @@ mkdir -p "$T2/state"
 printf 'REF=file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf\nFAMILY=file\nMODEL=Qwen3.6-35B-A3B-UD-IQ4_XS.gguf\n' > "$T2/state/models.conf"
 printf 'qwen36/UD-Q3_K_M\nfile:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf\n' > "$T2/state/known.list"
 out2="$(CADGER_STATE_DIR="$T2/state" CADGER_ROOT="$T2/root" ./install.sh --dry-run 2>&1)"
-assert_contains "$out2" 'active : file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf' "the selected reference is named"
+# A pattern, not a literal: the block's alignment is presentation, and pinning it made
+# this report a change in spacing as a change in meaning.
+assert_match 'active[[:space:]]*: file:Qwen3\.6-35B-A3B-UD-IQ4_XS\.gguf' "$out2" \
+    "the selected reference is named"
 # The announced idle timeout must be the machine's, not the shipped default: an agent
 # that reads "300 s" for a PC that switches off after 60 waits five times too long.
 printf 'ENGINE=polystrata\nIDLE_TIMEOUT=42\nPROXY_PORT=8081\n' > "$T2/state/settings.conf"

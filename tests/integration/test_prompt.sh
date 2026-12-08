@@ -23,7 +23,12 @@ t_begin "it prints the setup task, with what this PC holds"
 out="$(run)"
 assert_contains "$out" "SETUP TASK" "the task for the agent is there"
 assert_contains "$out" "LAN IP" "the block naming the machine is there"
-assert_contains "$out" "active : file:some-model.gguf" "and it names the model that is actually selected"
+# The reference, on the "active" line - matched as a PATTERN, not as a literal. The
+# column alignment of that block is presentation; pinning it meant this assertion
+# failed the day the block gained a third line, reporting a change in spacing as a
+# change in meaning.
+assert_match 'active[[:space:]]*: file:some-model\.gguf' "$out" \
+    "and it names the model that is actually selected"
 
 t_begin "the idle timeout it announces is the machine's, not the shipped default"
 # The port in the settings above points nowhere, so the controller probe fails on purpose:
