@@ -21,7 +21,7 @@ Description=cadger controller (API entry + login -> cut + power-off)
 [Container]
 ContainerName=cadger-controller
 Image=@@CONTROLLER_IMAGE@@
-EnvironmentFile=@@LLM_HOME@@/.config/cadger/cadger.env
+EnvironmentFile=@@ENV_FILE@@
 
 Network=host
 # Shared control dir (read-write): /ctrl/stop, models.conf, known.list, settings.conf

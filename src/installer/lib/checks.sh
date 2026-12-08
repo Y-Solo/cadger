@@ -181,13 +181,27 @@ installer_ensure_cdi() {  # installer_ensure_cdi DRIVER_VERSION
 # The network facts the installer needs: which interface carries the default
 # route, its address, and its MAC (for Wake-on-LAN and for the setup prompt).
 installer_detect_network() {
-    PC_IFACE="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
+    # Every probe is tolerant. 'ip' may be absent, and a machine with no default
+    # route has no address to report; under the installer's 'set -euo pipefail' a
+    # failing substitution would abort the whole run - a dry-run included - here,
+    # long before anything needs the answer.
+    PC_IFACE="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1 || true)"
     # shellcheck disable=SC2010  # a glob loop would be longer than this one-liner
-    [ -n "${PC_IFACE:-}" ] || PC_IFACE="$(ls /sys/class/net 2>/dev/null | grep -vE '^lo$' | head -1)"
-    PC_IP="$(ip -4 -o addr show dev "$PC_IFACE" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"
-    PC_MAC="$(cat "/sys/class/net/${PC_IFACE}/address" 2>/dev/null || true)"
-    [ -n "${PC_MAC:-}" ] || cadger_die "could not read the MAC address of interface ${PC_IFACE}"
-    log_step "Network: interface=${PC_IFACE} ip=${PC_IP:-?} mac=${PC_MAC}"
+    [ -n "${PC_IFACE:-}" ] || PC_IFACE="$(ls /sys/class/net 2>/dev/null | grep -vE '^lo$' | head -1 || true)"
+    PC_IP=""
+    if [ -n "${PC_IFACE:-}" ]; then
+        PC_IP="$(ip -4 -o addr show dev "$PC_IFACE" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || true)"
+    fi
+    PC_MAC=""
+    if [ -n "${PC_IFACE:-}" ]; then
+        PC_MAC="$(cat "/sys/class/net/${PC_IFACE}/address" 2>/dev/null || true)"
+    fi
+    log_step "Network: interface=${PC_IFACE:-?} ip=${PC_IP:-?} mac=${PC_MAC:-?}"
+    # A missing MAC is NOT fatal: detection changes nothing, and only the
+    # Wake-on-LAN step and the setup prompt need it. Aborting here would take a
+    # perfectly installable machine (offline, or no usable interface) down with it.
+    [ -n "${PC_MAC:-}" ] || log_warn \
+        "no interface and no MAC address found — Wake-on-LAN cannot be set up automatically"
 }
 
 # A machine that cannot be woken is a machine that has to be powered on by hand,
@@ -211,6 +225,10 @@ installer_setup_wol() {
     fi
     # Fallback (no NetworkManager, or it refused): the classic systemd-networkd
     # .link file. This one IS a host file, and the uninstaller removes it.
+    if [ -z "${PC_MAC:-}" ]; then
+        log_warn "no MAC address: cannot write the systemd-networkd Wake-on-LAN link"
+        return 0
+    fi
     if [ "${DRY_RUN:-0}" = 1 ]; then
         log_info "[dry-run] would write $CADGER_WOL_FALLBACK for $PC_MAC"
         return 0

@@ -81,6 +81,17 @@ installer_parse_args() {
         auto|polkit|none) : ;;
         *) cadger_die "--poweroff-backend must be auto, polkit or none" ;;
     esac
+    # Keep the engine this machine already runs. A re-install without --engine
+    # must not quietly switch it back to the shipped default: settings.conf is
+    # what a human may have changed with 'cadger set engine', and the write below
+    # (installer_write_settings) would otherwise overwrite it - and
+    # installer_set_model_ref would treat the change as an engine switch and
+    # replace the model reference as well.
+    if [ "$ENGINE_ARG_SET" = 0 ]; then
+        local deployed_engine
+        deployed_engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
+        if [ -n "$deployed_engine" ]; then ENGINE="$deployed_engine"; fi
+    fi
 }
 
 installer_banner() {
@@ -110,13 +121,16 @@ installer_intro() {
   On this machine it writes:
     - one polkit rule in /etc      (the only privilege grant: idle power-off)
     - three programs in /usr/local (the CLI, a root-only helper, an uninstaller)
-    - everything else in one directory: /var/lib/cadger
+    - the rest in one directory: /var/lib/cadger, plus a few files in the
+      service account's own home (its containers, their environment, the GPU's
+      CDI spec) and, only as a fallback, a Wake-on-LAN .link file in /etc
 
-  Wake-on-LAN is set on your existing NetworkManager profile, so no extra file is
-  created. Uninstalling puts all of it back.
+  Wake-on-LAN is set on your existing NetworkManager profile when there is one,
+  so usually no extra file is created. Uninstalling puts all of it back.
 
   It asks three things: which engine the AI runs, after how long of inactivity
-  the PC should power itself off. Both can be changed later, without root.
+  the PC should power itself off, and whether to download a model now. All of
+  them can be changed later, without root.
 TXT
     printf '\n'
 }

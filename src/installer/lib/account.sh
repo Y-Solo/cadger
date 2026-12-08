@@ -56,18 +56,29 @@ installer_ensure_account() {
 # end instead of letting the first command fail mysteriously.
 installer_ensure_group() {
     log_step "Human access (group '$CADGER_GROUP')"
-    getent group "$CADGER_GROUP" >/dev/null 2>&1 || run groupadd --system "$CADGER_GROUP"
+    if getent group "$CADGER_GROUP" >/dev/null 2>&1; then
+        log_ok "group '$CADGER_GROUP' already present (uninstall will leave it alone)"
+    else
+        run groupadd --system "$CADGER_GROUP"
+        CREATED_GROUP=1
+        log_ok "group '$CADGER_GROUP' created"
+    fi
     if [ -z "${CALLER:-}" ] || [ "$CALLER" = root ]; then
         log_warn "no SUDO_USER: skipping the per-user steps (CLI in ~/.local/bin, group membership)"
         return 0
     fi
     # Membership of 'cadger' is what lets the human manage models and settings;
     # 'systemd-journal' is what lets 'cadger logs' read the service account's
-    # journal without sudo. Both are additive and reversible.
+    # journal without sudo. Both are additive and reversible - but only the
+    # memberships cadger actually ADDED are recorded, so uninstall never revokes
+    # one the user already had.
     run usermod -aG "$CADGER_GROUP" "$CALLER"
     if ! id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal; then
-        run usermod -aG systemd-journal "$CALLER" || \
+        if run usermod -aG systemd-journal "$CALLER"; then
+            ADDED_JOURNAL=1
+        else
             log_warn "could not add $CALLER to 'systemd-journal': 'cadger logs' will need sudo"
+        fi
     fi
     log_ok "$CALLER added to '$CADGER_GROUP' and 'systemd-journal' (a re-login is needed)"
 }
@@ -112,6 +123,24 @@ installer_ensure_state() {
     # '.built' files next to them record what each built engine came from.
     run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" \
         "$SELF"/engines/*.conf "$CADGER_ENGINES_DIR/"
+    # 'install -d' applies -o/-g to the directory it is GIVEN, not to the parents
+    # it creates on the way: a deeper leaf left '~/.config' root-owned inside the
+    # account's own home, so a later 'mkdir -p ~/.config/<x>' as that user failed.
+    # Create the intermediate directories explicitly, owned by the account.
+    run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
+        "$CADGER_LLM_HOME/.config" "$CADGER_LLM_HOME/.config/containers"
+    # Record what this install CREATED (as opposed to adopted): the group, and a
+    # systemd-journal membership cadger added. Uninstall reads this file before it
+    # removes the state directory, and deletes only what is listed here.
+    if [ "${DRY_RUN:-0}" = 0 ]; then
+        : > "$CADGER_STATE_DIR/created"
+        if [ "${CREATED_GROUP:-0}" = 1 ]; then printf 'group\n' >> "$CADGER_STATE_DIR/created"; fi
+        if [ "${ADDED_JOURNAL:-0}" = 1 ]; then printf 'journal\n' >> "$CADGER_STATE_DIR/created"; fi
+        chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_STATE_DIR/created" 2>/dev/null || true
+        chmod 0664 "$CADGER_STATE_DIR/created" 2>/dev/null || true
+        # kv_set wrote models.conf as root; restore the owner 'install -o llm' gives.
+        chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_MODELS_CONF" 2>/dev/null || true
+    fi
     log_ok "models, settings, engine descriptors and the store are in place"
 }
 
@@ -155,6 +184,10 @@ installer_set_model_ref() {  # installer_set_model_ref REF
     kv_set "$CADGER_MODELS_CONF" REF "$ref" 0664
     kv_set "$CADGER_MODELS_CONF" FAMILY "$family" 0664
     kv_set "$CADGER_MODELS_CONF" MODEL "$model" 0664
+    # kv_set writes through mktemp AS ROOT, so the file ends up root:cadger while
+    # every file created with 'install -o llm' is llm:cadger. Same content, but
+    # make the ownership uniform so a human reading the store sees one owner.
+    chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_MODELS_CONF" 2>/dev/null || true
 }
 
 # The runtime settings the human can change without root. settings.conf is their
@@ -167,6 +200,8 @@ installer_write_settings() {
     [ -n "${IDLE_TIMEOUT_ARG:-}" ] && kv_set "$CADGER_SETTINGS_CONF" IDLE_TIMEOUT "$IDLE_TIMEOUT_ARG" 0664
     chgrp "$CADGER_GROUP" "$CADGER_SETTINGS_CONF" 2>/dev/null || true
     chmod 0664 "$CADGER_SETTINGS_CONF" 2>/dev/null || true
+    # kv_set runs as root; restore the owner 'install -o llm' would have given it.
+    chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_SETTINGS_CONF" 2>/dev/null || true
     log_ok "settings: engine=$ENGINE port=$PROXY_PORT idle=${IDLE_TIMEOUT_ARG:-$IDLE_TIMEOUT}s"
 }
 
@@ -178,7 +213,12 @@ installer_write_settings() {
 installer_read_env_config() {
     local env_file="$SELF/config/cadger.env"
     [ -r "$env_file" ] || cadger_die "the package is incomplete: $env_file is missing"
-    PROXY_PORT="$CADGER_PROXY_PORT_DEFAULT"
+    # The DEPLOYED settings.conf wins: PROXY_PORT is a setting a human may have
+    # changed without root, and a re-install must not silently put the shipped
+    # default back - the CLI would then look for a port nothing listens on.
+    local deployed_port
+    deployed_port="$(kv_get "$CADGER_SETTINGS_CONF" PROXY_PORT 2>/dev/null || true)"
+    PROXY_PORT="${deployed_port:-$CADGER_PROXY_PORT_DEFAULT}"
     IDLE_TIMEOUT="$CADGER_IDLE_TIMEOUT_DEFAULT"
     LLM_PORT="$(sed -n 's/^LLM_PORT=//p' "$env_file" | tail -1)"; LLM_PORT="${LLM_PORT:-$CADGER_LLM_PORT_DEFAULT}"
     log_step "API port $PROXY_PORT (settings.conf), engine port $LLM_PORT, idle timeout ${IDLE_TIMEOUT}s"

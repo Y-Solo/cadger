@@ -203,7 +203,9 @@ installer_install_polkit() {
         return 0
     fi
     log_step "Privilege grant (polkit)"
-    if [ ! -d /etc/polkit-1/rules.d ]; then
+    # Test the directory we are about to write into, which honours CADGER_ROOT,
+    # not the host's /etc (a rooted/test install was judged by the host's layout).
+    if [ ! -d "$(dirname "$CADGER_POLKIT_FILE")" ]; then
         log_warn "polkit is not installed on this system."
         log_warn "Without it, the idle power-off cannot work. Install polkit, or re-run with --poweroff-backend=none."
         return 0

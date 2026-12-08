@@ -38,8 +38,10 @@ ENGINE=llamacpp        # which engine the background session runs
 ENGINE_ARG_SET=0       # 1 when --engine was given (then it is not asked)
 ENGINE_REF_ARG=""      # --engine-ref: source ref of an engine built from source
 ENGINE_IMAGE_OVERRIDE=""  # --engine-image
-POWEROFF_BACKEND=auto  # auto | polkit | none
+POWEROFF_BACKEND=auto  # auto = install the polkit rule; none = skip it (idle power-off off)
 CALLER="${SUDO_USER:-}"  # the human who invoked sudo, if any
+CREATED_GROUP=0        # 1 when this install created the 'cadger' group (uninstall removes it only then)
+ADDED_JOURNAL=0        # 1 when this install added SUDO_USER to 'systemd-journal' (same rule)
 
 # Source the parts, in MANIFEST order (comments and blank lines ignored). A missing
 # part is fatal here rather than at some later step: an incomplete package must not

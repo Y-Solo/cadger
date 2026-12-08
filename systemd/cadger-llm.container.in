@@ -22,7 +22,7 @@ Wants=network-online.target cadger-controller.service
 [Container]
 ContainerName=cadger-llm
 Image=@@LLM_IMAGE@@
-EnvironmentFile=@@LLM_HOME@@/.config/cadger/cadger.env
+EnvironmentFile=@@ENV_FILE@@
 
 # NVIDIA GPU via CDI
 AddDevice=nvidia.com/gpu=all
@@ -31,7 +31,7 @@ AddDevice=nvidia.com/gpu=all
 # engine's OWN port, declared by its descriptor (PORT=) and passed to it by the
 # supervisor; the one on the left is the host side, from LLM_PORT. They are two
 # different numbers for two different namespaces, and this line is where they meet.
-PublishPort=127.0.0.1:8080:8080
+PublishPort=127.0.0.1:@@LLM_PORT@@:8080
 
 # Model store (writable) + shared control dir (read-only: /ctrl/stop, models.conf).
 # The store lives inside the shared dir (<state>/data) so that it can be listed
