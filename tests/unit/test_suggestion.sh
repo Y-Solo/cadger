@@ -84,20 +84,18 @@ assert_eq yes "$MODEL_CHOICE" "--download-model downloads without asking"
 MODEL_CHOICE=no; MODEL_CHOICE_ARG=no; ANSWER_ALL=0
 installer_ask_model >/dev/null 2>&1
 assert_eq no "$MODEL_CHOICE" "--no-download-model downloads nothing"
-# No terminal: the question must take its default instead of blocking a script.
-if command -v setsid >/dev/null 2>&1; then
-    MODEL_CHOICE=no; MODEL_CHOICE_ARG=""; ANSWER_ALL=0
-    # ui.sh MUST be sourced here: installer_ask_model calls ui_confirm, and without it
-    # the call failed with "command not found" and the branch was skipped — so the
-    # assertion passed even though the no-TTY default was never exercised.
-    setsid sh -c ". src/shell/log.sh; . src/shell/paths.sh; . src/shell/engine.sh; . src/shell/ui.sh; \
-                   CADGER_DESCRIPTORS_DIR='$CADGER_DESCRIPTORS_DIR'; . src/installer/lib/model.sh; \
-                   ENGINE=llamacpp; ANSWER_ALL=0; MODEL_CHOICE_ARG=; installer_ask_model >&2; \
-                   printf '%s' \"\$MODEL_CHOICE\"" > "$T/noTTY" 2>/dev/null
-    assert_eq no "$(cat "$T/noTTY")" "no terminal: the question takes its default and does not block"
-else
-    t_ok "setsid absent: the no-terminal case was not exercised"
-fi
+# No terminal to ask on must NOT be taken as 'yes' — that was a 17 GB download the
+# human never agreed to. ui_tty_available() is forced to "no terminal" here rather than
+# relying on setsid, because a CI runner can still have a /dev/tty in the subshell. The
+# probe runs under bash -c, not sh -c: ui.sh is BASH (arrays) and dash cannot even parse
+# it, so a 'sh -c' sourcing ui.sh died before it printed anything.
+MODEL_CHOICE=no; MODEL_CHOICE_ARG=""; ANSWER_ALL=0
+no_tty_out="$(bash -c ". src/shell/log.sh; . src/shell/paths.sh; . src/shell/engine.sh; . src/shell/ui.sh
+    ui_tty_available() { return 1; }
+    CADGER_DESCRIPTORS_DIR='$CADGER_DESCRIPTORS_DIR'; . src/installer/lib/model.sh
+    ENGINE=llamacpp; ANSWER_ALL=0; MODEL_CHOICE_ARG=; installer_ask_model >&2
+    printf '%s' \"\$MODEL_CHOICE\"" 2>/dev/null)"
+assert_eq no "$no_tty_out" "no terminal: the model question does not download without being asked"
 
 if [ "${CADGER_TEST_NETWORK:-0}" = 1 ]; then
     t_begin "the suggested URL really serves that file (network)"
