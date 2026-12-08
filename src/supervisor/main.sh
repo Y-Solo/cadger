@@ -2,10 +2,11 @@
 # src/supervisor/main.sh — the main loop. The LAST part of MANIFEST, so it runs
 # after every function above is defined.
 #
-# This is PID 1 of the engine container (podman --init reaps the engine's
-# grandchildren and forwards signals, so we do not need tini). It exits with the
-# engine's own code when the engine dies by itself, which is what the unit's
-# Restart=on-failure acts on.
+# This is the container's MAIN process - not PID 1: the quadlet runs podman with
+# --init, so PID 1 is podman's tiny init (catatonit), which reaps the engine's
+# grandchildren and forwards the TERM below to us. That is exactly why the trap
+# matters. It exits with the engine's own code when the engine dies by itself, which
+# is what the unit's Restart=on-failure acts on.
 # =============================================================================
 # shellcheck shell=sh
 set -u
@@ -28,7 +29,14 @@ command -v awk >/dev/null 2>&1 || cadger_warn "no 'awk' in this image: the engin
 
 wait_stale_flags
 cadger_log "supervising engine=$ENGINE (ctrl=$CADGER_CTRL store=$CADGER_STORE poll=${CADGER_POLL}s stop-grace=${CADGER_STOP_GRACE}s)"
-start_engine
+# Only start when nothing is asking for the GPU. wait_stale_flags returns after 30s
+# WITH the flag still set (a stale stop/try flag), and starting anyway then made the
+# loop stop the engine on its very next iteration - loading a multi-gigabyte model
+# for nothing. A flag left by a crash is still cleared by the controller; until then
+# the engine stays parked.
+if ! held; then
+    start_engine
+fi
 LAST=$(conf_snapshot)
 
 # A container stop sends SIGTERM to PID 1. Without this trap the default action kills

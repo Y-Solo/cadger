@@ -115,19 +115,19 @@ kill_engine() {
     command kill -s "$KE_SIG" "$CHILD" 2>/dev/null
 }
 
-# stop_engine — give the GPU back. TERM to the WHOLE PROCESS GROUP first, then a
+# stop_engine — give the GPU back. TERM to the ENGINE'S PROCESS TREE first, then a
 # BOUNDED wait: an engine that ignores TERM (a stuck CUDA context, a wedged server)
 # must not freeze the supervisor, or the LLM would never come back and the GPU
 # would stay held. After CADGER_STOP_GRACE seconds it is KILLed, and which one
 # worked is logged so the journal says why a stop was slow.
 #
-# Why the process GROUP and not just the child: an engine's CMD is a shell line, and
-# the shell that runs it does not always exec its last command (dash does not,
-# depending on the line). The real server is then a CHILD of our child, and killing
-# the direct child alone leaves that orphan RUNNING — holding the GPU's VRAM —
-# while this supervisor believes the engine is stopped. Job control (set -m, see
-# main.sh) gives every background job its own process group, and a negative pid
-# reaches every process the engine started.
+# Why the whole TREE and not just the child: an engine's CMD is a shell line, and the
+# shell that runs it does not always exec its last command (dash does not, depending
+# on the line). The real server is then a CHILD of our child, and killing the direct
+# child alone leaves that orphan RUNNING — holding the GPU's VRAM — while this
+# supervisor believes the engine is stopped. There is NO job control and NO
+# process-group signal here (see engine_descendants for why): the tree is read from
+# ps and every pid in that snapshot is signalled directly.
 stop_engine() {
     [ -n "$CHILD" ] || return 0
     cadger_log "the GPU is needed elsewhere -> stopping engine=$ENGINE (pid $CHILD)"
@@ -136,7 +136,6 @@ stop_engine() {
     # re-parented and unreachable from $CHILD. This list is what the escalation and
     # the liveness test both use.
     KE_TREE="$(engine_descendants "$CHILD")"
-    # The plain pid is the fallback for the case where job control is unavailable.
     kill_engine TERM
     i=0
     while [ "$i" -lt "$CADGER_STOP_GRACE" ] && tree_alive "$KE_TREE"; do

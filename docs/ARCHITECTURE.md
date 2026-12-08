@@ -127,8 +127,9 @@ two cut flags, checked by the supervisor in its loop.
   `PowerOff`, `systemctl` as fallback, with bounded backoff on failure). `0` disables
   automatic power-off.
 - **Boot.** Both flags are cleared at controller start, and the supervisor waits up
-  to 30 seconds for a stale flag before starting the engine anyway. A flag left by a
-  crash never holds the GPU forever.
+  to 30 seconds for a stale flag, leaving the engine **parked** while one is still
+  set — the controller clears it the moment the machine is free. A flag left by a
+  crash never makes the engine hold the GPU.
 
 ## What is written on the host, and by whom
 

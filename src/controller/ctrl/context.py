@@ -3,7 +3,7 @@
 Passing one object keeps the request handler free of globals, which is what lets
 the tests mount the real server against a temporary control directory and a fake
 upstream without patching module attributes. It also holds the idle clock: only
-an accepted request calls touch(), so a rejected one (401/403/413) cannot keep
+an accepted request calls touch(), so a rejected one (400/411/413) cannot keep
 the box alive.
 """
 import threading

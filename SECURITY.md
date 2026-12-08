@@ -108,9 +108,9 @@ compromise, not a hardening, and it should be read that way:
   uninstaller). It also adds the human to the `cadger` and `systemd-journal` groups.
 - **The one privilege grant** is a single file,
   `/etc/polkit-1/rules.d/50-cadger.rules`. It authorizes exactly two things:
-  1. the `llm` account may **power off / reboot** the machine (it has no physical
-     session, so `login1` refuses it otherwise) — this is what makes the idle
-     power-off possible;
+  1. the `llm` account may **power off** the machine (it has no physical session,
+     so `login1` refuses it otherwise) — this is what makes the idle power-off
+     possible. cadger never reboots the host;
   2. members of the `cadger` group may **start / stop / restart exactly the two
      cadger units** (`cadger-llm.service`, `cadger-controller.service`) — the unit
      name and the verb are checked *in the rule*, for no other unit and no other
