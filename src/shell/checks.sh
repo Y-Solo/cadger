@@ -272,6 +272,23 @@ doctor_check_settings() {
         ''|*[!0-9]*) doctor_warn "IDLE_TIMEOUT='$idle' is not a whole number (the controller would use its default)" ;;
         *)           doctor_ok "idle power-off after ${idle}s$([ "$idle" = 0 ] && echo ' (disabled)')" ;;
     esac
+    # The machine's OWN power management, which competes with ours. GNOME suspends
+    # an idle desktop; cadger powers the machine off when nobody is at the keyboard.
+    # When both exist it is not a draw: a suspend parks the engine with the GPU still
+    # loaded, and a handful of them in a row is how an NVIDIA display comes back
+    # black — the machine is alive, the compositor is not. Say it once, where the
+    # idle timeout is already being discussed.
+    if command -v gsettings >/dev/null 2>&1; then
+        local desk
+        desk="$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true)"
+        case "$desk" in
+            suspend|hibernate|"'suspend'"|"'hibernate'")
+                doctor_warn "this desktop suspends the machine when idle ('sleep-inactive-ac-type' is $desk) — the engine is parked mid-flight and the display may not survive the resume"
+                doctor_hint "let cadger own the idle policy instead:  gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'"
+                ;;
+            *) : ;;
+        esac
+    fi
     engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"
     doctor_ok "engine: ${engine:-llamacpp (default)}"
     port="$(api_port)"

@@ -99,8 +99,20 @@ Note that a setting applied now may only take effect for real at the **next boot
 **Symptom.** Nobody is logged in and no request arrives, but the machine stays on
 past `IDLE_TIMEOUT`.
 
-**Likely cause.** The polkit rule is missing (so the `llm` account may not power off),
-or the idle timeout is misconfigured, or it is disabled.
+**Likely cause.** One of four, in the order worth checking:
+
+1. **the polkit rule is missing** — the `llm` account may not power off at all;
+2. **the rule is installed but polkitd ignored it: it does not parse.** polkitd skips a
+   malformed rule file *in silence*, which takes every grant in the file down with it.
+   This is not hypothetical: the shipped rule was invalid for six releases, and the
+   symptom was exactly this one;
+3. **the rule is valid but does not grant the action logind picked.** logind chooses by
+   what stands in the way, so a rule granting `power-off` alone is refused on any machine
+   with more than one session (`power-off-multiple-sessions` — the service account's own
+   lingering session counts) or with any inhibitor registered
+   (`power-off-ignore-inhibit` — a logged-in GNOME desktop always holds one). The refusal
+   is not interactive: it just fails;
+4. **the idle timeout is misconfigured, or disabled.**
 
 **Diagnose.**
 ```bash
@@ -109,10 +121,19 @@ cadger doctor                    # section 6 (settings) and section 3 (the polki
 ls /etc/polkit-1/rules.d/50-cadger.rules
 journalctl _SYSTEMD_USER_UNIT=cadger-controller.service | grep -i power
 ```
+The controller names the reason it was refused:
+```bash
+journalctl _SYSTEMD_USER_UNIT=cadger-controller.service | grep -i 'power-off attempt failed'
+```
+`Access denied … requires interactive authentication` is the polkit refusal; a message
+about **ignoring inhibitors** means the rule is there but too narrow (cause 3).
+
 If `settings.conf` shows `IDLE_TIMEOUT=0`, automatic power-off is disabled by
 configuration. If the polkit file is absent, re-run `sudo ./install.sh`; if polkit
 itself is not installed, the idle power-off cannot work at all and the installer
-warned you so at install time.
+warned you so at install time. In every polkit case the fix is the same: **re-install**.
+The current rule grants the three actions above, and the test suite now parses it, so a
+rule that polkitd would ignore cannot be shipped again.
 
 ## 6. `cadger try` fails
 
@@ -169,6 +190,41 @@ If it is missing, add it and **log out and back in**:
 sudo usermod -aG systemd-journal "$USER"
 ```
 Until then, either re-login or follow the journal directly with `sudo journalctl`.
+
+## 9. The screens came back black after a suspend
+
+**Symptom.** The machine went to sleep. Coming back, the displays stayed black. The
+machine may well answer on the network, and the keyboard may even be handled.
+
+**First, the thing worth knowing.** The machine is usually **fine**. Type
+`Ctrl+Alt+F3`: if a text console appears, the kernel and every service have been
+running the whole time and only the graphical session was lost. From there
+`systemctl restart gdm` gets your display back — no hard reset, no risk to the disk.
+
+**Likely cause.** The machine was suspended by the **desktop's own idle policy** while
+the engine still held the GPU — and it happened more than once. Five cycles in one
+afternoon was enough here. This is a conflict, not a coincidence: cadger is designed to
+**power the machine off** when nobody is at the keyboard, and a desktop that suspends on
+idle gets there first. Powering off is the safe outcome (a powered-off machine has no
+GPU state to restore); a suspend with a loaded model has a lot to lose, and on some
+NVIDIA systems the display driver does not survive it.
+
+**Diagnose.**
+```bash
+systemd-inhibit --list                       # who is inhibiting sleep right now
+journalctl -b -1 | grep -E 'PM: suspend entry|Failed to allocate NVKMS'
+journalctl -b -1 | grep -c 'Cursor update failed'
+```
+The NVKMS allocation failure, followed by the compositor's cursor errors, is the
+fingerprint.
+
+**Fix.** Let cadger own the idle policy:
+```bash
+gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
+```
+`cadger doctor` says so in section 6 while it is left on. And check section 5 of this
+document: a machine that never powers itself off is what lets the suspend happen at all
+— the two are usually one bug wearing two costumes.
 
 ## Still stuck?
 
