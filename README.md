@@ -184,11 +184,17 @@ How the agent talks to the PC:
   effect. A key the supervisor would refuse — not a shell name, `PATH`, `LD_*`,
   `CADGER_*`, or one that names the model — is refused here too, all or nothing, so a
   setting that is accepted is a setting that lands.
-- **`/config`** and **`/settings`** are the *engine's own* routes, relayed: `GET /config`
-  lists the settings it accepts and what they mean, `POST /config {"set":{…}}` changes
-  them (checked against that list, backed up, kept across starts), and `/settings` holds
-  the sampling defaults every client gets. Read `GET /config` before writing: the engine's
-  vocabulary is not anyone else's.
+- **`/engine/settings`** is the *engine's own* settings view, relayed: `GET` lists the
+  settings it accepts, with what each means; `POST {"set":{…}}` changes them (checked
+  against that list, backed up, kept across starts). It is **not** `/config` — that path
+  answers cadger's own three keys (`idle_timeout`, `proxy_port`, `auth`), and two things
+  called `/config` is a name collision a caller should not have to discover. The engine's
+  `/settings` (the sampling defaults every client gets) is reachable as itself.
+- cadger **presets nothing** about how a model runs. `models.conf` carries no context
+  window and no KV format until somebody asks for one, and the descriptors then pass no
+  tuning flag at all: the engine's own recorded setup stands. `GET /models` reports an
+  empty `active.context` when nobody has chosen one, which is the honest answer — the
+  engine's choice, not cadger's.
 - The response header **`X-LLM-State`** is `free` when no human is on the PC (the
   LLM is loading or serving) and `busy` when a human is at the keyboard with their screen
 unlocked (the LLM is

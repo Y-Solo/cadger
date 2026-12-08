@@ -195,11 +195,11 @@ class ModelsRouteTests(ServerTestCase):
                      headers={"Content-Type": "application/json"},
                      body=json.dumps({"family": "f", "model": "m"}).encode())
         _, _, body = self.request("GET", "/models")
-        # 'context' is the window in force; a switch that does not ask for one keeps
-        # the shipped default (_DEFAULTS in models.py) - written as a number, because
-        # an engine that reads it as one must not be handed "256k".
+        # 'context' is the window in force; a switch that does not ask for one leaves it
+        # to the ENGINE - cadger presets nothing - so the field is empty rather than a
+        # number cadger invented.
         self.assertEqual(json.loads(body)["active"],
-                         {"family": "f", "model": "m", "context": "262144"})
+                         {"family": "f", "model": "m", "context": ""})
 
     def test_select_rejects_invalid_name(self):
         self.start()
@@ -418,7 +418,7 @@ class SelectContextTests(ServerTestCase):
         self.start()
         status, _, body = self._select(family="qwen4", model="UD-IQ4_XS")
         self.assertEqual(200, status)
-        self.assertEqual("262144", json.loads(body)["context"])   # the shipped default
+        self.assertEqual("", json.loads(body)["context"])   # nothing preset: the engine decides
 
     def test_a_setting_alone_keeps_the_model(self):
         """An agent asked for a bigger window must not have to name the model."""
@@ -489,6 +489,24 @@ class EngineRouteTests(ServerTestCase):
         status, _, body = self.select(family="qwen4", model="UD-IQ4_XS", context=262144)
         self.assertEqual(400, status)
         self.assertIn(b"LLAMA_ARG_CTX_SIZE", body)
+
+    def test_the_engines_settings_are_reached_under_the_engines_name(self):
+        """GET /config is CADGER's; the engine's own list answers under /engine/settings.
+
+        The two shared a name, and a document that sent a caller to GET /config for the
+        engine's settings sent it to cadger's answer instead - from which it concluded the
+        engine could not be configured at all, and said so with confidence.
+        """
+        self.start()
+        _, _, body = self.request("GET", "/config")
+        self.assertEqual(sorted(json.loads(body)), ["auth", "idle_timeout", "proxy_port"])
+        status, _, body = self.request("GET", "/engine/settings")
+        self.assertEqual(200, status)
+        self.assertEqual(json.loads(body)["path"], "/config")   # the ENGINE was asked
+        status, _, body = self.request("POST", "/engine/settings",
+                                       body=json.dumps({"set": {"truncate_middle": True}}))
+        self.assertEqual(200, status)
+        self.assertEqual(json.loads(body)["path"], "/config")   # and so was a write
 
     def test_the_engine_surface_is_shown(self):
         self.useState()

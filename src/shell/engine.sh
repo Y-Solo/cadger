@@ -162,14 +162,13 @@ render_vars_for() {  # render_vars_for ENGINE REF
     case "$ref" in
         file:*) R_NAME="${ref#file:}"; R_PATH="/data/gguf/$R_NAME" ;;
     esac
-    # Tuning: read from models.conf, with defaults that are valid for every
-    # engine. KV defaults to q8_0: on the strata-poly families it halves the
-    # attention cache's VRAM with bit-identical answers, and it is one of the
-    # formats upstream actually accepts (q4_0 was silently ignored and the
-    # engine ran fp16, the most expensive one).
-    R_CONTEXT="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"; R_CONTEXT="${R_CONTEXT:-262144}"
-    R_KV="$(kv_get "$CADGER_MODELS_CONF" KV)";           R_KV="${R_KV:-q8_0}"
-    R_VISION="$(kv_get "$CADGER_MODELS_CONF" VISION)";   R_VISION="${R_VISION:-off}"
+    # Tuning: read from models.conf - and NOTHING is substituted when it is absent. A
+    # default here would be cadger deciding how the model runs, and it would win over the
+    # engine's own choice without anybody asking for it. Empty means the descriptor passes
+    # no tuning flag at all, and the engine's recorded setup stands.
+    R_CONTEXT="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"
+    R_KV="$(kv_get "$CADGER_MODELS_CONF" KV)"
+    R_VISION="$(kv_get "$CADGER_MODELS_CONF" VISION)"
     R_STORE=/data
     R_PORT="$(engine_get "$engine" PORT)"; R_PORT="${R_PORT:-$CADGER_LLM_PORT_DEFAULT}"
     R_GGUF="$(engine_get "$engine" SHARED_GGUF)"

@@ -21,14 +21,19 @@ _FILE_MODE = 0o664
 
 # Keys written first, in this order, so the file reads the same everywhere.
 _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
-# q8_0, not q4_0: upstream REFUSES q4_0 for these families and silently runs fp16
-# instead - the exact bug the shell side already documents and avoids. An API
-# selection (the remote agent) must not reintroduce it.
-# A NUMBER, not Strata's "256k": the file is read by engines that take a number as it
-# stands (llama.cpp's LLAMA_ARG_CTX_SIZE, set through /engine/env), and the descriptors
-# that understand the "k" spelling decode either form. Writing the number here is what
-# keeps one models.conf honest for every engine.
-_DEFAULTS = {"CONTEXT": "262144", "KV": "q8_0", "VISION": "no"}
+# (The rule that used to live here as a DEFAULT - q8_0, not q4_0, which upstream REFUSES
+# for these families and silently runs as fp16 - is documentation only now, in
+# docs/Q8_KV.md. cadger presets no KV format, and nothing refuses one a person types: the
+# trap is written down, not pre-empted. Anything else here would be a comment claiming a
+# guard that does not exist.)
+# NOTHING is preset, on purpose. A selection used to write a context window and a KV
+# quantisation as defaults; both are choices about how the model RUNS, and the engine's
+# own default is the right answer until somebody asks for another one - through POST
+# /models/select, 'cadger set context', POST /engine/flags, or the engine's own settings.
+# cadger's job is to say what is IN FORCE (GET /models, GET /engine), not to decide it.
+# The one thing a selection does write is VISION: not a preference but an invariant, and
+# select() explains why.
+_DEFAULTS = {}
 
 # What VISION may say, in the engine's own vocabulary: 'yes' loads its picture
 # reader, 'gpu'/'cpu' also say where that reader runs, 'no' leaves images unread.
@@ -253,12 +258,21 @@ class Models:
         self._rewrite(cfg, ref)
 
     def _rewrite(self, cfg, ref):
-        """Write models.conf in its canonical order, keeping hand-added keys."""
+        """Write models.conf in its canonical order, keeping hand-added keys.
+
+        A preferred key with NOTHING in it is left out rather than written as 'CONTEXT=':
+        an empty line reads as a setting that exists and says nothing, and the point of a
+        file cadger writes is that every line on it was chosen by somebody. The renderers
+        treat an absent key and an empty one the same way, so the engines do not care; a
+        human reading the file does.
+        """
         cfg.pop("REF", None)   # rewritten here, in canonical position
         lines = ["# Managed by cadger - change with: cadger model <model>", "",
                  "REF=%s" % ref]
         for key in _PREFERRED:
-            lines.append("%s=%s" % (key, cfg.pop(key, "")))
+            value = cfg.pop(key, "")
+            if value != "":
+                lines.append("%s=%s" % (key, value))
         for key in sorted(cfg):   # anything hand-added survives a switch
             lines.append("%s=%s" % (key, cfg[key]))
         write_atomic(self._models, "\n".join(lines) + "\n")

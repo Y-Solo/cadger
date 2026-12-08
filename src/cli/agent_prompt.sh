@@ -165,13 +165,23 @@ Target machine ("the PC"):
                      option writes NOTHING. The engine takes them up at its NEXT start,
                      and GET ${api}/engine shows the tail of its log - which is where that
                      start says why if it fails.
-  Its own settings : GET ${api}/config       <- the engine's OWN settings: the keys it
-                     accepts, their domain, and what each means. POST ${api}/config
-                     {"set":{"key":value}} changes them: checked against that list, backed
-                     up, and kept across starts. Read GET /config FIRST - a key invented
-                     from another program's vocabulary is a 400 that names nothing.
+  Its own settings : GET ${api}/engine/settings   <- the engine's OWN settings: the keys
+                     it accepts, their domain, and what each means. POST
+                     ${api}/engine/settings {"set":{"key":value}} changes them: checked
+                     against that list, backed up, and kept across starts. Read the GET
+                     FIRST - a key invented from another program's vocabulary is a 400
+                     that names nothing. NOT GET /config: that path is CADGER's own three
+                     settings (idle_timeout, proxy_port, auth), and two things called
+                     /config is where an agent before you went looking and came back
+                     reporting that the engine could not be configured at all.
                      (Both need the engine awake: while a human is at the keyboard the
                      engine's own routes answer 503, the same as everything else.)
+  Nothing preset   : cadger sets NOTHING about how a model runs - no context window, no KV
+                     format, no GPU layers. The engine's own defaults stand until you ask
+                     for another value, and GET ${api}/models reports an empty context when
+                     nobody has chosen one. That is deliberate: this machine is YOURS to
+                     tune, so you get an engine nobody has second-guessed and an API that
+                     tells you what is in force instead of what somebody hoped.
 
   REGISTER ME IN YOUR CONFIG so I appear in your model picker. This is the documented
   "Named Custom Provider" shape (~/.hermes/config.yaml, under providers:):

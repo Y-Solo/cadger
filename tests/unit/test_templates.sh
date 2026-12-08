@@ -125,8 +125,10 @@ for ph in $sup_ph; do
         *) t_ok "the supervisor renders $ph (the CLI does not need it)" ;;
     esac
 done
-assert_eq 'q8_0' "$(sed -n 's/^KV=//p' config/models.conf | tail -1)" \
-    "KV defaults to q8_0 (q4_0 is refused upstream and silently became fp16)"
+assert_eq '' "$(sed -n 's/^KV=//p' config/models.conf | tail -1)" \
+    "no KV format is shipped: cadger presets nothing, the engine's own stands"
+assert_eq '' "$(sed -n 's/^CONTEXT=//p' config/models.conf | tail -1)" "and no window either"
+assert_eq '' "$(sed -n 's/^VISION=//p' config/models.conf | tail -1)" "and no picture setting"
 assert_not_contains "$(cat config/models.conf)" 'mooch' "no trace of the old name"
 # 'assert_not_contains' matches LITERALLY, so the anchored needle '^MOOCH' could never
 # occur and this always passed. Ask grep for the anchored pattern instead.

@@ -89,12 +89,14 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(cfg["FAMILY"], "meta-llama")
         self.assertEqual(cfg["MODEL"], "Llama-3-8B")
         self.assertEqual(cfg["REF"], "meta-llama/Llama-3-8B")
-        self.assertEqual(cfg["CONTEXT"], "262144")   # defaults applied, as a number
-        # KV TOO, and it is the one that matters: the documented default is q8_0, while
-        # q4_0 makes these families fall back to fp16 upstream - silently. Asserting
-        # CONTEXT alone let the controller reintroduce exactly that bug for every model
-        # selected through the API.
-        self.assertEqual(cfg["KV"], "q8_0")
+        # And NOTHING ELSE: a selection names a model, it does not decide how it runs. A
+        # context or a KV quantisation written here would be cadger's opinion standing in
+        # for the engine's own default, which is exactly what this API must not do.
+        self.assertNotIn("CONTEXT", cfg)
+        self.assertNotIn("KV", cfg)
+        # VISION is the exception, and it is not a preference: a 'yes' left over from a
+        # previous family would meet a text-only model and cost a refused start.
+        self.assertEqual(cfg["VISION"], "no")
         self.assertEqual(self.store.known(), ["meta-llama/Llama-3-8B"])
 
     def test_a_name_cannot_walk_up_a_directory(self):
@@ -210,7 +212,9 @@ class SelectContextTests(unittest.TestCase):
 
     def test_no_context_leaves_the_default_alone(self):
         self.models.select("qwen4", "UD-IQ4_XS")
-        self.assertEqual(self.models.read()["CONTEXT"], "262144")   # the shipped default
+        # There IS no shipped default: cadger presets nothing, so the engine's own window
+        # stands until somebody asks for another one.
+        self.assertNotIn("CONTEXT", self.models.read())
 
     def test_a_later_selection_keeps_the_context_it_was_given(self):
         self.models.select("qwen4", "UD-IQ4_XS", context=131072)

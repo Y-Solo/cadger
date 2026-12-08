@@ -313,6 +313,24 @@ class Handler(BaseHTTPRequestHandler):
                          "note": "the engine takes this up at its next start; GET /engine "
                                  "carries the tail of its log if that start fails"})
 
+    def _engine_settings(self):
+        """The engine's OWN settings view, under a name that cannot collide.
+
+        The engine answers /config for the settings it accepts; cadger answers /config for
+        its own three (idle_timeout, proxy_port, auth). Two /configs is one too many, and
+        the collision is not theoretical: a document that said "read GET /config" sent a
+        real agent to cadger's answer, and it concluded the engine could not be configured
+        at all. So the engine's own list is reached HERE, where the name says whose it is.
+
+        It is the engine's route, relayed: GET lists the keys with their domain and their
+        meaning, POST {"set": {...}} changes them - checked against that list, backed up,
+        and kept across starts, in the same store POST /engine/flags writes. A browser page
+        of another origin is refused, and the body must be JSON, exactly as at the engine.
+        """
+        query = urlsplit(self.path).query
+        self.path = "/config" + (("?" + query) if query else "")
+        return proxy.forward(self, self.ctx)
+
     def _select_model(self):
         raw = self.read_body()
         if raw is None:
@@ -440,6 +458,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._set_engine_env()
         if method == "POST" and normalized == "/engine/flags":
             return self._set_engine_flags()
+        # The engine answers /config for ITS settings; cadger answers /config for its own
+        # three. Two /configs is one too many, so the engine's is reached under /engine/.
+        if method in ("GET", "POST") and normalized == "/engine/settings":
+            return self._engine_settings()
         if method == "POST" and normalized == "/models/select":
             return self._select_model()
         return proxy.forward(self, self.ctx)

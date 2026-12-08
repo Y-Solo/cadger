@@ -59,11 +59,16 @@ render_vars_for demo "file:model.gguf"
 assert_eq "model.gguf" "$(render '{name}')" "{name}"
 assert_eq "/data/gguf/model.gguf" "$(render '{path}')" "{path}"
 
-t_begin "KV defaults to q8_0 when models.conf says nothing"
-# The documented default was defeated by a stale KV=q4_0 in models.conf; upstream
-# refuses q4_0 for these families and silently ran fp16 (the most expensive one).
-assert_eq "q8_0" "$(render '{kv}')" "default KV"
-assert_eq "off" "$(render '{vision}')" "default VISION"
+t_begin "no tuning in models.conf: nothing is substituted"
+# A value cadger invented here would be cadger deciding how the model runs, and it would
+# outrank the engine's own recorded setup without anybody asking for it. The q8_0 rule
+# that used to BE that default is now documentation only (docs/Q8_KV.md): nothing refuses
+# a q4_0 a person types, cadger simply never writes one.
+assert_eq "" "$(render '{kv}')" "no KV format is invented"
+assert_eq "" "$(render '{vision}')" "no picture setting is invented"
+printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\n' > "$CADGER_STATE_DIR/models.conf"
+render_vars_for demo "demo/QUANT-X"
+assert_eq "" "$(render '{context}')" "and no window either: the engine's own setup stands"
 
 t_begin "engine_image pins the vendor flavor"
 keys="$(gpu_flavor_keys demo)"
