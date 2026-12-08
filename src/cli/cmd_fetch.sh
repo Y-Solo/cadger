@@ -282,7 +282,27 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     # Remember it. 'known' is the list a remote agent is offered, and a file you just
     # fetched is a model you have: without this the agent is shown a model list that
     # omits the only thing on disk.
-    add_known "file:$base"
+    #
+    # Only what a client could actually SELECT, though. Two shapes of .gguf live in
+    # this folder without being a model of their own, and registering them was how a
+    # projector and a fragment ended up in a remote agent's list of models:
+    #   * a picture reader ("mmproj-*.gguf") is loaded BESIDE a model, never instead
+    #     of one - offered as a model, it is a choice that cannot start;
+    #   * the parts of a split model ("...-00002-of-00002.gguf"): the set is selected
+    #     through its FIRST part, and the others follow it.
+    case "$base" in
+        *[Mm][Mm][Pp][Rr][Oo][Jj]*)
+            log_info "not offered as a model: a picture reader is loaded beside one, never instead of one" ;;
+        *-of-*.gguf)
+            part="${base%-of-*}"; part="${part##*-}"; part="${part#"${part%%[!0]*}"}"
+            if [ "$part" = 1 ]; then
+                add_known "file:$base"
+            else
+                log_info "not offered on its own: part $part of a split model is selected through its first part"
+            fi ;;
+        *)
+            add_known "file:$base" ;;
+    esac
 
     printf 'done: %s (%s)\n' "$base" "$(du -h "$dest" | cut -f1)"
     printf 'run it:  cadger try --engine %s file:%s\n' \

@@ -56,6 +56,26 @@ assert_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'file:model.gguf' "the f
 N_RANGES="$(grep -c 206 "$T/log")"
 assert_eq '3' "$N_RANGES" "three range requests were made (one per part)"
 
+t_begin "a picture reader is not offered as a model"
+# 'known' is what a remote agent is shown, and a reader is not a model: it is loaded
+# BESIDE one. Offering it hands a client a choice that cannot start, and nothing
+# checked this - the only assertion lived in a unit test that grepped the SOURCE
+# TEXT for the call, so the call could sit behind any branch and still pass.
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name mmproj-BF16.gguf --parts 3 --sha256 "$SRC_SHA" > "$T/out5" 2>&1
+assert_status 0 $? "the reader is fetched"
+assert_file "$CADGER_STATE_DIR/data/gguf/mmproj-BF16.gguf" "and it lands in the store"
+assert_not_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'mmproj-BF16.gguf' \
+    "but it is NOT registered as a model"
+
+t_begin "only the first part of a split model is offered"
+# The parts arrive out of order on purpose: the second one first, so a rule that only
+# looked at the first fetch would pass by luck.
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name Big-00002-of-00002.gguf --parts 3 --sha256 "$SRC_SHA" > "$T/out6" 2>&1
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name Big-00001-of-00002.gguf --parts 3 --sha256 "$SRC_SHA" > "$T/out7" 2>&1
+known="$(cat "$CADGER_STATE_DIR/known.list")"
+assert_contains "$known" 'file:Big-00001-of-00002.gguf' "the first part is offered"
+assert_not_contains "$known" 'file:Big-00002-of-00002.gguf' "the rest are implied, not offered"
+
 t_begin "a wrong checksum is refused, and nothing is installed"
 # A distinct name: the good file from the previous test must survive, because the
 # next test needs it to check the 'already fetched' shortcut.
