@@ -50,9 +50,11 @@ EOF
 # single variable whose value is all the others, and the engine reads nonsense
 # like "--context '256k KV=q4_0 VISION=off'". Priority is last-wins: descriptor,
 # then your saved extra settings, then --env, so an override always overrides.
-# An associative array is used instead of sorting the file afterwards: a value is
-# allowed to contain spaces and a '=' (an engine setting often is a mini command
-# line), so it must be carried verbatim.
+# An associative array is used instead of sorting the file afterwards: a value may
+# contain a '=' and (for engine.env and --env) spaces; it must be carried verbatim.
+# The descriptor's own KEY=VALUE list, by contrast, is SPACE-SEPARATED - a value in
+# a descriptor may therefore not contain a space. For a setting whose value has one,
+# use engine.env ('cadger arg') or --env: both are read line by line and kept whole.
 try_write_env() {  # try_write_env ENVFILE
     local file="$1" key value pair k
     local -a order=()
@@ -155,9 +157,9 @@ cmd_try() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --stop|-s)   stop=1; shift ;;
-            --engine)    engine="${2:-}"; shift 2 ;;
+            --engine)    [ $# -ge 2 ] || cadger_die "--engine needs a value"; engine="$2"; shift 2 ;;
             --engine=*)  engine="${1#*=}"; shift ;;
-            --env)       TRY_ENV_OVERRIDES+=("${2:-}"); shift 2 ;;
+            --env)       [ $# -ge 2 ] || cadger_die "--env needs a value"; TRY_ENV_OVERRIDES+=("$2"); shift 2 ;;
             --env=*)     TRY_ENV_OVERRIDES+=("${1#*=}"); shift ;;
             -h|--help)   try_usage; return 0 ;;
             --)          shift; break ;;
@@ -219,7 +221,12 @@ cmd_try() {
 
     local home; home="$HOME"
     TRY_UNITFILE_HOME="$home/.config"
-    TRY_UNITFILE="$TRY_UNITFILE_HOME/containers/systemd/$CADGER_TRY_UNIT.container"
+    # The file is named <CONTAINER>.container, and it generates <CONTAINER>.service -
+    # which is what $CADGER_TRY_UNIT names. Naming it "$CADGER_TRY_UNIT.container"
+    # ("cadger-try.service.container") made the generator emit "cadger-try.service.service",
+    # so "systemctl --user start cadger-try.service" found nothing: the unit was written
+    # and could never start.
+    TRY_UNITFILE="$TRY_UNITFILE_HOME/containers/systemd/$CADGER_TRY_CONTAINER.container"
     TRY_ENVFILE="$TRY_UNITFILE_HOME/cadger/try.env"
 
     # Nothing else creates ~/.config/cadger for the human — the installer only makes the
