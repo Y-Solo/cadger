@@ -62,9 +62,11 @@ LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(l
    human is logged in, or a `cadger try` holds the GPU). A client can always tell
    busy from free.
 
-`tests/integration` exercises this path with a fake upstream; a bug in the
-documented interface is meant to show up in `cadger status`, which calls the same
-endpoints the remote client does.
+The relay path is exercised by the controller's own Python suite
+(`src/controller/tests/`, which mounts the real server against a fake upstream);
+the shell `tests/integration` suite covers the CLI. A bug in the documented
+interface is meant to show up in `cadger status`, which calls the same endpoints
+the remote client does.
 
 ## The path of a model change
 

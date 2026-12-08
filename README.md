@@ -215,9 +215,8 @@ cadger arg KEY=VALUE           # add or replace one setting
 cadger arg -KEY                # remove one
 ```
 
-The names are the engine's own — `STRATA_SET`, `KV`, `DRAFTING`, `PARALLEL` for
-the Strata/PolyStrata engines; `LLAMA_ARG_*` for llama.cpp — and your lines win
-over the descriptor's tuning.
+The names are the engine's own — `LLAMA_ARG_*` for llama.cpp; `CONTEXT`, `KV`,
+`VISION`, `TUNE` for PolyStrata — and your lines win over the descriptor's tuning.
 
 ## Models
 
@@ -296,7 +295,7 @@ in your own storage.
 
 ```bash
 cadger status                  # controller health + models (JSON)
-cadger config                  # the runtime settings (engine, idle timeout, clients)
+cadger config                  # the runtime settings (engine, idle timeout, port)
 cadger set idle <seconds>      # power off after N seconds idle (0 = never)
 cadger set engine <name>       # the engine the background session uses
 cadger doctor                  # check the whole installation

@@ -20,9 +20,9 @@ removed by the uninstaller.
 ## What it listens on
 
 - The only network listener is the controller, on the LAN, bound to **`PROXY_PORT`**
-  (`8081` by default in `config/cadger.env`; the effective value lives in
-  `settings.conf`). It binds `0.0.0.0` **on purpose**: the container runs with
-  `Network=host`, and this is the socket the LAN uses.
+  (`8081` by default; the value lives in `settings.conf`). It binds `0.0.0.0` **on
+  purpose**: the container runs with `Network=host`, and this is the socket the LAN
+  uses.
 - **There is no client authentication.** Any host that can reach `PROXY_PORT` is served:
   no address list, no token, no header. That is a decision, not an oversight, and it was
   paid for: the address allowlist this used to enforce refused a client whose DHCP lease

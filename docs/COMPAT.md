@@ -51,7 +51,9 @@ warnings rather than hard stops:
 The service account needs a subuid/subgid range for rootless podman to map
 container identities. The installer checks for it and warns with the `usermod`
 command to add one; it does not edit `/etc/subuid` itself. The diagnostic
-(`cadger doctor`) fails loudly if the range is missing.
+(`cadger doctor`) fails loudly if the **subuid** range is missing, and warns if
+only the **subgid** range is (subuids are what rootless podman needs to start;
+subgids matter less).
 
 ### Helpful
 
