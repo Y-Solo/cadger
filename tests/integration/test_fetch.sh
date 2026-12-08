@@ -104,4 +104,21 @@ assert_ne 0 $? "fetch failed loudly instead of producing a corrupt file"
 assert_no_file "$CADGER_STATE_DIR/data/gguf/nr.gguf" "nothing was installed"
 assert_contains "$(cat "$T/out3")" 'ignores range requests' "the reason is the mirror, and it is named"
 
+t_begin "a source that publishes no hash is fetched, and says so (no abort)"
+# A mirror or plain file server with no ETag: there is nothing to verify against, and
+# the fetch must SAY that rather than die. An empty remote_sha used to return non-zero
+# and abort the whole run under 'set -e', so this path - promised in the README - was
+# unreachable for exactly the sources that need it.
+kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null
+start_server "$T/log4" --no-etag || { echo "the no-etag server did not start"; exit 1; }
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name nohash.gguf --parts 3 > "$T/out8" 2>&1
+assert_status 0 $? "fetch succeeded without a published hash"
+assert_contains "$(cat "$T/out8")" 'no hash was published' "it said the file was not verified"
+assert_file "$CADGER_STATE_DIR/data/gguf/nohash.gguf" "and the file landed"
+if cmp -s "$T/payload.bin" "$CADGER_STATE_DIR/data/gguf/nohash.gguf"; then
+    t_ok "byte-for-byte, indistinguishable from a verified fetch"
+else
+    t_fail "byte-for-byte, indistinguishable from a verified fetch"
+fi
+
 t_summary

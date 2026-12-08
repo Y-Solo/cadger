@@ -89,6 +89,9 @@ try_write_env() {  # try_write_env ENVFILE
         key="${pair%%=*}"
         case "$key" in [A-Za-z_]*) ;; *) cadger_die "not a setting name: $key" ;; esac
         case "$key" in *[!A-Za-z0-9_]*) cadger_die "not a setting name: $key" ;; esac
+        # A newline would inject a second KEY=VALUE line into the generated
+        # EnvironmentFile. 'cadger arg' already refuses this; the two must agree.
+        case "${pair#*=}" in *$'\n'*|*$'\r'*) cadger_die "a value may not contain a newline" ;; esac
         [ -n "${vals[$key]+set}" ] || order+=("$key")
         vals[$key]="${pair#*=}"
     done
@@ -210,13 +213,19 @@ cmd_try() {
     E_GPU="$(engine_get "$engine" GPU_QUADLET)"
     [ -n "$E_GPU" ] || E_GPU='AddDevice=nvidia.com/gpu=all'
     TRY_PORT="${CADGER_TRY_PORT:-$CADGER_TRY_PORT_DEFAULT}"
-    TRY_KEY="cadger-try-local"
+    # A fresh key per run, as the comment on try_write_env promises: a constant would
+    # be a shared secret between every test instance ever started on the machine.
+    TRY_KEY="cadger-try-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 
     local home; home="$HOME"
     TRY_UNITFILE_HOME="$home/.config"
     TRY_UNITFILE="$TRY_UNITFILE_HOME/containers/systemd/$CADGER_TRY_UNIT.container"
     TRY_ENVFILE="$TRY_UNITFILE_HOME/cadger/try.env"
 
+    # Nothing else creates ~/.config/cadger for the human — the installer only makes the
+    # SERVICE account's copy — so 'write_atomic' failed with "cannot write in
+    # .../.config/cadger" on the very first 'cadger try'.
+    mkdir -p "$(dirname "$TRY_ENVFILE")"
     try_write_env "$TRY_ENVFILE"
     try_write_unit
     systemctl --user daemon-reload 2>/dev/null || true

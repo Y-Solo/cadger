@@ -7,10 +7,12 @@ test may have. This server serves one file from memory and answers Range request
 the way a CDN does, so the parts loop, the resume path and the checksum check are
 exercised for real.
 
-    rangeserver.py FILE PORT LOGFILE [--no-range]
+    rangeserver.py FILE PORT LOGFILE [--no-range] [--no-etag]
 
 --no-range mimics the mirrors that ignore Range and answer 200 with the whole
 body: cadger must detect that and refuse to stitch the bytes together.
+--no-etag mimics a source that publishes no content hash (no ETag header), so the
+fetch has nothing to verify against and must say so rather than abort.
 Each request appends one line to LOGFILE: "<range header or '-'><TAB><status>".
 """
 import http.server
@@ -20,6 +22,7 @@ import threading
 
 path, port, logfile = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 NO_RANGE = "--no-range" in sys.argv[4:]
+NO_ETAG = "--no-etag" in sys.argv[4:]
 with open(path, "rb") as fh:
     BODY = fh.read()
 
@@ -38,7 +41,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._log(self.headers.get("Range"), 200)
         self.send_response(200)
         self.send_header("Content-Length", str(len(BODY)))
-        self.send_header("ETag", '"%s"' % ("0" * 64))
+        if not NO_ETAG:
+            self.send_header("ETag", '"%s"' % ("0" * 64))
         self.end_headers()
 
     def do_GET(self):

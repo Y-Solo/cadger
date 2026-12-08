@@ -87,7 +87,16 @@ write_models_conf() {  # write_models_conf REF
 
 add_known() {  # add_known REF — the list of models already asked for
     [ -e "$CADGER_KNOWN_LIST" ] || : > "$CADGER_KNOWN_LIST"
-    grep -qxF "$1" "$CADGER_KNOWN_LIST" 2>/dev/null || printf '%s\n' "$1" >> "$CADGER_KNOWN_LIST"
+    grep -qxF "$1" "$CADGER_KNOWN_LIST" 2>/dev/null && return 0
+    # Atomic, like every other write to this file (the controller rewrites it with a
+    # temp+rename): a plain '>>' could be read half-written, and a concurrent
+    # controller rewrite would drop the appended line.
+    local tmp; tmp="$(mktemp "$CADGER_STATE_DIR/.cadger.tmp.XXXXXX")" || return 0
+    cat "$CADGER_KNOWN_LIST" > "$tmp" 2>/dev/null || :
+    printf '%s\n' "$1" >> "$tmp"
+    chgrp --reference="$CADGER_KNOWN_LIST" "$tmp" 2>/dev/null || :
+    chmod --reference="$CADGER_KNOWN_LIST" "$tmp" 2>/dev/null || :
+    mv -f "$tmp" "$CADGER_KNOWN_LIST"
 }
 
 # forget_known NAME - drop the references pointing at a model that is gone. Both
@@ -97,7 +106,7 @@ add_known() {  # add_known REF — the list of models already asked for
 forget_known() {
     local name="$1" line tmp
     [ -e "$CADGER_KNOWN_LIST" ] || return 0
-    tmp="$(mktemp)" || return 0
+    tmp="$(mktemp "$CADGER_STATE_DIR/.cadger.tmp.XXXXXX")" || return 0
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         # The reference as a caller wrote it ("nope/x", "family/model") is remembered by
@@ -108,8 +117,11 @@ forget_known() {
         esac
         printf '%s\n' "$line"
     done < "$CADGER_KNOWN_LIST" > "$tmp"
-    cat "$tmp" > "$CADGER_KNOWN_LIST"
-    rm -f "$tmp"
+    # Atomic replace, not a truncating in-place write: 'cat tmp > file' exposes a
+    # half-written file to the controller, and drops a reference it appended meanwhile.
+    chgrp --reference="$CADGER_KNOWN_LIST" "$tmp" 2>/dev/null || :
+    chmod --reference="$CADGER_KNOWN_LIST" "$tmp" 2>/dev/null || :
+    mv -f "$tmp" "$CADGER_KNOWN_LIST"
 }
 
 cmd_pull() {

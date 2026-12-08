@@ -68,9 +68,15 @@ fetch_remote_sha256() {  # fetch_remote_sha256 URL
     etag="$(curl -sIL -m 30 "$url" 2>/dev/null \
             | awk 'BEGIN{IGNORECASE=1}/^etag:/{v=$2} END{gsub(/[\r"]/,"",v); sub(/^W\//,"",v); print v}')"
     case "$etag" in
-        *[!0-9a-fA-F]*) : ;;
-        *) [ "${#etag}" -eq 64 ] && printf '%s' "$etag" ;;
+        ''|*[!0-9a-fA-F]*) return 0 ;;   # nothing usable: say so by printing nothing
     esac
+    if [ "${#etag}" -eq 64 ]; then printf '%s' "$etag"; fi
+    # ALWAYS return 0. This function's answer is "a hash, or nothing", and it is called
+    # as 'remote_sha="$(fetch_remote_sha256 …)"': an empty answer is not a failure, but a
+    # non-zero status from that assignment killed the whole fetch under 'set -e' — so the
+    # documented "no published hash, so nothing was verified" path was unreachable, and
+    # every source without a 64-hex ETag (ModelScope, a plain file server) aborted instead.
+    return 0
 }
 
 # The size of the file. A mirror that answers a HEAD without a length (ModelScope
@@ -193,7 +199,10 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     # The part folder is named after the file AND its size, and is deliberately
     # NOT shared between files: adopting another file's parts would look like
     # progress and then fail the size check at the end.
-    local tmp="$CADGER_GGUF_DIR/.fetch.$base.$size"
+    # Named after the file, its size AND the part count: repartitioning a resumed
+    # download (a different --parts) would otherwise reuse parts sliced at other
+    # offsets and stitch wrong bytes that only the final checksum would catch.
+    local tmp="$CADGER_GGUF_DIR/.fetch.$base.$size.$parts"
     mkdir -p "$tmp" || cadger_die "cannot write in $CADGER_GGUF_DIR"
     # A leftover attempt file can only come from a killed run: it is not a part,
     # it is scratch, so it is removed before starting.

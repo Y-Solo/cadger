@@ -28,7 +28,9 @@ cmd_config() {
     printf 'ENGINE=%s\n' "$engine"
     printf 'PROXY_PORT=%s\n' "$(api_port)"
     if [ -r "$CADGER_SETTINGS_CONF" ]; then
-        grep -v '^ENGINE=' "$CADGER_SETTINGS_CONF" | grep -v '^PROXY_PORT='
+        # '|| true': a settings.conf holding ONLY ENGINE= and PROXY_PORT= would make
+        # the second grep return 1 and, under pipefail, abort a read-only report.
+        grep -v '^ENGINE=' "$CADGER_SETTINGS_CONF" | grep -v '^PROXY_PORT=' || true
     else
         echo "(no settings.conf yet)"
     fi

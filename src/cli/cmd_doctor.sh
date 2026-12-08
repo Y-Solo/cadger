@@ -49,7 +49,7 @@ doctor_fix() {
                 # The RAW value, like the installer writes it (installer/lib/checks.sh):
                 # the readers compare it with nvidia-smi, so a kv_set call here stored
                 # '550.54.14=0644' and made every later check disagree with itself.
-                printf '%s\n' "$drv" > "$CADGER_STATE_DIR/gpu.driver"
+                printf '%s\n' "$drv" | write_atomic "$CADGER_STATE_DIR/gpu.driver" 0664
                 chgrp "$CADGER_GROUP" "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null || true
                 log_ok "CDI specification regenerated for driver ${drv:-unknown} (in the service account's home)"
                 fixed=1
@@ -103,7 +103,14 @@ cmd_doctor() {
     done
     if [ "${DOCTOR_WANT_FIX:-0}" = 1 ]; then
         DRY_RUN="${DRY_RUN:-0}" doctor_fix
-        return $?
+        # When it was not root, doctor_fix re-execs through the helper (so this point is
+        # only reached as root). Run the SAME read-only pass the helper runs, so '--fix'
+        # reports the state AFTER the repair on both paths, as TROUBLESHOOTING says.
+        trap - ERR
+        doctor_run_all
+        local rcfix=0
+        doctor_summary || rcfix=$?
+        return "$rcfix"
     fi
     if [ "${DOCTOR_WANT_ROOT:-0}" = 1 ] && ! doctor_have_root; then
         exec_admin doctor
