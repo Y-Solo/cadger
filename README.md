@@ -1,30 +1,13 @@
 # CADGER
 
-> **Cadges A Desktop's GPU, Engine Rests.**
-
-Your gaming PC, moonlighting as a local AI server. Woken on demand, serving only while
-you are away, and gone the instant you sit down to play.
+<p align="center"><img src="docs/img/banner.svg" width="820" alt="CADGER — Cadges A Desktop's GPU, Engine Rests. Your gaming PC, moonlighting as a local AI server."></p>
 
 CADGER turns the machine already under your desk into an on-demand LLM server: roused
 by a Wake-on-LAN magic packet, serving over your LAN while nobody is using the PC,
 yielding the GPU the moment you log in, and powering itself off again once it is idle
 and empty. **Nothing is ever installed into the distribution's `/usr`.**
 
-```
-   your agent (always on)             your gaming PC (off, and content to be)
-        │                                   │
-        │  (1) magic packet                 │  boot → two rootless services
-        └──────────────────────────────────▶│    · cadger-controller (the LAN socket)
-        │                                   │    · cadger-llm        (the GPU, sealed)
-        │  (2) POST /v1/...                 │  the engine loads its model
-        ├──────────────────────────────────▶│
-        │  (3) tokens stream back ◀─────────┤  serving, while /ctrl/stop is absent
-        │                                   │
-        │                                   │  (4) you log in  → engine stops, GPU is yours
-        │                                   │  (5) you log out → engine starts again
-        │                                   │  (6) nobody home, nothing asked → power off
-        └───────────────────────────────────└─▶ back to "off"
-```
+<p align="center"><img src="docs/img/cycle.svg" width="100%" alt="The cadger cycle: your agent wakes the gaming PC with a magic packet, sends OpenAI requests, and streams tokens back; when you log in the engine stops and the GPU is yours, when you log out it comes back on its own, and once nobody is logged in and nothing is asked the PC powers itself off."></p>
 
 **Jump to:** [The idea](#the-idea) · [How it works](#how-it-works) · [Install](#install) ·
 [Meet your agent](#meet-your-agent) · [Engines](#engines) · [Models](#models) ·
@@ -330,6 +313,8 @@ no token to leak or rotate. That is deliberate: cadger assumes a network you tru
 never meant to be on the internet. Your network is the boundary. If you ever need it from
 outside, put it behind a VPN rather than inventing a secret.
 
+<p align="center"><img src="docs/img/isolation.svg" width="100%" alt="The controller is the only surface exposed on the LAN; the engine container is sealed — no system bus, no home directory, read-only root file system, listening on 127.0.0.1:8080 only — and the LAN has no direct path to it."></p>
+
 The engine runs sealed — no system bus, `DropCapability=ALL`, `NoNewPrivileges`, a
 read-only root filesystem, one writable volume — and its only view of the control
 directory is read-only. A human at the keyboard forces the GPU back with a plain flag
@@ -342,6 +327,8 @@ The full model — every grant, and how to verify a release — is in
 ## What it touches on your machine
 
 Everything CADGER writes, so that "reversible" is a claim you can check against a table.
+
+<p align="center"><img src="docs/img/footprint.svg" width="100%" alt="What cadger writes: three programs in /usr/local, one state directory /var/lib/cadger, the service account's home, and one polkit rule. Your distribution is untouched, and sudo ./uninstall.sh removes it all."></p>
 
 | Path | Written by | Purpose | To remove |
 |---|---|---|---|

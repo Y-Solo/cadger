@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-label="Isolation: only the controller is exposed on the LAN; the engine is sealed, with no path to it from the network">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+    </pattern>
+    <marker id="cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22d3ee"/>
+    </marker>
+    <marker id="emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#34d399"/>
+    </marker>
+    <marker id="violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#a78bfa"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="540" rx="14" fill="#020617"/>
+  <rect width="960" height="540" rx="14" fill="url(#grid)"/>
+
+  <text x="40" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#e2e8f0">One door, and a sealed room behind it</text>
+
+  <rect x="40" y="90" width="210" height="130" rx="8" fill="#0f172a" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="58" y="116" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#22d3ee">your LAN</text>
+  <text x="58" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">your agent, your laptop,</text>
+  <text x="58" y="155" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">anything you trust</text>
+  <text x="58" y="182" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">no token to leak, no list</text>
+  <text x="58" y="197" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">to keep: the network is</text>
+  <text x="58" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">the boundary</text>
+
+  <line x1="250" y1="155" x2="306" y2="155" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#cyan)"/>
+  <text x="278" y="148" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#22d3ee">LAN</text>
+
+  <rect x="310" y="90" width="230" height="130" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
+  <text x="328" y="116" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#34d399">cadger-controller</text>
+  <text x="328" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">the only reachable surface</text>
+  <text x="328" y="155" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">the API · the relays</text>
+  <text x="328" y="182" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">wired to the system bus,</text>
+  <text x="328" y="197" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">because reading sessions</text>
+  <text x="328" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">and powering off require it</text>
+
+  <rect x="620" y="90" width="310" height="380" rx="12" fill="#0b1120" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="640" y="116" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#fb7185">sealed</text>
+  <text x="640" y="136" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">what the LLM container cannot do</text>
+  <text x="640" y="166" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">✗  reach the system bus</text>
+  <text x="640" y="190" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">✗  see your home directory</text>
+  <text x="640" y="214" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">✗  write to /ctrl (read-only)</text>
+  <text x="640" y="238" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">✗  be reached from the LAN</text>
+
+  <line x1="636" y1="270" x2="914" y2="270" stroke="#1e293b" stroke-width="1"/>
+  <text x="640" y="298" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">DropCapability=ALL</text>
+  <text x="640" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">NoNewPrivileges=true</text>
+  <text x="640" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">root file system: read-only</text>
+  <text x="640" y="346" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">one writable volume: the store</text>
+  <text x="640" y="374" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">listens on 127.0.0.1:8080</text>
+  <text x="640" y="392" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">so the LAN has nothing to aim there</text>
+  <text x="640" y="424" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#a78bfa">reads /ctrl — and cannot write it</text>
+  <text x="640" y="440" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#64748b">the controller owns every write</text>
+
+  <line x1="596" y1="110" x2="616" y2="110" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="3,3"/>
+  <line x1="600" y1="106" x2="612" y2="114" stroke="#fb7185" stroke-width="2"/>
+  <line x1="612" y1="106" x2="600" y2="114" stroke="#fb7185" stroke-width="2"/>
+
+  <line x1="425" y1="224" x2="425" y2="376" stroke="#34d399" stroke-width="1.5" marker-end="url(#emerald)"/>
+  <text x="437" y="300" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#34d399">relays tokens</text>
+
+  <rect x="310" y="390" width="230" height="80" rx="8" fill="#0f172a" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="328" y="416" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#a78bfa">/ctrl</text>
+  <text x="328" y="438" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">plain files and one flag:</text>
+  <text x="328" y="453" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" fill="#94a3b8">the whole coupling</text>
+
+  <line x1="544" y1="430" x2="614" y2="430" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#violet)"/>
+
+  <text x="40" y="504" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#64748b">Privilege on the host is one polkit rule — the idle power-off, and restarting cadger's own two units — plus one</text>
+  <text x="40" y="520" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#64748b">root-owned helper that is not on PATH.</text>
+</svg>

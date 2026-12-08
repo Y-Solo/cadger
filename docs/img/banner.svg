@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" role="img" aria-label="CADGER — your gaming PC, moonlighting as a local AI server">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="960" height="240" rx="14" fill="#020617"/>
+  <rect width="960" height="240" rx="14" fill="url(#grid)"/>
+  <circle cx="880" cy="60" r="120" fill="url(#glow)"/>
+
+  <text x="56" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        font-size="58" letter-spacing="6" fill="#e2e8f0">CADGER</text>
+  <text x="58" y="136" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        font-size="14" fill="#94a3b8">Cadges A Desktop's GPU, Engine Rests.</text>
+  <text x="58" y="162" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        font-size="13" fill="#34d399">Your gaming PC, moonlighting as a local AI server.</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+    <rect x="576" y="86" width="104" height="34" rx="6" fill="#0f172a" stroke="#475569" stroke-width="1.5"/>
+    <text x="628" y="107" text-anchor="middle" fill="#94a3b8">asleep</text>
+
+    <line x1="688" y1="103" x2="712" y2="103" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+    <rect x="720" y="86" width="118" height="34" rx="6" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
+    <text x="779" y="107" text-anchor="middle" fill="#34d399">serving</text>
+
+    <line x1="846" y1="103" x2="866" y2="103" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+    <rect x="876" y="86" width="72" height="34" rx="6" fill="#0f172a" stroke="#fb7185" stroke-width="1.5"/>
+    <text x="912" y="107" text-anchor="middle" fill="#fb7185">yours</text>
+
+    <text x="628" y="146" text-anchor="middle" fill="#64748b" font-size="9">nobody's using it</text>
+    <text x="779" y="146" text-anchor="middle" fill="#64748b" font-size="9">over your LAN</text>
+    <text x="912" y="146" text-anchor="middle" fill="#64748b" font-size="9">you log in</text>
+  </g>
+
+  <text x="56" y="206" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        font-size="10" fill="#475569">rootless · nothing in /usr · woken by a magic packet · gone the moment you sit down to play</text>
+</svg>
