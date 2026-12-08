@@ -13,8 +13,8 @@
 # read sessions (loginctl) and to power the machine off. The engine container has
 # no bus access -> maximum isolation.
 #
-# "host" networking is deliberate: the API entry then sees the client's REAL IP,
-# which the allowlist requires. It only listens on the effective PROXY_PORT.
+# "host" networking is deliberate: the API entry then sees the client's REAL IP
+# in its logs, and binds the effective PROXY_PORT directly.
 [Unit]
 Description=cadger controller (API entry + login -> cut + power-off)
 

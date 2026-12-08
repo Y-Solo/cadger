@@ -376,7 +376,7 @@ doctor_check_api() {
         doctor_ok "GET /models answered"
         doctor_info "$(printf '%s' "$models" | tr -d '\n' | cut -c1-160)"
     else
-        doctor_warn "GET /models failed (token required? the allowlist?)"
+        doctor_warn "GET /models failed (is the controller up? the engine may still be loading)"
     fi
 }
 

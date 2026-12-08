@@ -219,9 +219,8 @@ group.
   The release workflow builds the tarball, generates `SHA256SUMS`, signs the tarball
   keyless with `cosign sign-blob --bundle ...`, and publishes all of it on the GitHub
   release. Pin the workflow's own Actions to full commit SHAs and check out with
-  `persist-credentials: false` if you are reading it. (The release workflow file is
-  not present in this checkout; the verification above is the shape that workflow
-  produces, not a quotation of a file that exists here today.)
+  `persist-credentials: false` if you are reading it. The workflow itself is
+  `.github/workflows/release.yml`, and the commands above are what it produces.
 - **The release signature covers cadger's own scripts — never an engine image.**
 
 ## Deliberately not included

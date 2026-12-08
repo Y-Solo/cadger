@@ -65,7 +65,7 @@ class Context:
         return self.config.proxy_port
 
     def engine(self):
-        return self.settings.get("ENGINE", "strata")
+        return self.settings.get("ENGINE", "llamacpp")
 
     def llm_state(self):
         return self.state.llm_state()

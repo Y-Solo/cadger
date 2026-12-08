@@ -1,8 +1,8 @@
-"""HTTP entry point: allowlist, optional bearer token, the control API, and a
-streaming relay to the engine for everything else.
+"""HTTP entry point: the control API, and a streaming relay to the engine for
+everything else.
 
 It binds 0.0.0.0 because the container runs with Network=host and must see the
-client's real address; the allowlist, not the bind address, is what keeps it
+client's real address; the trusted LAN, not the bind address, is what keeps it
 private. Every response - including the framework's own parse errors - carries
 X-LLM-State, so a client can always tell busy from free.
 """

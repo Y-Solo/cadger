@@ -1,7 +1,7 @@
 """settings.conf: hot-reloadable runtime settings.
 
 The file lives in the group-writable control directory, so a member of the
-cadger group can change the idle timeout or the allowlist with no root and no
+cadger group can change the idle timeout or the engine with no root and no
 restart. We re-read it only when its mtime changes: the watch loop asks for the
 idle limit every few seconds, and re-parsing an unchanged file each time would
 be pointless work guarding nothing.

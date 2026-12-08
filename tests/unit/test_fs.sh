@@ -47,6 +47,11 @@ printf 'hello\n' | write_atomic "$T/new" 0600
 assert_eq 'hello' "$(cat "$T/new")" "content"
 assert_eq '600' "$(stat -c '%a' "$T/new")" "mode"
 assert_no_file "$T/new.tmp" "no temporary file left behind"
+# kv_set/kv_unset/write_atomic take mktemp's unique '.cadger.tmp.XXXXXX' names (a
+# pid-only name is shared by two concurrent writes). None may survive a write.
+leftover=0
+for f in "$T"/.cadger.tmp.*; do [ -e "$f" ] && leftover=1; done
+assert_eq '0' "$leftover" "no .cadger.tmp.* file left behind"
 
 t_begin "valid_name / valid_slug"
 # ':' is deliberately NOT in valid_name's alphabet (it is in validate_ref's):

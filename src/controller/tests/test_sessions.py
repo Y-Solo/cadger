@@ -17,18 +17,18 @@ from ctrl.sessions import (human_session_present, parse_busctl_json,
 # The exact shape busctl --json=short returns for a(susso): data wraps the array
 # of structs, each struct being [id, uid, user, seat, object_path].
 BUSCTL_HUMAN = (
-    '{"type":"a(susso)","data":[[' 
+    '{"type":"a(susso)","data":[['
     '["4",1000,"yannismichalet","seat0","/org/freedesktop/login1/session/_34"],'
     '["2",1001,"llm","","/org/freedesktop/login1/session/_32"],'
     '["1",1000,"yannismichalet","","/org/freedesktop/login1/session/_31"]]]}'
 )
 BUSCTL_ONLY_NON_HUMAN = (
-    '{"type":"a(susso)","data":[[' 
+    '{"type":"a(susso)","data":[['
     '["2",1001,"llm","","/org/freedesktop/login1/session/_32"],'
     '["1",1000,"yannismichalet","","/org/freedesktop/login1/session/_31"]]]}'
 )  # every session has no seat -> nobody in front of the screen
 BUSCTL_GDM = (
-    '{"type":"a(susso)","data":[[' 
+    '{"type":"a(susso)","data":[['
     '["3",1002,"gdm","seat0","/org/freedesktop/login1/session/_33"]]]}'
 )
 

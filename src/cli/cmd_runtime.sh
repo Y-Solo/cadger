@@ -3,9 +3,9 @@
 # behaviour without root.
 #
 # Everything here reads the same files the controller and the supervisor read, so
-# what you see is what will happen: settings.conf (idle timeout, allowlist, port,
-# engine) is re-read by the controller within seconds, and editing it needs no
-# restart and no root.
+# what you see is what will happen: settings.conf (idle timeout, port, engine) is
+# re-read by the controller within seconds, and editing it needs no restart and no
+# root.
 # =============================================================================
 # shellcheck shell=bash
 
@@ -35,10 +35,9 @@ cmd_config() {
     printf '\nfile: %s   (edit directly, or use: cadger set <idle|engine>)\n' "$CADGER_SETTINGS_CONF"
 }
 
-# IPv4 and IPv6, both strict: the allowlist is a security control, so "almost an
-# address" must be refused here rather than silently never matching. Exact
-# strings are compared by the controller, so a typo means a client that cannot
-# connect — the error message must be about the address, not about the network.
+# The two settings a human changes without root. Each value is validated here (a
+# whole number of seconds, a known engine) and written with kv_set, so the file
+# keeps its comments, its mode and its group.
 cmd_set() {
     require_state_dir
     case "${1:-}" in

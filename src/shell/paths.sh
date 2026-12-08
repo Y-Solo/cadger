@@ -34,7 +34,7 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 : "${CADGER_GGUF_DIR:=$CADGER_DATA_DIR/gguf}"           # shared by every GGUF engine
 : "${CADGER_ENGINES_DIR:=$CADGER_STATE_DIR/engines}"    # one descriptor per engine
 : "${CADGER_MODELS_CONF:=$CADGER_STATE_DIR/models.conf}"     # active model + tuning
-: "${CADGER_SETTINGS_CONF:=$CADGER_STATE_DIR/settings.conf}" # engine, idle, allowlist, port
+: "${CADGER_SETTINGS_CONF:=$CADGER_STATE_DIR/settings.conf}" # engine, idle, port
 : "${CADGER_KNOWN_LIST:=$CADGER_STATE_DIR/known.list}"       # models already asked for
 : "${CADGER_ENGINE_ENV:=$CADGER_STATE_DIR/engine.env}"       # extra per-engine settings
 : "${CADGER_STOP_FLAG:=$CADGER_STATE_DIR/stop}"              # human at the keyboard

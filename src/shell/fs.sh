@@ -33,7 +33,10 @@ kv_set() {
     local file="$1" key="$2" val="$3" mode="${4:-0664}" dir tmp
     dir="$(dirname "$file")"
     [ -d "$dir" ] || cadger_die "$dir does not exist (is cadger installed?)"
-    tmp="$dir/.cadger.tmp.$$"
+    # A UNIQUE temporary name, not ".cadger.tmp.$$": the same reasoning the
+    # controller's models.py gives - a name derived only from the pid is shared by
+    # two concurrent writes, and one could rename a half-written file into place.
+    tmp="$(mktemp "$dir/.cadger.tmp.XXXXXX")" || cadger_die "cannot write in $dir"
     # Rebuild the file line by line: drop the old key, keep everything else.
     if [ -r "$file" ]; then
         grep -v "^${key}=" "$file" > "$tmp" || :    # grep exits 1 when nothing matched
@@ -53,7 +56,7 @@ kv_unset() {
     local file="$1" key="$2" dir tmp
     [ -e "$file" ] || return 0
     dir="$(dirname "$file")"
-    tmp="$dir/.cadger.tmp.$$"
+    tmp="$(mktemp "$dir/.cadger.tmp.XXXXXX")" || cadger_die "cannot write in $dir"
     grep -v "^${key}=" "$file" > "$tmp" || :
     chmod --reference="$file" "$tmp" 2>/dev/null || :
     chgrp --reference="$file" "$tmp" 2>/dev/null || :
@@ -65,7 +68,7 @@ kv_unset() {
 write_atomic() {
     local file="$1" mode="${2:-0644}" dir tmp
     dir="$(dirname "$file")"
-    tmp="$dir/.cadger.tmp.$$"
+    tmp="$(mktemp "$dir/.cadger.tmp.XXXXXX")" || cadger_die "cannot write in $dir"
     cat > "$tmp"
     chmod "$mode" "$tmp" 2>/dev/null || :
     mv -f "$tmp" "$file"

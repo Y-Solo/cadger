@@ -161,12 +161,11 @@ How the agent talks to the PC:
   file fetched a minute ago is already offered), and the history of everything ever asked
   for (`known`). Offer `active` plus `available`; never offer `known`, a picture reader
   (`mmproj*`) or a split model's parts (`-NNNNN-of-NNNNN.gguf`).
-- **`POST /models/select`** with `{"family":"...","model":"...","vision":"yes"}` sets
-  the model, and — when `vision` is given — whether it should read pictures. Omit
-  `vision` and the answer is "no": the engine is told to load a picture reader only
-  while it sets a model up, so a stale "yes" would meet the next text-only model and
-  cost a refused start. **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
-  active model.
+- **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
+  active model. Add `"vision":"yes"` when it should read pictures: the engine is told
+  to load a picture reader only while it sets a model up, so omitting `vision` — the
+  default — is what keeps a stale "yes" from meeting the next text-only model and
+  costing a refused start.
 - **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
   the idle timer.
 - The response header **`X-LLM-State`** is `free` when no human is on the PC (the
