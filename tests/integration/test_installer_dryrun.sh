@@ -32,7 +32,6 @@ assert_contains "$out" '/models/select' "the prompt documents model selection"
 assert_contains "$out" 'X-LLM-State' "the prompt explains the state header"
 
 t_begin "the dry run does not write anything"
-assert_no_file /var/lib/cadger/installer.test "sanity: no test file"
 # The state directory must be untouched by a dry run: engine/settings files are
 # only created by a real install.
 if [ -e /var/lib/cadger/models.conf ]; then

@@ -120,6 +120,23 @@ wait_for "$CTRL/engine.pid" 80
 second="$(engine_pid)"
 assert_ne "$first" "$second" "a NEW engine process is running (not the old one)"
 
+t_begin "a 'try' flag stops the engine too (a test instance holds the GPU)"
+# held() treats stop and try identically, but only 'stop' was ever exercised: a
+# supervisor that ignored 'try' would pass the suite while a 'cadger try' instance
+# and the background engine competed for the same GPU.
+third="$(engine_pid)"
+touch "$CTRL/try"
+if wait_gone "$third" 100; then
+    t_ok "engine stopped when 'try' appeared"
+else
+    t_fail "engine stopped when 'try' appeared" "pid $third still running after 10s"
+    sed 's/^/         | /' "$T/sup.log" | tail -20
+fi
+rm -f "$CTRL/try" "$CTRL/engine.pid"
+wait_for "$CTRL/engine.pid" 80
+fourth="$(engine_pid)"
+assert_ne "$third" "$fourth" "and it comes back once the flag is gone (cadger try --stop)"
+
 t_begin "a setting added to engine.env reaches the engine"
 printf 'DEMO_SETTING=hello\n' > "$CTRL/engine.env"
 # The supervisor notices a change by content, then restarts the engine.

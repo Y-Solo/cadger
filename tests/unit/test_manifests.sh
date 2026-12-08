@@ -17,7 +17,17 @@ assert_ne '' "$all_libs" "there are shared libraries to check"
 assert_eq 8 "$(printf '%s\n' $all_libs | wc -l)" "the shell layer is what we think it is"
 for m in src/*/MANIFEST; do
     libs="$(grep -h '^src/shell/' "$m" | sed 's#src/shell/##' | sort | paste -sd' ')"
-    [ -n "$libs" ] || { t_ok "$m loads no shared library (nothing to check)"; continue; }
+    if [ -z "$libs" ]; then
+        # The supervisor is deliberately standalone: POSIX sh, its own libs under
+        # src/supervisor/lib. Every OTHER artifact must take the whole shell layer -
+        # a manifest that lost ALL its src/shell lines used to print a passing line
+        # here ("nothing to check") while the artifact silently stopped loading it.
+        case "$m" in
+            src/supervisor/MANIFEST) t_ok "$m loads no shared library (it has its own)";;
+            *) t_fail "$m loads no shared library at all" "the shell layer must be taken whole";;
+        esac
+        continue
+    fi
     if [ "$libs" = "$all_libs" ]; then
         t_ok "$m loads the whole shell layer"
     else

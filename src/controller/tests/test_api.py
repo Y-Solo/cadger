@@ -331,10 +331,6 @@ class HotReloadTests(ServerTestCase):
         self.assertEqual(json.loads(body)["engine"], "vllm")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SelectFileModelTests(ServerTestCase):
     """A 'file' model is switched only when the file is really there: otherwise the
     engine would restart and fail, and the caller would be reading logs to find out."""
@@ -376,3 +372,7 @@ class SelectFileModelTests(ServerTestCase):
         self.start()
         status, _, _ = self._select("qwen36", "UD-Q3_K_M")
         self.assertEqual(status, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
