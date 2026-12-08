@@ -44,6 +44,18 @@ UNINSTALL_PATH="${CADGER_UNINSTALL_PATH:-${_root}/usr/local/libexec/cadger/unins
 CONTROLLER_UNIT=cadger-controller.service
 LLM_UNIT=cadger-llm.service
 
+# What this install CREATED, as opposed to adopted. The installer records it in the
+# state directory, and it must be read BEFORE that directory is removed: a group
+# that was already there, or a systemd-journal membership the user already had,
+# survives an uninstall - reversibility does not extend to revoking somebody
+# else's grant.
+CREATED_GROUP=0
+ADDED_JOURNAL=0
+if [ -f "$STATE_DIR/created" ]; then
+    if grep -qx 'group' "$STATE_DIR/created" 2>/dev/null; then CREATED_GROUP=1; fi
+    if grep -qx 'journal' "$STATE_DIR/created" 2>/dev/null; then ADDED_JOURNAL=1; fi
+fi
+
 step() { printf '\n[uninstall] %s\n' "$*"; }
 die() { printf '\n[uninstall] %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
@@ -107,6 +119,7 @@ step "4/5 removing what the installer wrote"
 for f in "$POLKIT_FILE" "$BIN" "$ADMIN_BIN" "$UNINSTALL_PATH"; do
     [ -e "$f" ] && { rm -f "$f"; note "removed $f"; }
 done
+rmdir "$(dirname "$UNINSTALL_PATH")" 2>/dev/null || true
 rmdir "$(dirname "$ADMIN_BIN")" 2>/dev/null || true
 rm -rf "$STATE_DIR" && note "removed $STATE_DIR"
 # The Wake-on-LAN fallback link — only if it is the one we wrote.
@@ -133,13 +146,18 @@ if [ "$CALLER" != root ]; then
     fi
     gpasswd -d "$CALLER" "$GROUP" >/dev/null 2>&1 || true
     # The installer also added the caller to 'systemd-journal' (so 'cadger logs' needs
-    # no sudo); uninstall must undo that too, or the machine keeps a grant cadger made.
-    if id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal; then
+    # no sudo) - but ONLY when they were not already in it, and it records that. Undo
+    # it only in that case: a membership the user already had is not ours to revoke.
+    if [ "$ADDED_JOURNAL" = 1 ] && id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal; then
         gpasswd -d "$CALLER" systemd-journal >/dev/null 2>&1 || true
-        note "removed $CALLER from 'systemd-journal'"
+        note "removed $CALLER from 'systemd-journal' (a membership cadger added)"
     fi
 fi
-groupdel "$GROUP" >/dev/null 2>&1 || true
+if [ "$CREATED_GROUP" = 1 ]; then
+    groupdel "$GROUP" >/dev/null 2>&1 || true
+else
+    note "the '$GROUP' group was not created by cadger: leaving it"
+fi
 systemctl daemon-reload 2>/dev/null || true
 systemctl reset-failed 2>/dev/null || true
 
