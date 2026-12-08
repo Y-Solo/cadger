@@ -57,6 +57,11 @@ jobs:
           sudo ./install.sh --dry-run | tee /tmp/dryrun.log
       - name: The dry run documented a usable endpoint
         run: grep -q 'SETUP TASK' /tmp/dryrun.log
+      - name: The uninstaller removes only what it created
+        # 'reversible' is the whole promise, and the uninstaller (userdel, rm -rf of
+        # the store, group removal) needs root to run at all, so it is exercised here
+        # rather than in the rootless suite - which skips it.
+        run: sudo bash tests/integration/test_uninstall.sh
 
   controller:
     name: controller (python)
