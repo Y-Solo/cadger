@@ -77,7 +77,19 @@ wait_newpid() {  # wait_newpid OLD_PID [TRIES]
 CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" CADGER_POLL=1 CADGER_STOP_GRACE=2 \
     "$SUP" > "$T/sup.log" 2>&1 &
 SUP_PID=$!
-trap 'kill "$SUP_PID" 2>/dev/null; p="$(engine_pid)"; [ "$p" != 0 ] && kill "$p" 2>/dev/null; t_cleanup' EXIT
+trap 'sup_cleanup' EXIT
+
+# The way out, as a function rather than a one-liner in the trap: shellcheck reads a
+# single-quoted trap body as text and cannot see the assignment inside it, so 'p' was
+# reported as referenced-but-never-assigned (SC2154) - and the CI, which runs shellcheck,
+# failed on a test that passes locally. Nothing is signalled when there is no pid: 'kill 0'
+# is the whole process GROUP, which would take the harness with it.
+sup_cleanup() {
+    kill "$SUP_PID" 2>/dev/null
+    cleanup_pid="$(engine_pid)"
+    [ "$cleanup_pid" != 0 ] && kill "$cleanup_pid" 2>/dev/null
+    t_cleanup
+}
 
 t_begin "the engine starts on its own"
 if wait_for "$CTRL/engine.pid" 80; then t_ok "engine started"; else t_fail "engine started"; fi
