@@ -152,8 +152,51 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             self.send_error(400, "bad json")
             return
-        family = str(data.get("family", "")).strip()
-        model = str(data.get("model", "")).strip()
+        family = str(data.get("family", "") or "").strip()
+        model = str(data.get("model", "") or "").strip()
+        # The tuning is optional in BOTH shapes of a request, so it is validated once,
+        # here, before the two shapes are told apart.
+        vision = data.get("vision")
+        if vision is not None:
+            vision = valid_vision(vision)
+            if vision is None:
+                self.send_error(400, "vision must be one of yes, no, gpu, cpu")
+                return
+        context = data.get("context")
+        if context is not None:
+            context = valid_context(context)
+            if context is None:
+                self.send_error(400, "context must be 4096 to 1048576 tokens, as a "
+                                     "number or with a 'k' (e.g. 131072 or '128k')")
+                return
+        # A request that carries only settings changes the window (or vision) and KEEPS
+        # the model. Asking for a bigger window should not require naming the model
+        # again: a POST of {"context": N} used to be refused for a missing family, with
+        # a message about model names that named the wrong problem.
+        if not family and not model:
+            if context is None and vision is None:
+                self.send_error(400, "send a model (family + model) or a setting "
+                                     "(context, vision)")
+                return
+            try:
+                self.ctx.models.tune(context, vision)
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            except OSError as exc:
+                log.warning("cannot write models.conf: %s", exc)
+                self.send_error(500, "cannot write models.conf")
+                return
+            self.ctx.idle.touch()   # an accepted request rearms the timer
+            cfg = self.ctx.models.read()
+            log.info("tuning changed -> vision=%s context=%s",
+                     cfg.get("VISION", ""), cfg.get("CONTEXT", ""))
+            self._json(200, {"ok": True, "family": cfg.get("FAMILY", ""),
+                             "model": cfg.get("MODEL", ""),
+                             "vision": cfg.get("VISION", ""),
+                             "context": cfg.get("CONTEXT", "")})
+            return
+        # A model SWITCH needs both halves of the reference.
         if not valid_name(family) or not valid_name(model):
             self.send_error(400, "family and model must start with a letter or "
                                  "digit and use only A-Za-z0-9._+/:- (max 128)")
@@ -171,26 +214,10 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("selected file model is absent: %s", model)
             self.send_error(404, "no such file in the shared folder: %s" % model)
             return
-        # Whether this model should read pictures. Optional, and the default is the
-        # safe one: the engine loads a picture reader only for a model that has one,
-        # so a wrong 'yes' on a text-only model is a refused start - which the client
-        # would meet as "nothing works", hours later.
-        vision = data.get("vision")
-        if vision is not None:
-            vision = valid_vision(vision)
-            if vision is None:
-                self.send_error(400, "vision must be one of yes, no, gpu, cpu")
-                return
-        # The context window, optional: 'context': 262144 or 'context': "256k". It
-        # rides along with a selection because that is where the tuning lives, and it
-        # is what the descriptor hands the engine while it sets the model up.
-        context = data.get("context")
-        if context is not None:
-            context = valid_context(context)
-            if context is None:
-                self.send_error(400, "context must be 4096 to 1048576 tokens, as a "
-                                     "number or with a 'k' (e.g. 131072 or '128k')")
-                return
+        # A switch that says nothing about vision means NO (see models.select): the
+        # engine loads a picture reader only while it sets a model up, so a stale 'yes'
+        # left over from a previous family would meet a text-only model and cost a
+        # refused start. Reading images is asked for, never assumed.
         try:
             self.ctx.models.select(family, model, vision, context)
         except OSError as exc:

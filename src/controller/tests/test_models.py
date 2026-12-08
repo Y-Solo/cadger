@@ -216,3 +216,15 @@ class SelectContextTests(unittest.TestCase):
         self.models.select("qwen4", "UD-IQ4_XS", context=131072)
         self.models.select("qwen4", "UD-Q3_K_M")                  # a model switch
         self.assertEqual(self.models.read()["CONTEXT"], "131072")
+
+    def test_tune_changes_the_window_and_keeps_the_model(self):
+        self.models.select("qwen4", "UD-IQ4_XS")
+        self.models.tune(context=262144)
+        cfg = self.models.read()
+        self.assertEqual(cfg["CONTEXT"], "262144")
+        self.assertEqual(cfg["REF"], "qwen4/UD-IQ4_XS")
+        self.assertEqual(cfg["FAMILY"], "qwen4")
+
+    def test_tune_without_a_model_says_so(self):
+        with self.assertRaises(ValueError):
+            self.models.tune(context=131072)

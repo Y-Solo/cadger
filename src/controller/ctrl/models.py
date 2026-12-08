@@ -218,14 +218,7 @@ class Models:
             cfg.setdefault(key, value)
         if context is not None:
             cfg["CONTEXT"] = str(context)
-        cfg.pop("REF", None)   # rewritten just below, in canonical position
-        lines = ["# Managed by cadger - change with: cadger model <model>", "",
-                 "REF=%s" % ref]
-        for key in _PREFERRED:
-            lines.append("%s=%s" % (key, cfg.pop(key, "")))
-        for key in sorted(cfg):   # anything hand-added survives a switch
-            lines.append("%s=%s" % (key, cfg[key]))
-        _write_atomic(self._models, "\n".join(lines) + "\n")
+        self._rewrite(cfg, ref)
 
         known = self.known()
         if ref not in known:
@@ -236,3 +229,32 @@ class Models:
                 # The model switch succeeded; failing to remember the reference
                 # is not worth failing the request over.
                 pass
+
+    def tune(self, context=None, vision=None):
+        """Change the tuning only, keeping the model that is already selected.
+
+        An agent asked to make the window bigger should not have to name the model
+        again. A POST of {"context": N} was refused for a missing family, with a
+        message about model NAMES - which named the wrong problem, and left the caller
+        thinking the setting was unsupported.
+        """
+        cfg = self.read()
+        ref = cfg.get("REF", "")
+        if not ref:
+            raise ValueError("no model is selected yet: send family and model first")
+        if context is not None:
+            cfg["CONTEXT"] = str(context)
+        if vision is not None:
+            cfg["VISION"] = vision or "no"
+        self._rewrite(cfg, ref)
+
+    def _rewrite(self, cfg, ref):
+        """Write models.conf in its canonical order, keeping hand-added keys."""
+        cfg.pop("REF", None)   # rewritten here, in canonical position
+        lines = ["# Managed by cadger - change with: cadger model <model>", "",
+                 "REF=%s" % ref]
+        for key in _PREFERRED:
+            lines.append("%s=%s" % (key, cfg.pop(key, "")))
+        for key in sorted(cfg):   # anything hand-added survives a switch
+            lines.append("%s=%s" % (key, cfg[key]))
+        _write_atomic(self._models, "\n".join(lines) + "\n")

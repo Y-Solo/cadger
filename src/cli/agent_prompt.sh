@@ -129,9 +129,10 @@ Target machine ("the PC"):
   Choose a model   : POST ${api}/models/select  {"family":"qwen36","model":"UD-Q3_K_M"}
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
   ...read pictures : POST ${api}/models/select  {"family":"qwen4","model":"UD-IQ4_XS","vision":"yes"}
-  Context window   : POST ${api}/models/select  {"family":"qwen4","model":"UD-IQ4_XS","context":262144}
-                     (tokens; 4096 to 1048576, or "256k". GET ${api}/models reports the
-                      one in force under active.context. A larger window costs nothing
+  Context window   : POST ${api}/models/select  {"context":262144}
+                     (tokens; 4096 to 1048576, or "256k". Alone, it keeps the model you
+                      already have - no need to name it again. GET ${api}/models reports
+                      the one in force under active.context. A larger window costs nothing
                       until a conversation actually fills it; what it costs then is
                       PREFILL time - about a minute for 120k tokens on this PC. The
                       engine refuses a prompt longer than the window instead of cutting

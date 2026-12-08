@@ -417,6 +417,34 @@ class SelectContextTests(ServerTestCase):
         self.assertEqual(200, status)
         self.assertEqual("256k", json.loads(body)["context"])   # the shipped default
 
+    def test_a_setting_alone_keeps_the_model(self):
+        """An agent asked for a bigger window must not have to name the model."""
+        self.start()
+        self._select(family="qwen4", model="UD-IQ4_XS")
+        status, _, body = self._select(context=131072)
+        self.assertEqual(200, status)
+        answer = json.loads(body)
+        self.assertEqual("131072", answer["context"])
+        self.assertEqual("qwen4", answer["family"])    # the model is still the one
+        self.assertEqual("UD-IQ4_XS", answer["model"])
+        with open(os.path.join(self.ctrl, "models.conf")) as fh:
+            conf = fh.read()
+        self.assertIn("CONTEXT=131072", conf)
+        self.assertIn("REF=qwen4/UD-IQ4_XS", conf)
+        self.assertEqual(1, conf.count("REF="), "the reference was not duplicated")
+
+    def test_a_setting_alone_with_no_model_yet_says_so(self):
+        self.start()
+        status, _, body = self._select(context=131072)
+        self.assertEqual(400, status)
+        self.assertIn(b"no model is selected yet", body)
+
+    def test_a_request_with_neither_a_model_nor_a_setting_is_refused(self):
+        self.start()
+        status, _, body = self._select()
+        self.assertEqual(400, status)
+        self.assertIn(b"send a model", body)
+
 
 if __name__ == "__main__":
     unittest.main()
