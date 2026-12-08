@@ -54,7 +54,7 @@ engine_get() {  # engine_get NAME KEY - TWO arguments, as src/shell/engine.sh de
         *)                printf '' ;;
     esac
 }
-installer_resolve_build_ref() { RESOLVED_REF="$1"; }
+installer_resolve_build_ref() { export RESOLVED_REF="$1"; }   # exported: shellcheck cannot see the reader across the sourced library
 
 # A stub podman: it answers 'image exists' the way the test asks, and appends every
 # invocation to the record so the assertions can see what was (not) run.
