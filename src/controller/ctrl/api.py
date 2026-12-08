@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from . import proxy
-from .models import valid_file_name, valid_name
+from .models import valid_file_name, valid_name, valid_vision
 
 log = logging.getLogger("ctrl.api")
 
@@ -169,15 +169,26 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("selected file model is absent: %s", model)
             self.send_error(404, "no such file in the shared folder: %s" % model)
             return
+        # Whether this model should read pictures. Optional, and the default is the
+        # safe one: the engine loads a picture reader only for a model that has one,
+        # so a wrong 'yes' on a text-only model is a refused start - which the client
+        # would meet as "nothing works", hours later.
+        vision = data.get("vision")
+        if vision is not None:
+            vision = valid_vision(vision)
+            if vision is None:
+                self.send_error(400, "vision must be one of yes, no, gpu, cpu")
+                return
         try:
-            self.ctx.models.select(family, model)
+            self.ctx.models.select(family, model, vision)
         except OSError as exc:
             log.warning("cannot write models.conf: %s", exc)
             self.send_error(500, "cannot write models.conf")
             return
         self.ctx.idle.touch()   # an accepted request rearms the timer
-        log.info("model selected -> %s/%s", family, model)
-        self._json(200, {"ok": True, "family": family, "model": model})
+        log.info("model selected -> %s/%s (vision=%s)", family, model, vision or "no")
+        self._json(200, {"ok": True, "family": family, "model": model,
+                         "vision": vision or "no"})
 
     # --- dispatch -----------------------------------------------------------
     def _dispatch(self, method):

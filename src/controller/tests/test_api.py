@@ -84,6 +84,24 @@ class HealthTests(ServerTestCase):
         self.assertLess(self.ctx.idle.idle_seconds(), 0.05)
 
 
+    def test_select_records_the_vision_request(self):
+        # A client that wants pictures read must ask for them when it switches: the
+        # engine is told once, while it sets the model up, and never again.
+        self.start()
+        status, _, _ = self.request(
+            "POST", "/models/select",
+            body=b'{"family":"qwen4","model":"UD-IQ4_XS","vision":"yes"}')
+        self.assertEqual(200, status)
+        self.assertEqual("yes", self.ctx.models.read()["VISION"])
+
+    def test_a_nonsense_vision_word_is_refused(self):
+        self.start()
+        status, _, _ = self.request(
+            "POST", "/models/select",
+            body=b'{"family":"qwen4","model":"UD-IQ4_XS","vision":"maybe"}')
+        self.assertEqual(400, status)
+
+
 class BodyLimitTests(ServerTestCase):
     def test_oversized_body_is_413(self):
         self.start(max_body=16)

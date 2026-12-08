@@ -4,7 +4,7 @@ import stat
 import tempfile
 import unittest
 
-from ctrl.models import Models, valid_file_name, valid_name
+from ctrl.models import Models, valid_file_name, valid_name, valid_vision
 
 
 class ValidNameTests(unittest.TestCase):
@@ -18,12 +18,38 @@ class ValidNameTests(unittest.TestCase):
             self.assertFalse(valid_name(name), name)
 
 
+class ValidVisionTests(unittest.TestCase):
+    def test_the_engines_own_words_are_accepted(self):
+        for word, want in (("yes", "yes"), ("on", "yes"), ("no", "no"), ("off", "no"),
+                           ("GPU", "gpu"), (" cpu ", "cpu")):
+            self.assertEqual(want, valid_vision(word), word)
+
+    def test_anything_else_is_refused(self):
+        # 'nothing said' and 'a word we do not know' are different, and the API
+        # needs to tell them apart: one is the default, the other is a 400.
+        for word in (None, "", "maybe", "true", "1", "yes please"):
+            self.assertIsNone(valid_vision(word), word)
+
+
 class ModelsTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="cadger-models-")
         self.models_path = os.path.join(self.dir, "models.conf")
         self.known_path = os.path.join(self.dir, "known.list")
         self.store = Models(self.models_path, self.known_path)
+
+    def test_select_without_a_vision_word_means_no_pictures(self):
+        # Not an accident of the default: it is the safe direction. The engine reads
+        # VISION only while it sets a model up, so a leftover 'yes' would meet the
+        # next text-only model and cost a refused start.
+        self.store.select("qwen4", "UD-IQ4_XS")
+        self.assertEqual("no", self.store.read()["VISION"])
+
+    def test_select_records_a_vision_request(self):
+        self.store.select("qwen4", "UD-IQ4_XS", vision="yes")
+        self.assertEqual("yes", self.store.read()["VISION"])
+        self.store.select("qwen4", "UD-IQ4_XS", vision="gpu")
+        self.assertEqual("gpu", self.store.read()["VISION"])
 
     def test_read_missing_is_empty(self):
         self.assertEqual(self.store.read(), {})

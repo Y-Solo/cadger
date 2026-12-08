@@ -157,7 +157,11 @@ How the agent talks to the PC:
   liveness probe only and deliberately does **not** rearm the idle timer — never
   poll it in a loop.
 - **`GET /models`** lists the active model and every model already asked for.
-- **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
+- **`POST /models/select`** with `{"family":"...","model":"...","vision":"yes"}` sets
+  the model, and — when `vision` is given — whether it should read pictures. Omit
+  `vision` and the answer is "no": the engine is told to load a picture reader only
+  while it sets a model up, so a stale "yes" would meet the next text-only model and
+  cost a refused start. **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
   active model.
 - **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
   the idle timer.

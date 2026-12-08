@@ -113,6 +113,7 @@ Target machine ("the PC"):
   CATALOGUE        : GET ${api}/models        (the ONLY source of truth for what exists)
   Choose a model   : POST ${api}/models/select  {"family":"qwen36","model":"UD-Q3_K_M"}
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
+  ...read pictures : POST ${api}/models/select  {"family":"qwen4","model":"UD-IQ4_XS","vision":"yes"}
   OpenAI endpoints : ${api}/v1/...           <- engine: chat/completions only
 
   REGISTER ME IN YOUR CONFIG so I appear in your model picker. This is the documented
@@ -201,6 +202,13 @@ service — that is expected, and you do not need to ask me first:
      diagnoses, and they must never look the same in what you show me; do not count busy
      as an error.
   7. To change what the PC serves: POST /models/select with one of the pairs above.
+     Add "vision":"yes" when you want the PC to READ PICTURES, and only then: the
+     engine is told once, while it sets that model up, and a model with no picture
+     reader refuses to start if it was told to use one. Omit it and the default is
+     "no". Pictures travel the normal way - an OpenAI image_url part in the message -
+     and they are read by the model that is loaded, so a text-only model will ignore
+     them. If this PC holds a model that reads pictures (it lists families with a
+     vision flag), ask for it here before sending images, and switch back after.
   8. Make me SELECTABLE IN YOUR UI, not merely reachable by curl. Your picker lists what a
      provider's endpoint publishes, so add the "Named Custom Provider" entry printed above
      to ~/.hermes/config.yaml, then confirm the id really is offered in "hermes model" (or

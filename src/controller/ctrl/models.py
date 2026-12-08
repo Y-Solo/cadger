@@ -24,7 +24,21 @@ _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
 # q8_0, not q4_0: upstream REFUSES q4_0 for these families and silently runs fp16
 # instead - the exact bug the shell side already documents and avoids. An API
 # selection (the remote agent) must not reintroduce it.
-_DEFAULTS = {"CONTEXT": "256k", "KV": "q8_0", "VISION": "off"}
+_DEFAULTS = {"CONTEXT": "256k", "KV": "q8_0", "VISION": "no"}
+
+# What VISION may say, in the engine's own vocabulary: 'yes' loads its picture
+# reader, 'gpu'/'cpu' also say where that reader runs, 'no' leaves images unread.
+# 'on'/'off' are accepted as the same words, because the file used them first.
+_VISION = {"yes": "yes", "on": "yes", "no": "no", "off": "no", "gpu": "gpu", "cpu": "cpu"}
+
+
+def valid_vision(value):
+    """The canonical form of a VISION request, or None if the word is not one.
+
+    None is the answer for 'nothing said' AND for 'not a word we know': the caller
+    decides which of those is an error, and the API treats the second as one.
+    """
+    return _VISION.get(str(value).strip().lower()) if value is not None else None
 
 
 def valid_name(name):
@@ -102,10 +116,16 @@ class Models:
         except OSError:
             return []
 
-    def select(self, family, model):
+    def select(self, family, model, vision=None):
         """Write FAMILY/MODEL, keeping tuning and every other key in the file.
 
         The caller has already validated the names; this method only writes.
+
+        `vision` says whether the model about to be loaded should read pictures.
+        A selection that says nothing means NO, and that default is deliberate: the
+        engine is told to load a picture reader only while it sets a model up, so a
+        stale 'yes' left over from a previous family would meet a text-only model
+        and cost a refused start. Reading images is asked for, never assumed.
         """
         # 'file' is not a catalogue family: it means a .gguf already in the shared
         # folder, and its reference is "file:<name>" - not "file/<name>". Without this
@@ -114,6 +134,7 @@ class Models:
         cfg = self.read()
         cfg["FAMILY"] = family
         cfg["MODEL"] = model
+        cfg["VISION"] = vision or "no"
         for key, value in _DEFAULTS.items():
             cfg.setdefault(key, value)
         cfg.pop("REF", None)   # rewritten just below, in canonical position
