@@ -87,14 +87,14 @@ assert_eq no "$MODEL_CHOICE" "--no-download-model downloads nothing"
 # No terminal: the question must take its default instead of blocking a script.
 if command -v setsid >/dev/null 2>&1; then
     MODEL_CHOICE=no; MODEL_CHOICE_ARG=""; ANSWER_ALL=0
-    setsid sh -c ". src/shell/log.sh; . src/shell/paths.sh; . src/shell/engine.sh; \
+    # ui.sh MUST be sourced here: installer_ask_model calls ui_confirm, and without it
+    # the call failed with "command not found" and the branch was skipped — so the
+    # assertion passed even though the no-TTY default was never exercised.
+    setsid sh -c ". src/shell/log.sh; . src/shell/paths.sh; . src/shell/engine.sh; . src/shell/ui.sh; \
                    CADGER_DESCRIPTORS_DIR='$CADGER_DESCRIPTORS_DIR'; . src/installer/lib/model.sh; \
-                   ENGINE=llamacpp; ANSWER_ALL=0; MODEL_CHOICE_ARG=; installer_ask_model; \
+                   ENGINE=llamacpp; ANSWER_ALL=0; MODEL_CHOICE_ARG=; installer_ask_model >&2; \
                    printf '%s' \"\$MODEL_CHOICE\"" > "$T/noTTY" 2>/dev/null
-    assert_eq no "$(cat "$T/noTTY")" "no terminal: the question does not block the install"
-    # The shipped default is yes when someone IS there to answer, so the test also
-    # states the default it would have used.
-    t_ok "the answer defaults to 'no' only when nothing can be asked"
+    assert_eq no "$(cat "$T/noTTY")" "no terminal: the question takes its default and does not block"
 else
     t_ok "setsid absent: the no-terminal case was not exercised"
 fi

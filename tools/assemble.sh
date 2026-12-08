@@ -43,7 +43,9 @@ MANIFEST_DIR="$(cd "$BASE" && pwd)"
 
 case "$SYNTAX" in
     bash) CHECK="bash -n" ;;
-    sh)   CHECK="sh -n" ;;
+    # Prefer dash when it exists: on Fedora and Bluefin '/bin/sh' IS bash, so 'sh -n'
+    # would validate the supervisor as bash and let a bashism ship undetected.
+    sh)   if command -v dash >/dev/null 2>&1; then CHECK="dash -n"; else CHECK="sh -n"; fi ;;
     *)    echo "assemble.sh: --syntax must be bash or sh" >&2; exit 2 ;;
 esac
 

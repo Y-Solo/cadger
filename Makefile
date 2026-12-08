@@ -6,6 +6,10 @@
 # (see tools/assemble.sh), so `make` is a convenience, never a requirement.
 # =============================================================================
 SH            := /bin/bash
+# The POSIX scripts (the supervisor) are checked with a real POSIX shell when one is
+# present: on Fedora and Bluefin '/bin/sh' IS bash, so bare 'sh -n' would validate the
+# supervisor as bash and let a bashism ship undetected.
+SH_POSIX      := $(shell command -v dash 2>/dev/null || echo sh)
 VERSION       := $(shell cat version)
 DIST          := dist
 ASSEMBLE      := sh tools/assemble.sh --base .
@@ -28,15 +32,15 @@ build: ## assemble the single-file scripts into dist/
 
 check: ## syntax-check every shell part (no shellcheck needed)
 	@fail=0; \
-	for f in $$(find src tools tests -name '*.sh' -o -name 'cadger' -o -name '*.bash' | sort); do \
-		case "$$f" in src/supervisor/*) sh -n "$$f" || fail=1 ;; *) bash -n "$$f" || fail=1 ;; esac; \
+	for f in install.sh uninstall.sh $$(find src tools tests -name '*.sh' -o -name 'cadger' -o -name '*.bash' | sort); do \
+		case "$$f" in src/supervisor/*) $(SH_POSIX) -n "$$f" || fail=1 ;; *) bash -n "$$f" || fail=1 ;; esac; \
 	done; \
-	[ "$$fail" = 0 ] && echo "syntax: OK ($$(find src tools tests -name '*.sh' | wc -l) files)" || exit 1
+	[ "$$fail" = 0 ] && echo "syntax: OK ($$(expr 2 + $$(find src tools tests -name '*.sh' | wc -l)) files)" || exit 1
 
 lint: ## run shellcheck when it is installed
 	@if [ -z "$(SHELLCHECK)" ]; then echo "shellcheck not installed — skipped (make check still runs bash -n)"; exit 0; fi
 	@# One pass over the SOURCE parts (the assembled artifact is generated code).
-	$(SHELLCHECK) -x -S warning $$(find src tools tests -name '*.sh')
+	$(SHELLCHECK) -x -S warning install.sh uninstall.sh $$(find src tools tests -name '*.sh')
 
 test: test-unit test-integration test-controller ## run the whole test suite
 
