@@ -314,5 +314,45 @@ class TuningForwardedTests(FlagsTestCase):
                          {"context": False, "kv": False, "vision": False})
 
 
+class HostFactsTests(SurfaceTestCase):
+    """Which machine is this: the parsers, then the answer itself."""
+
+    def test_meminfo_is_read_in_mib(self):
+        self.assertEqual(
+            engine.parse_meminfo("MemTotal:       32749548 kB\nMemAvailable:    9437184 kB\n"
+                                 "SwapTotal:              0 kB\n"),
+            {"total_mib": 31981, "available_mib": 9216})
+
+    def test_cpuinfo_gives_the_model_and_the_cpu_count(self):
+        text = ("processor\t: 0\nmodel name\t: AMD Ryzen 5 5600X 6-Core Processor\n\n"
+                "processor\t: 1\nmodel name\t: AMD Ryzen 5 5600X 6-Core Processor\n")
+        self.assertEqual(engine.parse_cpuinfo(text),
+                         {"model": "AMD Ryzen 5 5600X 6-Core Processor", "cpus": 2})
+
+    def test_a_load_that_is_not_three_numbers_is_not_guessed(self):
+        self.assertEqual(engine.parse_loadavg("0.52 0.41 0.35 1/1000 12345"), [0.52, 0.41, 0.35])
+        self.assertEqual(engine.parse_loadavg("garbage"), [])
+
+    def test_the_recorded_card_comes_back_and_a_fresh_driver_wins(self):
+        # A card's driver moves under you and the doctor keeps 'gpu.driver' current, while
+        # the NAME and the VRAM only exist in the install record: both are used, and the
+        # fresh one wins for the field it covers.
+        with open(os.path.join(self.cfg.ctrl_dir, "host"), "w") as fh:
+            fh.write("GPU_NAME=NVIDIA GeForce RTX 5070\nGPU_VRAM_MIB=12227\n"
+                     "GPU_DRIVER=615.78.08\nRECORDED=2026-12-08T21:00:00Z\n")
+        with open(os.path.join(self.cfg.ctrl_dir, "gpu.driver"), "w") as fh:
+            fh.write("620.85.02\n")
+        facts = engine.host_facts(self.cfg)
+        self.assertEqual(facts["gpu"], {"name": "NVIDIA GeForce RTX 5070", "vram_mib": "12227",
+                                        "driver": "620.85.02"})
+        self.assertEqual(facts["gpu_recorded_at"], "2026-12-08T21:00:00Z")
+
+    def test_no_record_and_no_card_is_an_answer_not_an_error(self):
+        facts = engine.host_facts(self.cfg)      # nothing recorded in this temp control dir
+        self.assertEqual(facts["gpu"], {"name": "", "vram_mib": "", "driver": ""})
+        self.assertIn("cpus", facts["cpu"])
+        self.assertIn("total_mib", facts["memory"])
+
+
 if __name__ == "__main__":
     unittest.main()

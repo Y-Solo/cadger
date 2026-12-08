@@ -182,6 +182,95 @@ def model_selected(models_cfg):
     return bool(models_cfg.get("MODEL_PATH"))
 
 
+def _proc(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return default
+
+
+def parse_meminfo(text):
+    """MemTotal and MemAvailable, in MiB, out of /proc/meminfo's kB values."""
+    out = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        if key not in ("MemTotal", "MemAvailable"):
+            continue
+        digits = rest.strip().split()[0] if rest.strip() else ""
+        if digits.isdigit():
+            out["total_mib" if key == "MemTotal" else "available_mib"] = int(digits) // 1024
+    return out
+
+
+def parse_cpuinfo(text):
+    """The processor's model and how many logical CPUs it has, from /proc/cpuinfo."""
+    model = ""
+    cpus = 0
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key in ("model name", "Processor", "Hardware", "cpu model"):
+            if not model:
+                model = value.strip()
+        elif key == "processor":
+            cpus += 1
+    return {"model": model, "cpus": cpus}
+
+
+def parse_loadavg(text):
+    """The three load averages; nothing at all when the line is not three numbers."""
+    try:
+        return [round(float(part), 2) for part in text.split()[:3]]
+    except (ValueError, IndexError):
+        return []
+
+
+def host_facts(config):
+    """Which machine is this, and what it has left.
+
+    The controller is a container, but it shares this machine's kernel: the CPU, the RAM,
+    the load and the disk behind the store are all readable from /proc and the mount it
+    already has. The GRAPHICS CARD is not - the device is mounted only into the engine's
+    container - so it is the one thing read from a record instead: /ctrl/host, written by
+    the installer, where nvidia-smi and rocminfo exist. Every field is optional on
+    purpose: a machine with no card, or a record nobody wrote, is not an error here, and
+    a caller asking 'what am I tuning' should get an answer rather than a 500.
+    """
+    recorded = read_kv(os.path.join(config.ctrl_dir, "host"))
+    # 'gpu.driver' is a bare version string the doctor keeps fresh (a card's driver moves
+    # under you); the install record is where the NAME and the VRAM live, which nothing
+    # else here can see.
+    fresh_driver = _proc(os.path.join(config.ctrl_dir, "gpu.driver")).strip()
+    disk = {}
+    for path in (os.path.join(config.ctrl_dir, "data"), config.ctrl_dir):
+        try:
+            st = os.statvfs(path)
+        except OSError:
+            continue
+        disk = {"path": path,
+                "free_gib": round(st.f_bavail * st.f_frsize / 2 ** 30, 1),
+                "total_gib": round(st.f_blocks * st.f_frsize / 2 ** 30, 1)}
+        break
+    try:
+        uptime = int(float(_proc("/proc/uptime", "0").split()[0] or 0))
+    except (ValueError, IndexError):
+        uptime = 0
+    return {
+        "hostname": _proc("/proc/sys/kernel/hostname").strip(),
+        "cpu": parse_cpuinfo(_proc("/proc/cpuinfo")),
+        "memory": parse_meminfo(_proc("/proc/meminfo")),
+        "load": parse_loadavg(_proc("/proc/loadavg")),
+        "uptime_s": uptime,
+        "disk": disk,
+        # From the install-time record, deliberately: this container has no card.
+        "gpu": {"name": recorded.get("GPU_NAME", ""),
+                "vram_mib": recorded.get("GPU_VRAM_MIB", ""),
+                "driver": fresh_driver or recorded.get("GPU_DRIVER", "")},
+        "gpu_recorded_at": recorded.get("RECORDED", ""),
+    }
+
+
 def tuning_forwarded(desc):
     """Which of the tuning values this descriptor ACTUALLY hands the engine.
 

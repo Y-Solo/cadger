@@ -521,6 +521,20 @@ class EngineRouteTests(ServerTestCase):
         self.assertEqual(200, status)
         self.assertEqual(json.loads(body)["path"], "/config")   # and so was a write
 
+    def test_the_host_is_reported(self):
+        """Which machine runs the models: a caller that is about to tune it must know."""
+        self.start()
+        status, _, body = self.request("GET", "/host")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["object"], "host")
+        self.assertIn("cpus", data["cpu"])
+        self.assertIn("total_mib", data["memory"])
+        # An empty gpu block is an ANSWER (no card this machine can see, or no record):
+        # a caller asking what it is tuning should not get a 500 for that.
+        self.assertIn("gpu", data)
+        self.assertEqual(sorted(data["gpu"]), ["driver", "name", "vram_mib"])
+
     def test_the_engine_surface_is_shown(self):
         self.useState()
         status, _, body = self.request("GET", "/engine")

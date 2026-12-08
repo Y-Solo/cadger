@@ -141,6 +141,11 @@ installer_ensure_state() {
         # kv_set wrote models.conf as root; restore the owner 'install -o llm' gives.
         chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_MODELS_CONF" 2>/dev/null || true
     fi
+    # What this machine IS, for the API: the controller shares the kernel and can read the
+    # CPU, the RAM and the disk by itself, but NOT the graphics card - the device is
+    # mounted only into the engine's container. So the card is recorded here, where the
+    # tools that know about it exist.
+    installer_record_host
     log_ok "models, settings, engine descriptors and the store are in place"
 }
 
@@ -222,4 +227,36 @@ installer_read_env_config() {
     IDLE_TIMEOUT="$CADGER_IDLE_TIMEOUT_DEFAULT"
     LLM_PORT="$(sed -n 's/^LLM_PORT=//p' "$env_file" | tail -1)"; LLM_PORT="${LLM_PORT:-$CADGER_LLM_PORT_DEFAULT}"
     log_step "API port $PROXY_PORT (settings.conf), engine port $LLM_PORT, idle timeout ${IDLE_TIMEOUT}s"
+}
+
+# installer_record_host — write what this machine IS, for the API to hand back.
+#
+# The controller runs in a container with this machine's kernel: it reads the CPU, the
+# RAM, the load and the disk from /proc and its own mounts. The GRAPHICS CARD is the
+# exception — the device is mounted only into the engine's container — so it is recorded
+# here, at install time, where nvidia-smi and rocminfo exist. GET /host then answers
+# "what am I tuning", which is the first question a caller has and the one it cannot
+# answer from the API alone.
+#
+# A machine with no card this installer can NAME is not an error: nothing is written, and
+# the API reports an empty gpu block rather than a 500.
+installer_record_host() {
+    local name="" vram="" driver="" rec
+    driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ' || true)"
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+        name="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | tr -d '\r' || true)"
+        vram="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' \r' || true)"
+    elif command -v rocminfo >/dev/null 2>&1; then
+        name="$(rocminfo 2>/dev/null | sed -n 's/^ *Marketing Name: *//p' | head -1 || true)"
+    elif [ -d /dev/dri ]; then
+        name="Intel GPU"
+    fi
+    [ -n "$name" ] || return 0
+    [ "${DRY_RUN:-0}" = 0 ] || { log_step "host record (dry run): $name"; return 0; }
+    rec="$(mktemp)"
+    printf 'GPU_NAME=%s\nGPU_VRAM_MIB=%s\nGPU_DRIVER=%s\nRECORDED=%s\n' \
+        "$name" "$vram" "$driver" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$rec"
+    run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" "$rec" "$CADGER_STATE_DIR/host"
+    rm -f "$rec"
+    log_ok "host record: $name${vram:+ (${vram} MiB)}${driver:+, driver $driver}"
 }

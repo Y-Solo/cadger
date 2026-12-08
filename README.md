@@ -168,6 +168,12 @@ How the agent talks to the PC:
   costing a refused start.
 - **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
   the idle timer.
+- **`GET /host`** answers which machine runs the models: CPU and cores, RAM total and
+  available, load, uptime, the disk behind the store, and the graphics card with its VRAM
+  and driver. The controller reads the first ones from `/proc` (it shares this machine's
+  kernel); the card comes from a record the installer wrote, because the device is mounted
+  only into the engine's container. Every field is optional on purpose: no card, or no
+  record, is an answer rather than an error.
 - **`GET /engine`** answers what the engine *is*: the descriptor that declares it,
   the tuning in force (**and which half of it the descriptor actually hands over**),
   the options a person set on this model, and the tail of the engine's own log — where a
@@ -477,3 +483,66 @@ distribution other than Bluefin is genuinely useful.
 ## License
 
 MIT — see [LICENSE](LICENSE). Take it, run it, change it, ship it.
+
+## Tuning this machine, from an AI
+
+cadger hands over **nothing** as a performance default: no window, no KV format, no GPU
+layers. That is deliberate — an engine should run the values its operator chose, not the
+ones a relay guessed. The consequence is that tuning is a job, and it is a job an AI does
+well, *if* it is told what the machine is and how to measure. This is that prompt. Paste
+it into the agent driving the machine (the one that can reach this API), and let it work.
+
+> **You are tuning an inference engine that cadger relays on a gaming PC.**
+>
+> **What machine you are tuning.** `GET /host` — CPU, cores, RAM total and free, the
+> graphics card, its VRAM and its driver, the disk left. Read it FIRST: advice for a 24 GB
+> card is wrong for a 12 GB one, and most of what you are about to find online is written
+> for somebody else's card.
+>
+> **What the engine is, and every knob it takes.** `GET /engine` — the descriptor, the
+> tuning in force, which half of it the descriptor actually hands over (`tuning_forwarded`),
+> the options set on this model, and the tail of the engine's own log. The engine's own
+> manual is the authority on what IT takes: for llama.cpp, every flag has an environment
+> twin (`LLAMA_ARG_*`, set with `POST /engine/env`); for PolyStrata, the 67 launch options
+> go through `POST /engine/flags`, and its own settings through
+> `GET|POST /engine/settings`. Do not invent a flag — the shapes differ per engine, and a
+> made-up one is an engine that refuses to start.
+>
+> **Ground rules, and they are not negotiable.**
+> 1. *Measure before you declare.* The numbers you need are in the engine's own output:
+>    `GET /props`, `GET /metrics`, and each request's timings in `GET /engine` → `log_tail`.
+> 2. *One change at a time.* A bundle that helps tells you nothing about which part helped,
+>    and a bundle that hurts tells you nothing at all.
+> 3. *A setting that cannot take effect must be visible as such.* If the engine refuses to
+>    start with what you wrote, `log_tail` says why, and the previous file is one `.bak`
+>    away. Never leave a machine that does not come up.
+> 4. *The engine refuses an over-long prompt instead of truncating it.* So a window that
+>    is too small is a hard failure for the caller, not a silent cut.
+>
+> **Pass 1 — the parameters.** Search Reddit, YouTube, the engine's issue tracker and the
+> model's own card for settings people MEASURED on hardware like this one, then test them
+> here rather than trusting them:
+> * take a baseline first — decode tokens/s and prefill tokens/s at a real prompt length,
+>   and the VRAM left; the machine must be free (nobody at the keyboard) for any of it;
+> * pick the candidates that fit THIS card and RAM (from `GET /host`);
+> * apply one, restart happens on its own (a change to `engine.env` or the engine's file
+>   restarts it; `models.conf` too), and re-measure the same way;
+> * keep what is faster on the same numbers, revert what is not, and say which is which.
+> * the engine's own log is the arbiter: a setting it ignored is a setting that did nothing.
+>
+> **Pass 2 — the largest window this machine can actually serve.** Not the model's
+> advertised maximum, and not what the card's marketing claims: the largest `--context` /
+> `LLAMA_ARG_CTX_SIZE` that still (a) loads, (b) answers a real prompt of that length, and
+> (c) does so fast enough to be usable. Search upwards in steps — 32K, 64K, 128K, 256K —
+> measuring prefill and decode each time, and stop at the first that fails, is refused, or
+> drops below what you would call usable. The cap is cheap when empty; what costs is
+> filling it, so measure with a prompt that is long, not with an empty one.
+>
+> **Then report:** the machine (`GET /host`), the engine and the values you kept, the
+> measured numbers before and after, the largest window that held, and every candidate you
+> dropped with the number that made you drop it. A list somebody cannot check is worse than
+> a limitation they know about.
+
+cadger's side of the bargain: nothing is preset, so what you find is what runs; every
+change is written down (the descriptor, `models.conf`, `engine.env`, the engine's own
+config), reversible, and needs no root; and the engine's log is always one request away.

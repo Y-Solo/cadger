@@ -173,10 +173,16 @@ Target machine ("the PC"):
   OpenAI endpoints : ${api}/v1/...           <- engine: chat/completions only
 
   The engine itself: GET ${api}/engine       <- read this BEFORE tuning anything: the
-                     descriptor that declares the engine, the tuning in force, and
-                     engine.env, the values cadger hands the engine verbatim. The
-                     engine's own flags are the authority on what IT takes, and they
-                     live in its image, not here - so ask, do not assume.
+                     descriptor that declares the engine, the tuning in force and which
+                     half of it the descriptor actually hands over, the options a person
+                     set on this model, and the tail of the engine's own log - which is
+                     where a start that failed says why. The engine's own flags are the
+                     authority on what IT takes, and they live in its image, not here - so
+                     ask first.
+  The machine itself: GET ${api}/host        <- what you are tuning: CPU, cores, RAM free,
+                     the card, its VRAM and driver, the disk left. Advice for a 24 GB card
+                     is wrong for a 12 GB one, and this is the only place to learn which
+                     this is.
   Tune the engine  : POST ${api}/engine/env  {"set":{"KEY":"value"}} and/or {"unset":["KEY"]}
                      Writes engine.env, the ONE file a caller may write for an engine,
                      and it needs no root. The supervisor watches it, so the engine

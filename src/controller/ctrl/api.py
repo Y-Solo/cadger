@@ -154,6 +154,16 @@ class Handler(BaseHTTPRequestHandler):
             "state": state,
         })
 
+    def _host(self):
+        """Which machine runs the models, and what it has left.
+
+        GET /engine says what the ENGINE is; this says what it runs ON - the question a
+        caller asks before tuning anything, and the one it cannot answer from the API
+        alone: the container it is talking to has no graphics card, the numbers move, and
+        'a 12 GB card' is not the same advice as 'a 24 GB one'.
+        """
+        self._json(200, {"object": "host", **engine.host_facts(self.ctx.config)})
+
     def _engine(self):
         """What the active engine IS, and every knob cadger hands it.
 
@@ -466,6 +476,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._config()
         if method == "GET" and normalized == "/engine":
             return self._engine()
+        if method == "GET" and normalized == "/host":
+            return self._host()
         if method == "POST" and normalized == "/engine/env":
             return self._set_engine_env()
         if method == "POST" and normalized == "/engine/flags":
