@@ -65,8 +65,11 @@ EOF
 # the source gives nothing usable (then nothing is verified, and it says so).
 fetch_remote_sha256() {  # fetch_remote_sha256 URL
     local url="$1" etag
+    # tolower($1) rather than awk's BEGIN{IGNORECASE=1}: that is a gawk extension,
+    # and on mawk (Debian, Ubuntu) it is ignored - the match would then be
+    # case-SENSITIVE and a capitalised Content-Length/ETag would be missed.
     etag="$(curl -sIL -m 30 "$url" 2>/dev/null \
-            | awk 'BEGIN{IGNORECASE=1}/^etag:/{v=$2} END{gsub(/[\r"]/,"",v); sub(/^W\//,"",v); print v}')"
+            | awk 'tolower($1)=="etag:"{v=$2} END{gsub(/[\r"]/,"",v); sub(/^W\//,"",v); print v}')"
     case "$etag" in
         ''|*[!0-9a-fA-F]*) return 0 ;;   # nothing usable: say so by printing nothing
     esac
@@ -85,11 +88,11 @@ fetch_remote_sha256() {  # fetch_remote_sha256 URL
 fetch_remote_size() {  # fetch_remote_size URL
     local url="$1" size
     size="$(curl -sIL -m 30 "$url" 2>/dev/null \
-            | awk 'BEGIN{IGNORECASE=1}/^content-length:/{v=$2} END{gsub(/\r/,"",v); print v}')"
+            | awk 'tolower($1)=="content-length:"{v=$2} END{gsub(/\r/,"",v); print v}')"
     case "$size" in
         ''|*[!0-9]*)
             size="$(curl -sL -m 30 -r 0-0 -o /dev/null -D - "$url" 2>/dev/null \
-                    | awk 'BEGIN{IGNORECASE=1}/^content-range:/{n=split($0,a,"/"); v=a[n]}
+                    | awk 'tolower($1)=="content-range:"{n=split($0,a,"/"); v=a[n]}
                            END{gsub(/[^0-9]/,"",v); print v}')"
             ;;
     esac
@@ -137,13 +140,13 @@ cmd_fetch() {
     local repo="" quant="" url="" name="" sha="" parts="${CADGER_FETCH_PARTS:-6}" force=0
     while [ $# -gt 0 ]; do
         case "$1" in
-            --parts)  parts="${2:-6}"; shift 2 ;;
+            --parts)  [ $# -ge 2 ] || cadger_die "--parts needs a value"; parts="$2"; shift 2 ;;
             --parts=*) parts="${1#*=}"; shift ;;
-            --url)    url="${2:-}"; shift 2 ;;
+            --url)    [ $# -ge 2 ] || cadger_die "--url needs a value"; url="$2"; shift 2 ;;
             --url=*)  url="${1#*=}"; shift ;;
-            --name)   name="${2:-}"; shift 2 ;;
+            --name)   [ $# -ge 2 ] || cadger_die "--name needs a value"; name="$2"; shift 2 ;;
             --name=*) name="${1#*=}"; shift ;;
-            --sha256) sha="${2:-}"; shift 2 ;;
+            --sha256) [ $# -ge 2 ] || cadger_die "--sha256 needs a value"; sha="$2"; shift 2 ;;
             --sha256=*) sha="${1#*=}"; shift ;;
             --force)  force=1; shift ;;
             -h|--help) fetch_usage; return 0 ;;
@@ -152,7 +155,18 @@ cmd_fetch() {
         esac
     done
     case "$parts" in ''|*[!0-9]*) cadger_die "--parts takes a whole number" ;; esac
+    # Strip leading zeros: the shell's arithmetic below reads '08' as an invalid
+    # octal literal and aborts with a message about a number too large for its base.
+    parts="$(printf '%s' "$parts" | sed 's/^0*//')"; parts="${parts:-0}"
     { [ "$parts" -ge 1 ] && [ "$parts" -le 32 ]; } || cadger_die "--parts must be between 1 and 32"
+    if [ -n "$sha" ]; then
+        # The hash is compared byte-for-byte, so a value typed in capitals would
+        # fail every download. Normalise it, then refuse anything that is not a
+        # sha256 at all - the message is then about the flag, not a phantom mismatch.
+        sha="$(printf '%s' "$sha" | tr 'A-F' 'a-f')"
+        case "$sha" in *[!0-9a-f]*|'') cadger_die "--sha256 must be 64 hex characters" ;; esac
+        [ "${#sha}" -eq 64 ] || cadger_die "--sha256 must be 64 hex characters"
+    fi
     [ -n "$url" ] || [ -n "$repo" ] || { fetch_usage; return 2; }
 
     require_state_dir
@@ -166,9 +180,17 @@ cmd_fetch() {
                  | tr ',' '\n' | sed -n 's/.*"rfilename":"\([^"]*\.gguf\)".*/\1/p')"
         [ -n "$files" ] || cadger_die "no .gguf in '$repo' (or that repository does not exist)"
         if [ -n "$quant" ]; then
-            # -F: the quant is a pattern the user typed, not a regular expression.
-            # Without it, 'Q4' happily matches 'IQ4_XS' and you get another model.
-            name="$(printf '%s\n' "$files" | grep -iF -m1 -- "$quant" || true)"
+            # The quant is a SUFFIX of the file's stem, set off by a separator. A
+            # plain substring match is wrong twice over: ':Q4_0' would also match
+            # 'IQ4_0', and ':Q4' would match 'IQ4_XS' - a different model, fetched
+            # without a word. Requiring the boundary picks the quant that was named
+            # and nothing else.
+            name="$(printf '%s\n' "$files" | awk -v q="$quant" '
+                { stem=$0; sub(/\.gguf$/, "", stem)
+                  s=tolower(stem); k=tolower(q); L=length(k)
+                  if (L > 0 && (s == k || (length(s) > L &&
+                      substr(s, length(s) - L) == k &&
+                      substr(s, length(s) - L, 1) ~ /[^a-z0-9]/))) print $0 }' | head -1)"
             [ -n "$name" ] || cadger_die "nothing matching '$quant' in $repo. It has:
 $(printf '%s\n' "$files" | sed 's/^/  /')"
         else
@@ -202,8 +224,21 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     # Named after the file, its size AND the part count: repartitioning a resumed
     # download (a different --parts) would otherwise reuse parts sliced at other
     # offsets and stitch wrong bytes that only the final checksum would catch.
-    local tmp="$CADGER_GGUF_DIR/.fetch.$base.$size.$parts"
+    # The folder is named after the file, its size, the part count AND the source:
+    # resuming into the parts of a DIFFERENT source with the same file name, size
+    # and part count - and no published hash to catch it - would stitch two
+    # servers' bytes into a file that passes the size check.
+    local src_id; src_id="$(printf '%s' "$url" | sha256sum | cut -c1-16)"
+    local tmp="$CADGER_GGUF_DIR/.fetch.$base.$size.$parts.$src_id"
     mkdir -p "$tmp" || cadger_die "cannot write in $CADGER_GGUF_DIR"
+    # One fetch per part folder. Two concurrent runs of the SAME source would
+    # otherwise append their bytes into the same part.N: the length check at the
+    # end would refuse the result, but only after both downloads had run.
+    # flock is optional; without it the behaviour is exactly as before.
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$tmp/.lock"
+        flock 9
+    fi
     # A leftover attempt file can only come from a killed run: it is not a part,
     # it is scratch, so it is removed before starting.
     rm -f "$tmp"/.attempt.* 2>/dev/null || true
@@ -302,7 +337,7 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     case "$base" in
         *[Mm][Mm][Pp][Rr][Oo][Jj]*)
             log_info "not offered as a model: a picture reader is loaded beside one, never instead of one" ;;
-        *-of-*.gguf)
+        *-[0-9]*-of-[0-9]*.gguf)
             # Neither part: a split model is ONE model, and its reference is the
             # engine's own name for it (qwen4/UD-IQ4_XS, say) - not a file name.
             # A part advertised as a model is a switch that may not start, which is

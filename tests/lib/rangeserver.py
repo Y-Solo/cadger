@@ -16,6 +16,7 @@ fetch has nothing to verify against and must say so rather than abort.
 Each request appends one line to LOGFILE: "<range header or '-'><TAB><status>".
 """
 import http.server
+import hashlib
 import socketserver
 import sys
 import threading
@@ -42,7 +43,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(len(BODY)))
         if not NO_ETAG:
-            self.send_header("ETag", '"%s"' % ("0" * 64))
+            # The REAL content hash, as Hugging Face publishes it: the LFS object id
+            # IS the file's sha256. A dummy value made the "verify against the
+            # source's own hash" path untestable - the fetch would compare against a
+            # hash that could never match.
+            self.send_header("ETag", '"%s"' % hashlib.sha256(BODY).hexdigest())
         self.end_headers()
 
     def do_GET(self):

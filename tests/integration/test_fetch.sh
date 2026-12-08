@@ -53,7 +53,7 @@ assert_contains "$(cat "$T/out")" 'sha256 verified' "the checksum was verified, 
 # A fetched file is a model the machine HAS: it must land in the list a remote agent
 # is offered, or the agent sees a model list that omits the only file on disk.
 assert_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'file:model.gguf' "the fetched file was registered as a model"
-N_RANGES="$(grep -c 206 "$T/log")"
+N_RANGES="$(awk -F'\t' '$2=="206"' "$T/log" | wc -l | tr -d ' ')"
 assert_eq '3' "$N_RANGES" "three range requests were made (one per part)"
 
 t_begin "a picture reader is not offered as a model"
@@ -94,7 +94,15 @@ t_begin "an existing file is not downloaded again"
 "$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name model.gguf --parts 3 > "$T/out4" 2>&1
 assert_status 0 $? "exit 0"
 assert_contains "$(cat "$T/out4")" 'already fetched' "it said so"
-assert_eq '0' "$(grep -c 206 "$T/log")" "and asked for nothing"
+assert_eq '0' "$(awk -F'\t' '$2=="206"' "$T/log" | wc -l | tr -d ' ')" "and asked for nothing"
+
+t_begin "the source's own hash (ETag) is used when none is given"
+# Hugging Face answers a HEAD with the LFS object id as the ETag - the file's
+# sha256. That path has to work on its own: a case-sensitive header match, or a
+# source that published a wrong ETag, would silently skip verification.
+"$CLI" fetch --url "http://127.0.0.1:$PORT/payload.bin" --name etag.gguf --parts 3 > "$T/out9" 2>&1
+assert_status 0 $? "fetch succeeded without --sha256"
+assert_contains "$(cat "$T/out9")" 'sha256 verified' "and it verified against the source's own hash"
 
 t_begin "a mirror that ignores Range is detected, not stitched"
 kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null

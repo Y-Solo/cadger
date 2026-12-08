@@ -93,7 +93,7 @@ print_agent_prompt() {
         name="$(basename "$f")"
         case "$name" in
             *[Mm][Mm][Pp][Rr][Oo][Jj]*) continue ;;
-            *-of-*.gguf)                 continue ;;
+            *-[0-9]*-of-[0-9]*.gguf)  continue ;;
         esac
         available_one="${available_one}${available_one:+, }file:${name}"
     done
