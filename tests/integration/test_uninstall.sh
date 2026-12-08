@@ -95,7 +95,7 @@ run_uninstall() {   # run_uninstall [sendmail-user]
         CADGER_UNINSTALL_PATH="$ROOT/usr/local/libexec/cadger/uninstall.sh" \
         CADGER_POLKIT_FILE="$ROOT/etc/polkit-1/rules.d/50-cadger.rules" \
         CADGER_WOL_FALLBACK="$ROOT/etc/systemd/network/50-cadger-wol.link" \
-        sh "$UNINST" > "$T/out" 2>&1
+        bash "$UNINST" > "$T/out" 2>&1
     return $?
 }
 
@@ -144,7 +144,7 @@ run_as_human() {   # run_as_human  (SUDO_USER set to $CALLER)
         CADGER_POLKIT_FILE="$ROOT/etc/polkit-1/rules.d/50-cadger.rules" \
         CADGER_WOL_FALLBACK="$ROOT/etc/systemd/network/50-cadger-wol.link" \
         SUDO_USER="$CALLER" \
-        sh "$UNINST" > "$T/out" 2>&1
+        bash "$UNINST" > "$T/out" 2>&1
     return $?
 }
 
