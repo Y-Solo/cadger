@@ -77,7 +77,7 @@ wait_newpid() {  # wait_newpid OLD_PID [TRIES]
 CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" CADGER_POLL=1 CADGER_STOP_GRACE=2 \
     "$SUP" > "$T/sup.log" 2>&1 &
 SUP_PID=$!
-trap 'kill "$SUP_PID" 2>/dev/null; kill "$(engine_pid)" 2>/dev/null; t_cleanup' EXIT
+trap 'kill "$SUP_PID" 2>/dev/null; p="$(engine_pid)"; [ "$p" != 0 ] && kill "$p" 2>/dev/null; t_cleanup' EXIT
 
 t_begin "the engine starts on its own"
 if wait_for "$CTRL/engine.pid" 80; then t_ok "engine started"; else t_fail "engine started"; fi
@@ -196,5 +196,33 @@ fi
 assert_contains "$(cat "$T/sup.log")" 'handing the GPU back' "and the journal says why"
 wait "$SUP_PID" 2>/dev/null
 SUP_PID=""   # the EXIT trap must not signal a dead pid
+
+t_begin "a machine with no model parks instead of looping for ever"
+# models.conf names no model: an install that downloaded none, on an engine that
+# declares no default of its own. An engine started with an empty --family/--model
+# fails its own setup, the unit restarts it, and the machine loops saying nothing -
+# so the supervisor must PARK, say it once, and let the API report 'no model'. The
+# cards below are the ones that used to fail: nothing started, and the reason absent.
+cat > "$CTRL/engines/demo.conf" <<EOF
+NAME=demo
+CMD=sh -c 'echo \$\$ > $CTRL/engine.pid; sleep 300'
+EOF
+printf '# nothing to serve yet\n' > "$CTRL/models.conf"
+rm -f "$CTRL/engine.pid" "$CTRL/stop" "$CTRL/try"
+CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" CADGER_POLL=1 CADGER_STOP_GRACE=2 \
+    "$SUP" > "$T/sup2.log" 2>&1 &
+SUP2_PID=$!
+i=0
+while [ "$i" -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+if [ -e "$CTRL/engine.pid" ]; then
+    t_fail "nothing should have been started" "an engine ran with no model to serve"
+else
+    t_ok "no engine was started: the machine is parked, not broken"
+fi
+# Said ONCE. A message per poll would be a journal nobody can read, which is the
+# reason the guard exists at all.
+assert_eq 1 "$(grep -c 'nothing to serve' "$T/sup2.log")" "and the reason is stated exactly once"
+kill "$SUP2_PID" 2>/dev/null
+wait "$SUP2_PID" 2>/dev/null
 
 t_summary

@@ -42,8 +42,14 @@ cadger_log "supervising engine=$ENGINE (ctrl=$CADGER_CTRL store=$CADGER_STORE po
 # loop stop the engine on its very next iteration - loading a multi-gigabyte model
 # for nothing. A flag left by a crash is still cleared by the controller; until then
 # the engine stays parked.
+SAID_NO_MODEL=0
 if ! held; then
-    start_engine
+    if model_ready; then
+        start_engine
+    else
+        cadger_log "$(no_model_words)"
+        SAID_NO_MODEL=1
+    fi
 fi
 LAST=$(conf_snapshot)
 
@@ -56,9 +62,22 @@ while :; do
 
     # Nothing running and the GPU is ours: (re)start. This is the path taken
     # after the flags disappear, so the LLM returns without a reboot.
+    # A machine with no model to serve parks here instead of starting an engine that
+    # would fail its own setup and be restarted for ever: it says so ONCE, and the API
+    # reports 'no model'. A selection wakes it within a poll.
     if [ -z "$CHILD" ]; then
-        start_engine
-        LAST=$(conf_snapshot)
+        if model_ready; then
+            start_engine
+            LAST=$(conf_snapshot)
+            SAID_NO_MODEL=0
+        else
+            if [ "$SAID_NO_MODEL" != 1 ]; then
+                cadger_log "$(no_model_words)"
+                SAID_NO_MODEL=1
+            fi
+            sleep "$CADGER_POLL"
+            continue
+        fi
     fi
 
     if ! kill -0 "$CHILD" 2>/dev/null \

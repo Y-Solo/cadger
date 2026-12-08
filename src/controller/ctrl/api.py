@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from . import engine
 from . import proxy
 from .models import valid_context, valid_file_name, valid_name, valid_vision
+from .state import STATE_FREE
 
 log = logging.getLogger("ctrl.api")
 
@@ -132,14 +133,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _models(self):
         cfg = self.ctx.models.read()
+        chosen = engine.model_selected(cfg)
+        state = self.ctx.llm_state()
+        if not chosen and state == STATE_FREE:
+            # A state of its own, not an error and not 'busy': nobody is at the PC, and
+            # there is simply nothing to serve yet. 'busy' would blame the human and
+            # 'unavailable' would blame the engine - both wrong, and both send a caller
+            # to debug the wrong half of the machine. A human at the keyboard still wins:
+            # that is the fact a caller must act on, and 'model_selected' carries this one
+            # whatever the state says.
+            state = "no model"
         self._json(200, {
             "object": "list",
             "engine": self.ctx.engine(),
             "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", ""),
                        "context": cfg.get("CONTEXT", "")},
+            "model_selected": chosen,
             "known": self.ctx.models.known(),
             "available": self.ctx.models.available(),
-            "state": self.ctx.llm_state(),
+            "state": state,
         })
 
     def _engine(self):

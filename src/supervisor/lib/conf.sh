@@ -109,6 +109,26 @@ cadger_read_models() {
     esac
 }
 
+# model_ready — is there anything to serve at all?
+#
+# models.conf is the human's file, and it may legitimately name no model: an install
+# that downloaded none, on an engine that declares no default of its own, is a machine
+# with nothing to run YET - a real state, not a broken one. An engine started with an
+# empty --family/--model fails its own setup, the unit restarts it, and the machine
+# loops saying nothing; parking instead lets the API report it plainly ('no model'), and
+# the first selection wakes it within seconds. Called after cadger_read_models(), which
+# is what fills FAMILY, MODEL and FPATH.
+model_ready() {
+    [ -n "$FAMILY" ] && [ -n "$MODEL" ] && return 0
+    [ -n "$FPATH" ] && return 0
+    return 1
+}
+
+# no_model_words — the one sentence a machine in that state says, wherever it says it.
+no_model_words() {
+    printf '%s' "nothing to serve: models.conf names no model (an install that downloaded none, on an engine with no default). Pick one - 'cadger pull <model>', POST /models/select - and this starts within seconds."
+}
+
 # conf_snapshot — the fingerprint the main loop watches for a restart. Only the
 # files that change what the engine runs go in: models.conf (a model switch) and
 # engine.env (the human's extra settings). settings.conf is NOT watched here: a

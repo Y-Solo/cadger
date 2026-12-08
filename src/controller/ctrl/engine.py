@@ -169,6 +169,19 @@ def write_env(config, set_items, unset_items):
     write_atomic(config.engine_env_path, "\n".join(out) + "\n")
 
 
+def model_selected(models_cfg):
+    """Is there a model to serve at all?
+
+    A machine that installed without downloading one - a real, deliberate answer - has
+    an empty models.conf. That is not a broken machine, and the API has to be able to
+    say so: the state becomes 'no model', which is neither 'busy' (nobody is at the PC)
+    nor 'unavailable' (the engine is fine; it has simply nothing to run).
+    """
+    if models_cfg.get("FAMILY") and models_cfg.get("MODEL"):
+        return True
+    return bool(models_cfg.get("MODEL_PATH"))
+
+
 def tuning_forwarded(desc):
     """Which of the tuning values this descriptor ACTUALLY hands the engine.
 

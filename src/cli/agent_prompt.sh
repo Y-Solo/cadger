@@ -50,7 +50,11 @@ print_agent_prompt() {
         ''|*[!0-9]*) ctx_tokens="" ;;
         *)           ctx_tokens="$ctx_raw" ;;
     esac
-    [ -n "$ctx_tokens" ] || ctx_tokens=32768   # a conservative floor, never a guess
+    # NO floor is substituted when models.conf says nothing, and this used to say 32768.
+    # cadger presets no window, so a number invented here would be a claim about a
+    # machine that never chose one - and a client that compresses on a made-up number is
+    # the exact failure this line exists to prevent. Unset means unset: the engine
+    # reports what it really uses, and the prompt says so below.
     # WHAT THIS PC ACTUALLY HOLDS, rendered into the task. A prompt that says "let me
     # choose among the models" is not checkable; one that names the reference makes the
     # last line of the agent's answer a verification instead of a claim.
@@ -58,6 +62,30 @@ print_agent_prompt() {
     [ -n "$active" ] || active="$(engine_get "$ENGINE" DEFAULT_MODEL 2>/dev/null || true)"
     [ -n "$active" ] || active="(nothing selected yet)"
     case "$active" in file:*) active_id="${active#file:}" ;; *) active_id="$active" ;; esac
+    # The part of the provider block that only makes sense once something IS chosen. Built
+    # here rather than written out in the prompt because there are three cases and only one
+    # of them is the happy one: with nothing selected, the block would name a model id that
+    # does not exist (and the picker would offer it); with no window chosen, printing a
+    # number would be a claim about a machine that never made one, and omitting the line
+    # while saying where to read it is the honest version.
+    if [ "$active" = "(nothing selected yet)" ]; then
+        provider_tail="        # NOTHING IS SELECTED on this PC yet, so there is no model id to write here.
+        # Pull one first - 'cadger pull <model>' on the PC, or POST ${api}/models/select -
+        # then run 'cadger agent-prompt' again and this block will carry the real id."
+    elif [ -n "$ctx_tokens" ]; then
+        provider_tail="        default_model: ${active_id}
+        context_length: ${ctx_tokens}      # what models.conf asks for; the engine's own report (GET ${api}/props) is the authority
+        models:
+          ${active_id}:
+            context_length: ${ctx_tokens}"
+    else
+        provider_tail="        default_model: ${active_id}
+        # context_length: - NO window is chosen on this PC. Read it from GET ${api}/props
+        # (default_generation_settings.n_ctx) and put THAT number here: an invented one is
+        # what makes a client compress too late.
+        models:
+          ${active_id}:"
+    fi
     # The idle timeout the prompt announces must be the machine's ACTUAL one. On a real
     # run the question just set it; a dry run on an installed machine has to read what is
     # deployed, or it would announce the shipped default (300) to an agent whose PC
@@ -126,9 +154,13 @@ Target machine ("the PC"):
   MAC address      : ${PC_MAC}    (for Wake-on-LAN)
   API entry        : ${api}          <- controller: status, catalogue, model choice
   CATALOGUE        : GET ${api}/models        (the ONLY source of truth for what exists)
-  Choose a model   : POST ${api}/models/select  {"family":"qwen36","model":"UD-Q3_K_M"}
+  Choose a model   : POST ${api}/models/select  {"family":"<family>","model":"<model>"}
+                     <- the names are the ENGINE's own, and GET ${api}/models lists the
+                        ones that exist: never invent them, and never guess a shape from
+                        another engine's vocabulary. This line is the SHAPE, not an
+                        example to copy.
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
-  ...read pictures : POST ${api}/models/select  {"family":"qwen4","model":"UD-IQ4_XS","vision":"yes"}
+  ...read pictures : POST ${api}/models/select  {"family":"<family>","model":"<model>","vision":"yes"}
   Context window   : POST ${api}/models/select  {"context":262144}
                      (tokens; 4096 to 1048576, or "256k". Alone, it keeps the model you
                       already have - no need to name it again. GET ${api}/models reports
@@ -191,11 +223,7 @@ Target machine ("the PC"):
         api: ${api}/v1
         transport: chat_completions
         # no api_key and no key_env on purpose: this PC requires no key at all
-        default_model: ${active_id}
-        context_length: ${ctx_tokens}      # this PC reports ${ctx_raw:-nothing}; treat it as approximate
-        models:
-          ${active_id}:
-            context_length: ${ctx_tokens}
+${provider_tail}
 
   The id must match what GET /v1/models publishes. If you run your own relay in front of
   me, register the RELAY here instead - one layer, not two.
@@ -216,7 +244,7 @@ What this PC holds right now:
   * Two shapes are never a model of their own, wherever they appear: a picture reader
     (any name containing "mmproj" - it is loaded BESIDE a model, never instead of one)
     and the parts of a split model (a name ending in "-NNNNN-of-NNNNN.gguf"). A split
-    model is ONE model, served through its engine's own name - "qwen4/UD-IQ4_XS", say -
+    model is ONE model, served through its engine's own name - "<family>/<model>", say -
     never through a file name.
   * "active" alone is NOT enough: the list becomes a one-slot view, and a client that
     switches models loses the way back to the one it left.
@@ -298,7 +326,7 @@ service — that is expected, and you do not need to ask me first:
 
 Then PROVE it, and show me the evidence:
   * GET your own provider's /v1/models and paste the list: it must contain the id you
-    chose for "${active_id}" — currently the only model on the PC.
+    chose for "${active_id}".
   * Show the picker: the id must be selectable in "hermes model" (or the dashboard's model
     list), not only reachable by hand-rolling a request.
   * Tell me which file you changed and which service you restarted.

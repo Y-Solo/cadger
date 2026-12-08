@@ -166,6 +166,19 @@ class ModelsRouteTests(ServerTestCase):
         self.assertEqual(data["object"], "list")
         self.assertEqual(data["active"], {"family": "", "model": "", "context": ""})
         self.assertEqual(data["known"], [])
+        # Nothing is chosen yet, and the state SAYS so: a machine that installed without
+        # a model is waiting, not broken. 'free' would claim something is being served and
+        # 'busy' would blame a human who is not there - the two things a caller would then
+        # go and debug.
+        self.assertEqual(data["model_selected"], False)
+        self.assertEqual(data["state"], "no model")
+
+    def test_a_selection_clears_the_waiting_state(self):
+        self.start()
+        self.request("POST", "/models/select",
+                     body=json.dumps({"family": "qwen4", "model": "UD-IQ4_XS"}))
+        data = json.loads(self.request("GET", "/models")[2])
+        self.assertEqual(data["model_selected"], True)
         self.assertEqual(data["state"], "free")
 
     def test_select_writes_conf_and_known(self):
