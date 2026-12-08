@@ -89,7 +89,7 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(cfg["FAMILY"], "meta-llama")
         self.assertEqual(cfg["MODEL"], "Llama-3-8B")
         self.assertEqual(cfg["REF"], "meta-llama/Llama-3-8B")
-        self.assertEqual(cfg["CONTEXT"], "256k")   # defaults applied
+        self.assertEqual(cfg["CONTEXT"], "262144")   # defaults applied, as a number
         # KV TOO, and it is the one that matters: the documented default is q8_0, while
         # q4_0 makes these families fall back to fp16 upstream - silently. Asserting
         # CONTEXT alone let the controller reintroduce exactly that bug for every model
@@ -210,7 +210,7 @@ class SelectContextTests(unittest.TestCase):
 
     def test_no_context_leaves_the_default_alone(self):
         self.models.select("qwen4", "UD-IQ4_XS")
-        self.assertEqual(self.models.read()["CONTEXT"], "256k")   # the shipped default
+        self.assertEqual(self.models.read()["CONTEXT"], "262144")   # the shipped default
 
     def test_a_later_selection_keeps_the_context_it_was_given(self):
         self.models.select("qwen4", "UD-IQ4_XS", context=131072)

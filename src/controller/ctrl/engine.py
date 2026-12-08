@@ -17,8 +17,10 @@ A key the supervisor would refuse (not a shell name, PATH, LD_*, CADGER_*) is re
 HERE too. A setting accepted here and dropped there would be a setting that silently
 does nothing - the class of bug this whole area exists to avoid.
 """
+import json
 import os
 import re
+import shutil
 
 from .models import parse, write_atomic
 
@@ -89,6 +91,13 @@ def refusal(key, value, desc):
 def surface(config, engine, models_cfg):
     """Everything the controller can tell a caller about the active engine."""
     desc = descriptor(config, engine)
+    run_config = run_config_path(config, engine, models_cfg)
+    stored = []
+    if run_config and os.path.exists(run_config):
+        try:
+            stored = flags_of(read_run_config(run_config))
+        except (OSError, ValueError):
+            stored = []
     return {
         "engine": engine,
         "descriptor": {k: desc[k] for k in _HEADLINE if k in desc},
@@ -96,7 +105,17 @@ def surface(config, engine, models_cfg):
         "tuning": {"context": models_cfg.get("CONTEXT", ""),
                    "kv": models_cfg.get("KV", ""),
                    "vision": models_cfg.get("VISION", "")},
+        # Which of those the descriptor actually HANDS the engine: a caller that sets one
+        # this says False for, and is not told, is the bug this whole area exists for.
+        "tuning_forwarded": tuning_forwarded(desc),
         "env": read_kv(config.engine_env_path),
+        # The options a person set on this model, in the engine's own store. This is the
+        # rest of the engine's surface: everything its descriptor and models.conf do not
+        # carry travels here (POST /engine/flags).
+        "flags": stored,
+        "flags_path": run_config,
+        # Why the last start went the way it did. Empty when there is nothing to read.
+        "log_tail": log_tail(config, engine, models_cfg),
         "paths": {"descriptor": os.path.join(config.engines_dir, "%s.conf" % engine),
                   "env": config.engine_env_path},
     }
@@ -148,3 +167,238 @@ def write_env(config, set_items, unset_items):
         if key not in seen:
             out.append("%s=%s" % (key, value))
     write_atomic(config.engine_env_path, "\n".join(out) + "\n")
+
+
+def tuning_forwarded(desc):
+    """Which of the tuning values this descriptor ACTUALLY hands the engine.
+
+    A descriptor whose TUNING_ENV does not carry {context} does not pass the window on.
+    llama.cpp is the case in point, and its descriptor says so on purpose: llama.cpp
+    reads its window as a NUMBER through the environment (LLAMA_ARG_CTX_SIZE), and a
+    models.conf that holds '256k' must not reach an engine that would read that as a
+    number. So the tuning route is per engine, and a caller has to be TOLD which half of
+    it applies instead of being left with a 200 that changed nothing.
+    """
+    tuning = desc.get("TUNING_ENV") or ""
+    return {key: ("{%s}" % key) in tuning for key in ("context", "kv", "vision")}
+
+
+# --- the engine's OWN run config: the options it was set up with, and the file a
+# --- caller may write -----------------------------------------------------------------
+#
+# Some engines keep their launch options in a file of their own: PolyStrata writes
+# 'strata-<model>.json' and starts from it. The descriptor declares that file as
+# ARGS_CONF, and this is the one place a caller may write it. Two things make that safe,
+# and both come from the engine rather than from here:
+#   * the engine keeps what a PERSON set apart from what its setup generated, in
+#     "user_args", and applies the person's over the generated at EVERY start and EVERY
+#     setup run - so an option written once is kept, not eaten by the next setup. Writing
+#     "args" instead would be undone the first time the model was set up again.
+#   * the engine's own HTTP settings view writes into that same store, validated and
+#     with a backup: this route is the same idea reached from the LAN.
+
+USER_KEY = "user_args"
+
+#: Options the engine's own launcher writes: the model, the pack, the address it serves
+#: on, the key that opens it. A caller moving one of those is not tuning the engine, it
+#: is breaking the setup or the door - and the next start is the one that fails. Refused
+#: with that reason rather than written.
+_LAUNCHER_FLAGS = frozenset({"--model", "--pack", "--native", "--ple-gguf", "--serve",
+                             "--expert-profile", "--api-key", "--host", "--port"})
+#: Options that are not settings at all: they print something and exit.
+_NOT_SETTINGS = frozenset({"--help", "--usage", "--version", "-h"})
+_FLAG_RE = re.compile(r"^--[a-z0-9][a-z0-9-]*\Z")
+
+
+def host_path(config, engine, path):
+    """A path as the ENGINE sees it, as the controller sees the same file.
+
+    The engine's container mounts the store at STORE ('/data') and the controller mounts
+    that same folder at <control dir>/data, so a path out of a descriptor means nothing
+    here until the prefix is mapped over. It is the same file either way.
+    """
+    store = (descriptor(config, engine).get("STORE") or "").strip()
+    if store and path.startswith(store + "/"):
+        return os.path.join(config.ctrl_dir, "data", path[len(store) + 1:])
+    return path
+
+
+def run_config_path(config, engine, models_cfg):
+    """Where the engine keeps this model's own file, or "" when it keeps none.
+
+    ARGS_CONF is a path with {family} and {model} in it, and both are LOWERED: that is
+    how a model becomes a file name. The engine's own command line lowercases the pair
+    the same way, which is why the file is spelled 'strata-qwen4-ud-iq4_xs.json'. An
+    engine whose descriptor declares no ARGS_CONF keeps nothing readable here - llama.cpp
+    takes its options as environment, not as a file.
+    """
+    pattern = (descriptor(config, engine).get("ARGS_CONF") or "").strip()
+    if not pattern:
+        return ""
+    rendered = (pattern.replace("{family}", str(models_cfg.get("FAMILY", "")).lower())
+                       .replace("{model}", str(models_cfg.get("MODEL", "")).lower()))
+    return host_path(config, engine, rendered)
+
+
+def read_run_config(path):
+    """The engine's config as a dict, read the way the engine reads it.
+
+    utf-8-sig: the engine writes a BOM on Windows and reads its own file back with that
+    codec, so a file carrying one must not be a file this refuses.
+    """
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        return json.load(fh)
+
+
+def flag_groups(entries):
+    """argv entries as (option, its values) groups, the engine's own grouping rule.
+
+    An option takes the entries after it, up to the next one starting with '--', so a
+    multi-value option ('--control-vector-layer-range 4 44') travels the way the engine
+    expects it - never as the single entry '4,44', which would be a different argument.
+    """
+    out = []
+    for entry in entries or []:
+        entry = str(entry)
+        if entry.startswith("--") or not out:
+            out.append([entry])
+        else:
+            out[-1].append(entry)
+    return out
+
+
+def flags_of(cfg):
+    """The options a person set on this model, as the engine keeps them."""
+    current = cfg.get(USER_KEY)
+    return [str(entry) for entry in current] if isinstance(current, list) else []
+
+
+def check_flags(entries):
+    """Why these argv entries may not be written, as {entry: reason} (empty when fine)."""
+    groups = flag_groups(entries)
+    if not groups:
+        return {"": "no options were sent"}
+    bad = {}
+    for group in groups:
+        flag = group[0]
+        if not _FLAG_RE.match(flag):
+            bad[flag] = "a value with no option in front of it, or not an option name"
+            continue
+        if flag in _NOT_SETTINGS:
+            bad[flag] = "not a setting: it makes the engine print something and exit"
+            continue
+        if flag in _LAUNCHER_FLAGS:
+            bad[flag] = ("the engine's launcher writes it: moving the model, the pack, the "
+                         "address or the key breaks the setup instead of tuning it")
+            continue
+        for value in group[1:]:
+            if "\n" in value or "\r" in value:
+                bad[flag] = "a value cannot hold a line break"
+                break
+    return bad
+
+
+def set_flags(current, entries):
+    """`current` with the given options replaced by them; the others are left alone.
+
+    The engine's own merge rule: a group whose option is being set is dropped and the new
+    group appended. The engine then applies what is here over what its setup generated,
+    so for that option the person's value is the one that wins.
+    """
+    groups = flag_groups(entries)
+    mine = {str(group[0]) for group in groups}
+    kept = [group for group in flag_groups(current) if group[0] not in mine]
+    return [token for group in kept + groups for token in group]
+
+
+def clear_flags(current, flags):
+    """`current` without the named options and the values that followed them."""
+    drop = {str(flag) for flag in (flags or [])}
+    return [token for group in flag_groups(current) if group[0] not in drop
+            for token in group]
+
+
+def write_run_config(path, cfg):
+    """Write the engine's file back the way the engine writes it.
+
+    JSON, indent=1, no trailing newline: the engine's own runconfig.save and
+    write_config do exactly that, so a diff against its file shows the one key that
+    changed and nothing else. The earlier file is kept as '<name>.bak' first - also what
+    the engine does, and needed here for a stronger reason: the file written is the file
+    the next start reads, so one that cannot be parsed is an engine that does not come up.
+
+    Raises OSError when the engine's file cannot be copied or replaced.
+    """
+    text = json.dumps(cfg, indent=1)
+    try:
+        shutil.copyfile(path, path + ".bak")
+    except OSError as exc:
+        raise OSError("cannot keep a copy of the engine's file first: %s" % exc)
+    write_atomic(path, text)
+
+
+def startable(cfg):
+    """Why this config would not start the engine, or None when it looks startable.
+
+    Not a proof - the engine's own parser is the judge, and only a start can settle it.
+    It is the check that catches the mistake this route could make: a config whose
+    "user_args" is not the flat list of argv entries the engine expects, or whose "args"
+    the engine's own setup wrote and this has no business touching.
+    """
+    if not isinstance(cfg, dict):
+        return "the file is not a JSON object"
+    if not isinstance(cfg.get("args"), list) or not cfg.get("args"):
+        return "its \"args\" is gone or empty: the engine has nothing to start with"
+    for field in ("args", USER_KEY):
+        entries = cfg.get(field)
+        if entries is None:
+            continue
+        if not isinstance(entries, list) or any(not isinstance(e, str) for e in entries):
+            return "its \"%s\" is not a list of strings" % field
+    return None
+
+
+def log_tail(config, engine, models_cfg, lines=40):
+    """The last lines the engine wrote, so a start that failed says why.
+
+    The path comes from the engine's own run config and is the one the ENGINE sees: its
+    container mounts the store at /data ('/data/polystrata-src/...'). The controller sees
+    that same folder under its control dir, so the store prefix is mapped over - it is
+    the same file.
+
+    The engine's key is taken out of what comes back: this log is the engine's own, and
+    an API that hands out the key that opens its door is an API that leaks it.
+    """
+    path = run_config_path(config, engine, models_cfg)
+    if not path:
+        return ""
+    try:
+        cfg = read_run_config(path)
+    except (OSError, ValueError):
+        return ""
+    log_path = str(cfg.get("log") or "")
+    if not log_path:
+        return ""
+    log_path = host_path(config, engine, log_path)
+    if not os.path.exists(log_path):
+        return ""
+    text = "\n".join(_tail(log_path, lines))
+    for secret in (config.upstream_key, str(cfg.get("api_key") or "")):
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _tail(path, lines, max_bytes=65536):
+    """The last `lines` of a file, reading at most the last 64 KiB of it."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            try:
+                if os.fstat(fh.fileno()).st_size > max_bytes:
+                    fh.seek(-max_bytes, os.SEEK_END)
+                    fh.readline()          # the first line is half of one: drop it
+            except OSError:
+                fh.seek(0)
+            return fh.read().splitlines()[-lines:]
+    except OSError:
+        return []

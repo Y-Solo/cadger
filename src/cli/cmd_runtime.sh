@@ -84,5 +84,15 @@ cmd_set_context() {
     [ -f "$CADGER_MODELS_CONF" ] || cadger_die \
         "no $CADGER_MODELS_CONF yet: choose a model first (cadger pull <model>)"
     kv_set "$CADGER_MODELS_CONF" CONTEXT "$num" 0664
-    log_ok "context -> ${num} tokens (the engine restarts within seconds and re-runs the model's setup)"
+    # An engine that does NOT take its window from models.conf must not be left believing
+    # it did. llama.cpp's descriptor is empty on purpose - it reads a NUMBER through
+    # LLAMA_ARG_CTX_SIZE - so say where the value goes instead of reporting a window the
+    # engine will never be given.
+    local eng tuning; eng="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; eng="${eng:-llamacpp}"
+    tuning="$(engine_get "$eng" TUNING_ENV)"
+    case "$tuning" in
+        *'{context}'*) log_ok "context -> ${num} tokens (the engine restarts within seconds and re-runs the model's setup)" ;;
+        *) log_warn "the active engine ($eng) does not take the window from models.conf: set the option it reads instead, e.g. cadger arg LLAMA_ARG_CTX_SIZE=${num}"
+           log_ok "context -> ${num} tokens in models.conf (unused by $eng until its descriptor carries {context})" ;;
+    esac
 }

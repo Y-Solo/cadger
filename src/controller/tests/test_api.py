@@ -5,7 +5,9 @@ import os
 import stat
 import time
 import unittest
+from unittest import mock
 
+from ctrl import engine
 from tests.support import ServerTestCase
 
 
@@ -194,9 +196,10 @@ class ModelsRouteTests(ServerTestCase):
                      body=json.dumps({"family": "f", "model": "m"}).encode())
         _, _, body = self.request("GET", "/models")
         # 'context' is the window in force; a switch that does not ask for one keeps
-        # the shipped default (_DEFAULTS in models.py).
+        # the shipped default (_DEFAULTS in models.py) - written as a number, because
+        # an engine that reads it as one must not be handed "256k".
         self.assertEqual(json.loads(body)["active"],
-                         {"family": "f", "model": "m", "context": "256k"})
+                         {"family": "f", "model": "m", "context": "262144"})
 
     def test_select_rejects_invalid_name(self):
         self.start()
@@ -415,7 +418,7 @@ class SelectContextTests(ServerTestCase):
         self.start()
         status, _, body = self._select(family="qwen4", model="UD-IQ4_XS")
         self.assertEqual(200, status)
-        self.assertEqual("256k", json.loads(body)["context"])   # the shipped default
+        self.assertEqual("262144", json.loads(body)["context"])   # the shipped default
 
     def test_a_setting_alone_keeps_the_model(self):
         """An agent asked for a bigger window must not have to name the model."""
@@ -475,6 +478,18 @@ class EngineRouteTests(ServerTestCase):
         except FileNotFoundError:
             return ""   # nothing was ever written, which is a result too
 
+    def test_a_setting_the_engine_does_not_take_is_refused_with_the_way_that_works(self):
+        # llama.cpp's case: its TUNING_ENV is empty ON PURPOSE, because it reads its window
+        # as a NUMBER through the environment. A 200 here was a window nobody ever got.
+        self.start()
+        self.write_settings("IDLE_TIMEOUT=60\nENGINE=llamacpp\n")
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "llamacpp.conf"), "w") as fh:
+            fh.write("NAME=llamacpp\nSTORE=/data\nTUNING_ENV=\n")
+        status, _, body = self.select(family="qwen4", model="UD-IQ4_XS", context=262144)
+        self.assertEqual(400, status)
+        self.assertIn(b"LLAMA_ARG_CTX_SIZE", body)
+
     def test_the_engine_surface_is_shown(self):
         self.useState()
         status, _, body = self.request("GET", "/engine")
@@ -528,6 +543,146 @@ class EngineRouteTests(ServerTestCase):
         for payload in ({}, {"set": ["A"]}, {"unset": "A"}, {"set": {"A": {"nested": 1}}}):
             status, _, _ = self.env_of(**payload)
             self.assertEqual(400, status, payload)
+
+
+class EngineFlagRouteTests(ServerTestCase):
+    """POST /engine/flags: the engine's own options, the guards, and the way back."""
+
+    DESC = ("NAME=polystrata\nTITLE=PolyStrata\nPORT=8080\nSTORE=/data\n"
+            "MODEL_ENV=FAMILY={family} MODEL={model}\n"
+            "TUNING_ENV=CONTEXT={context} KV={kv} VISION={vision}\n"
+            "ARGS_CONF=/data/polystrata-src/terminal/strata-{family}-{model}.json\n")
+
+    def useState(self):
+        self.start()
+        self.write_settings("IDLE_TIMEOUT=60\nENGINE=polystrata\n")
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "polystrata.conf"), "w") as fh:
+            fh.write(self.DESC)
+        self.request("POST", "/models/select",
+                     body=json.dumps({"family": "qwen4", "model": "UD-IQ4_XS",
+                                      "context": 262144}))
+        return self.run_config_path()
+
+    def run_config_path(self):
+        path = os.path.join(self.ctrl, "data", "polystrata-src", "terminal",
+                            "strata-qwen4-ud-iq4_xs.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"exe": "/data/x/strata-poly",
+                                 "args": ["--model", "/data/gguf/m.gguf",
+                                          "--max-context", "32768", "--kv", "q8_0"],
+                                 "args_written": ["--model", "/data/gguf/m.gguf"],
+                                 "log": "/data/polystrata-src/terminal/m.log",
+                                 "api_key": "sk-live"}, indent=1))
+        return path
+
+    def flags_of(self, path):
+        return engine.flags_of(engine.read_run_config(path))
+
+    def flags(self, **payload):
+        return self.request("POST", "/engine/flags", body=json.dumps(payload))
+
+    def test_the_engine_surface_carries_its_options_and_its_log(self):
+        path = self.useState()
+        status, _, body = self.request("GET", "/engine")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["flags"], [])
+        self.assertEqual(data["flags_path"], path)
+        self.assertEqual(data["tuning_forwarded"],
+                         {"context": True, "kv": True, "vision": True})
+
+    def test_a_caller_can_set_one_of_the_engines_options(self):
+        path = self.useState()
+        status, _, body = self.flags(set=["--vram-reserve-mib", "700"])
+        self.assertEqual(200, status)
+        self.assertEqual(json.loads(body)["flags"], ["--vram-reserve-mib", "700"])
+        self.assertEqual(self.flags_of(path), ["--vram-reserve-mib", "700"])
+        # The engine's own generated options are NOT touched: it applies the person's
+        # over them at every start, which is why it is safe to write only this list.
+        cfg = engine.read_run_config(path)
+        self.assertEqual(cfg["args"], ["--model", "/data/gguf/m.gguf",
+                                       "--max-context", "32768", "--kv", "q8_0"])
+
+    def test_setting_the_same_option_again_replaces_it(self):
+        path = self.useState()
+        self.flags(set=["--max-context", "131072"])
+        self.flags(set=["--max-context", "262144", "--spec", "4"])
+        self.assertEqual(self.flags_of(path), ["--max-context", "262144", "--spec", "4"])
+
+    def test_clearing_takes_one_back_out(self):
+        path = self.useState()
+        self.flags(set=["--vram-reserve-mib", "700", "--spec", "4"])
+        status, _, body = self.flags(clear=["--vram-reserve-mib"])
+        self.assertEqual(200, status)
+        self.assertEqual(json.loads(body)["flags"], ["--spec", "4"])
+        self.assertEqual(self.flags_of(path), ["--spec", "4"])
+
+    def test_the_option_the_launcher_writes_is_refused_and_nothing_is_written(self):
+        path = self.useState()
+        for flag in ("--model", "--api-key", "--host", "--help"):
+            status, _, body = self.flags(set=[flag, "x"])
+            self.assertEqual(400, status, flag)
+            self.assertIn(b"cannot set", body)
+        self.assertEqual(self.flags_of(path), [])
+
+    def test_one_bad_option_writes_nothing_at_all(self):
+        path = self.useState()
+        status, _, _ = self.flags(set=["--spec", "4", "--model", "x", "--vram-reserve-mib", "700"])
+        self.assertEqual(400, status)
+        self.assertEqual(self.flags_of(path), [])
+
+    def test_the_shapes_are_checked(self):
+        self.useState()
+        for payload in ({}, {"set": "x"}, {"clear": "x"}, {"set": {"a": 1}}, {"set": []}):
+            status, _, _ = self.flags(**payload)
+            self.assertEqual(400, status, payload)
+
+    def test_an_engine_that_keeps_its_options_as_environment_is_told_so(self):
+        self.useState()
+        with open(os.path.join(self.ctrl, "engines", "polystrata.conf"), "w") as fh:
+            fh.write(self.DESC.replace(
+                "ARGS_CONF=/data/polystrata-src/terminal/strata-{family}-{model}.json\n", ""))
+        status, _, body = self.flags(set=["--spec", "4"])
+        self.assertEqual(400, status)
+        self.assertIn(b"/engine/env", body)
+
+    def test_a_model_the_engine_has_not_set_up_yet_has_no_file(self):
+        self.useState()
+        os.remove(os.path.join(self.ctrl, "data", "polystrata-src", "terminal",
+                               "strata-qwen4-ud-iq4_xs.json"))
+        status, _, body = self.flags(set=["--spec", "4"])
+        self.assertEqual(404, status)
+        self.assertIn(b"no file", body)
+
+    def test_a_write_that_does_not_read_back_is_taken_back(self):
+        path = self.useState()
+        real = engine.write_run_config
+
+        def sabotage(where, cfg):
+            real(where, cfg)
+            with open(where, "w", encoding="utf-8") as fh:
+                fh.write("this is not the JSON the next start needs")
+
+        with mock.patch.object(engine, "write_run_config", sabotage):
+            status, _, body = self.flags(set=["--spec", "4"])
+        self.assertEqual(500, status)
+        self.assertIn(b"in place again", body)
+        # The earlier file is back, so the engine still starts.
+        self.assertEqual(self.flags_of(path), [])
+        self.assertEqual(engine.read_run_config(path)["args"],
+                         ["--model", "/data/gguf/m.gguf", "--max-context", "32768", "--kv", "q8_0"])
+
+    def test_the_log_tail_comes_back_with_the_key_taken_out(self):
+        path = self.useState()
+        log = os.path.join(self.ctrl, "data", "polystrata-src", "terminal", "m.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write("strata-poly: ERROR unknown option --nonsense\nkey sk-live\n")
+        _, _, body = self.request("GET", "/engine")
+        tail = json.loads(body)["log_tail"]
+        self.assertIn("unknown option", tail)
+        self.assertNotIn("sk-live", tail)
 
 
 if __name__ == "__main__":

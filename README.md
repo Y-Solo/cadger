@@ -169,14 +169,26 @@ How the agent talks to the PC:
 - **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
   the idle timer.
 - **`GET /engine`** answers what the engine *is*: the descriptor that declares it,
-  the tuning in force, and `engine.env` — the values the supervisor exports into the
-  engine verbatim. **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or
+  the tuning in force (**and which half of it the descriptor actually hands over**),
+  the options a person set on this model, and the tail of the engine's own log — where a
+  start that failed says why. **`POST /engine/flags`** with `{"set":["--option","value"]}`
+  and/or `{"clear":["--option"]}` writes those options into the store the engine keeps as
+  the person's own: its setup does not eat them, and it applies them over what it
+  generated at every start. The options its own launcher writes (`--model`, `--api-key`,
+  `--host`, `--port`…) are refused with that reason, and a request with one bad option
+  writes nothing.
+- **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or
   `{"unset":["KEY"]}` writes that file.
   It is the one file a caller may write for an engine, and it needs no root. The
   supervisor watches it, so a change restarts the engine and the new value takes
   effect. A key the supervisor would refuse — not a shell name, `PATH`, `LD_*`,
   `CADGER_*`, or one that names the model — is refused here too, all or nothing, so a
   setting that is accepted is a setting that lands.
+- **`/config`** and **`/settings`** are the *engine's own* routes, relayed: `GET /config`
+  lists the settings it accepts and what they mean, `POST /config {"set":{…}}` changes
+  them (checked against that list, backed up, kept across starts), and `/settings` holds
+  the sampling defaults every client gets. Read `GET /config` before writing: the engine's
+  vocabulary is not anyone else's.
 - The response header **`X-LLM-State`** is `free` when no human is on the PC (the
   LLM is loading or serving) and `busy` when a human is at the keyboard with their screen
 unlocked (the LLM is

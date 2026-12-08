@@ -152,7 +152,26 @@ Target machine ("the PC"):
                      would refuse - not a shell name, PATH, LD_*, CADGER_*, or one that
                      names the model - are refused here too, all or nothing, so a value
                      that is accepted is a value that lands. Everything else in that
-                     file is kept where it was.
+                     file is kept where it was. THIS is where an engine whose manual
+                     gives its options as environment variables is set - llama.cpp's
+                     whole catalogue is LLAMA_ARG_* (LLAMA_ARG_CTX_SIZE, LLAMA_ARG_CACHE_TYPE_K,
+                     LLAMA_ARG_N_CPU_MOE, ...).
+  Its own options  : POST ${api}/engine/flags {"set":["--vram-reserve-mib","700"]} and/or
+                     {"clear":["--spec"]}   <- the engine's OWN launch options, written
+                     into the store it keeps as the person's own: its setup does not eat
+                     them, and it applies them over what it generated at every start.
+                     Refused: the options its launcher writes (--model, --api-key, --host,
+                     --port...) and anything that is not a setting; a request with one bad
+                     option writes NOTHING. The engine takes them up at its NEXT start,
+                     and GET ${api}/engine shows the tail of its log - which is where that
+                     start says why if it fails.
+  Its own settings : GET ${api}/config       <- the engine's OWN settings: the keys it
+                     accepts, their domain, and what each means. POST ${api}/config
+                     {"set":{"key":value}} changes them: checked against that list, backed
+                     up, and kept across starts. Read GET /config FIRST - a key invented
+                     from another program's vocabulary is a 400 that names nothing.
+                     (Both need the engine awake: while a human is at the keyboard the
+                     engine's own routes answer 503, the same as everything else.)
 
   REGISTER ME IN YOUR CONFIG so I appear in your model picker. This is the documented
   "Named Custom Provider" shape (~/.hermes/config.yaml, under providers:):

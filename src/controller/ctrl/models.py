@@ -24,7 +24,11 @@ _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
 # q8_0, not q4_0: upstream REFUSES q4_0 for these families and silently runs fp16
 # instead - the exact bug the shell side already documents and avoids. An API
 # selection (the remote agent) must not reintroduce it.
-_DEFAULTS = {"CONTEXT": "256k", "KV": "q8_0", "VISION": "no"}
+# A NUMBER, not Strata's "256k": the file is read by engines that take a number as it
+# stands (llama.cpp's LLAMA_ARG_CTX_SIZE, set through /engine/env), and the descriptors
+# that understand the "k" spelling decode either form. Writing the number here is what
+# keeps one models.conf honest for every engine.
+_DEFAULTS = {"CONTEXT": "262144", "KV": "q8_0", "VISION": "no"}
 
 # What VISION may say, in the engine's own vocabulary: 'yes' loads its picture
 # reader, 'gpu'/'cpu' also say where that reader runs, 'no' leaves images unread.

@@ -8,6 +8,7 @@ X-LLM-State, so a client can always tell busy from free.
 """
 import json
 import os
+import shutil
 import socket
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -208,6 +209,110 @@ class Handler(BaseHTTPRequestHandler):
                          "env": engine.read_kv(self.ctx.config.engine_env_path),
                          "note": "the engine restarts within seconds to pick this up"})
 
+    def _set_engine_flags(self):
+        """Write the engine's own launch options - the file it starts from.
+
+        Only the options the engine keeps as the PERSON's own ("user_args") are touched:
+        it applies those over what its setup generated, at every start and every setup
+        run, so an option written once is kept. Everything is checked before anything is
+        written, the earlier file is copied aside first, and the file is read back
+        afterwards - if it no longer looks startable, that copy is put back and the caller
+        is told. What the engine ITSELF refuses cannot be caught here (it is the judge),
+        so GET /engine carries the tail of its log, and the next start says why in its own
+        words.
+        """
+        raw = self.read_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except (ValueError, TypeError):
+            self.send_error(400, "bad json")
+            return
+        if not isinstance(data, dict):
+            self.send_error(400, "bad json")
+            return
+        asked_set, asked_clear = data.get("set"), data.get("clear")
+        if asked_set is None and asked_clear is None:
+            self.send_error(400, 'send {"set": ["--option", "value"]} and/or '
+                                 '{"clear": ["--option"]}')
+            return
+        if asked_set is not None and (not isinstance(asked_set, list)
+                                      or any(isinstance(e, (dict, list)) for e in asked_set)):
+            self.send_error(400, "'set' is a list of argv entries: [\"--option\", \"value\"]")
+            return
+        if asked_clear is not None and (not isinstance(asked_clear, list)
+                                        or any(isinstance(f, (dict, list)) for f in asked_clear)):
+            self.send_error(400, "'clear' is a list of option names")
+            return
+        set_entries = [str(entry) for entry in (asked_set or [])]
+        clear = [str(flag) for flag in (asked_clear or [])]
+        if not set_entries and not clear:
+            self.send_error(400, "nothing to set or clear")
+            return
+        models = self.ctx.models.read()
+        path = engine.run_config_path(self.ctx.config, self.ctx.engine(), models)
+        if not path:
+            self.send_error(400, "the active engine keeps its options as environment, not "
+                                 "as a file: set them with POST /engine/env")
+            return
+        if not os.path.exists(path):
+            self.send_error(404, "the engine has no file for this model yet (%s): it writes "
+                                 "one while it sets the model up" % path)
+            return
+        try:
+            cfg = engine.read_run_config(path)
+        except OSError as exc:
+            log.warning("cannot read %s: %s", path, exc)
+            self.send_error(500, "cannot read the engine's file: %s" % exc)
+            return
+        except ValueError as exc:
+            self.send_error(500, "the engine's file does not read as JSON: %s" % exc)
+            return
+        # All or nothing, as for engine.env: an option that is refused writes NOTHING.
+        bad = engine.check_flags(set_entries) if set_entries else {}
+        if clear:
+            bad.update(engine.check_flags(clear))
+        if bad:
+            self.send_error(400, "; ".join("cannot set %s: %s" % item
+                                           for item in sorted(bad.items())))
+            return
+        cfg[engine.USER_KEY] = engine.clear_flags(
+            engine.set_flags(engine.flags_of(cfg), set_entries), clear)
+        problem = engine.startable(cfg)
+        if problem:
+            self.send_error(400, "refusing to write the engine's file: %s" % problem)
+            return
+        try:
+            engine.write_run_config(path, cfg)
+        except OSError as exc:
+            log.warning("cannot write %s: %s", path, exc)
+            self.send_error(500, "cannot write the engine's file: %s" % exc)
+            return
+        # Read back what the NEXT START will read. A file this cannot parse is an engine
+        # that does not come up with nothing to read afterwards - and the copy taken
+        # before the write is right there.
+        try:
+            back = engine.read_run_config(path)
+            problem = engine.startable(back)
+        except (OSError, ValueError) as exc:
+            back, problem = None, str(exc)
+        if problem:
+            try:
+                shutil.copyfile(path + ".bak", path)
+                log.warning("restored %s: what was written did not read back (%s)", path, problem)
+            except OSError as exc:
+                log.warning("cannot restore %s: %s", path, exc)
+            self.send_error(500, "the file written does not read back (%s) - the earlier "
+                                 "one is in place again" % problem)
+            return
+        self.ctx.idle.touch()   # an accepted request rearms the timer
+        log.info("engine flags -> set=%s clear=%s", set_entries, clear)
+        self._json(200, {"ok": True, "set": set_entries, "clear": clear,
+                         "flags": engine.flags_of(back), "path": path,
+                         "note": "the engine takes this up at its next start; GET /engine "
+                                 "carries the tail of its log if that start fails"})
+
     def _select_model(self):
         raw = self.read_body()
         if raw is None:
@@ -237,6 +342,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(400, "context must be 4096 to 1048576 tokens, as a "
                                      "number or with a 'k' (e.g. 131072 or '128k')")
                 return
+        # A setting the descriptor does NOT hand the engine must not answer 200. That is
+        # the whole shape of the bug this machine spent a day on: a value accepted here and
+        # dropped there, so the caller believes a window it never got. llama.cpp is the
+        # case that exists today - it reads its window as a NUMBER from the environment,
+        # and its descriptor says so on purpose, so the way to set it is /engine/env.
+        # Only a descriptor that EXISTS can say this: with none, the engine is unknown to
+        # this API, and 'doctor' is the one that shouts about that.
+        desc = engine.descriptor(self.ctx.config, self.ctx.engine())
+        passes = engine.tuning_forwarded(desc)
+        if desc and context is not None and not passes["context"]:
+            self.send_error(400, "this engine does not take its window from models.conf "
+                                 "(its descriptor carries no {context}): set the option it "
+                                 "reads instead with POST /engine/env - the name its own "
+                                 "manual gives it (llama.cpp: LLAMA_ARG_CTX_SIZE)")
+            return
+        if desc and vision is not None and not passes["vision"]:
+            self.send_error(400, "this engine does not take its picture reader from "
+                                 "models.conf (its descriptor carries no {vision}): set it "
+                                 "the way the engine reads it with POST /engine/env")
+            return
         # A request that carries only settings changes the window (or vision) and KEEPS
         # the model. Asking for a bigger window should not require naming the model
         # again: a POST of {"context": N} used to be refused for a missing family, with
@@ -313,6 +438,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._engine()
         if method == "POST" and normalized == "/engine/env":
             return self._set_engine_env()
+        if method == "POST" and normalized == "/engine/flags":
+            return self._set_engine_flags()
         if method == "POST" and normalized == "/models/select":
             return self._select_model()
         return proxy.forward(self, self.ctx)

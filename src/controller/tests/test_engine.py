@@ -5,6 +5,7 @@ cadger accepts and the supervisor then drops would be a setting that silently do
 nothing, and a write that leaves the file in a shape the readers disagree with is worse
 than no write at all.
 """
+import json
 import os
 import tempfile
 import unittest
@@ -134,6 +135,183 @@ class WriteEnvTests(SurfaceTestCase):
         self.write_env("A=1\n")
         engine.write_env(self.cfg, {}, ["NOPE"])
         self.assertEqual(self.read_env(), {"A": "1"})
+
+
+# The shape the engine writes for a model: JSON, indent=1, no trailing newline, and the
+# keys its own start reads back ("args", "args_written", "log", "exe", "port",
+# "api_key"). The paths are this machine's; the shape is what matters.
+RUN_CONFIG = {
+    "exe": "/data/polystrata-src/terminal/engine-poly/strata-poly",
+    "args": ["--model", "/data/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+             "--max-context", "32768", "--expert-profile",
+             "/data/PolyStrata-data/packs/qwen4-ud-iq4_xs/expert-profile.txt",
+             "--kv", "q8_0"],
+    "args_written": ["--model", "/data/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+                     "--max-context", "32768", "--expert-profile",
+                     "/data/PolyStrata-data/packs/qwen4-ud-iq4_xs/expert-profile.txt",
+                     "--kv", "q8_0"],
+    "log": "/data/polystrata-src/terminal/strata-qwen4-ud-iq4_xs.log",
+    "port": 8080,
+    "api_key": "sk-not-a-real-key",
+}
+MODELS = {"FAMILY": "qwen4", "MODEL": "UD-IQ4_XS", "CONTEXT": "262144", "KV": "q8_0"}
+
+
+class FlagsTestCase(SurfaceTestCase):
+    DESC = DESCRIPTOR + ("ARGS_CONF=/data/polystrata-src/terminal/"
+                         "strata-{family}-{model}.json\n")
+
+    def write_descriptor(self, text=None, name="polystrata"):
+        super().write_descriptor(text if text is not None else self.DESC, name=name)
+
+    def run_config(self, **overrides):
+        path = os.path.join(self.cfg.ctrl_dir, "data", "polystrata-src", "terminal",
+                            "strata-qwen4-ud-iq4_xs.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        cfg = json.loads(json.dumps(RUN_CONFIG))
+        cfg.update(overrides)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(cfg, indent=1))
+        return path
+
+
+class RunConfigPathTests(FlagsTestCase):
+    def test_the_engines_own_file_is_rendered_lowered_and_found_here(self):
+        self.write_descriptor()
+        path = engine.run_config_path(self.cfg, "polystrata", MODELS)
+        # 'qwen4-ud-iq4_xs': the engine's own command line lowercases the pair, so a path
+        # that kept 'UD-IQ4_XS' would name a file the engine never writes.
+        self.assertTrue(path.endswith("strata-qwen4-ud-iq4_xs.json"), path)
+        self.assertTrue(path.startswith(self.cfg.ctrl_dir), path)
+
+    def test_an_engine_that_keeps_its_options_as_environment_has_no_file(self):
+        self.write_descriptor(text=DESCRIPTOR)   # no ARGS_CONF, like llama.cpp
+        self.assertEqual(engine.run_config_path(self.cfg, "polystrata", MODELS), "")
+
+    def test_a_path_means_the_same_thing_on_both_sides(self):
+        self.write_descriptor()
+        self.assertEqual(engine.host_path(self.cfg, "polystrata", "/data/x/y.json"),
+                         os.path.join(self.cfg.ctrl_dir, "data", "x/y.json"))
+        # Not under the store: left alone, rather than joined onto the control dir.
+        self.assertEqual(engine.host_path(self.cfg, "polystrata", "/tmp/x.json"), "/tmp/x.json")
+
+
+class FlagMergeTests(FlagsTestCase):
+    def test_flags_of_is_the_engines_own_list(self):
+        self.assertEqual(engine.flags_of({}), [])
+        self.assertEqual(engine.flags_of({engine.USER_KEY: ["--spec", "4"]}), ["--spec", "4"])
+
+    def test_grouping_follows_the_engines_own_rule(self):
+        self.assertEqual(engine.flag_groups(["--a", "1", "2", "--b"]), [["--a", "1", "2"], ["--b"]])
+
+    def test_a_multi_value_option_travels_as_the_engine_expects_it(self):
+        entries = engine.set_flags([], ["--control-vector-layer-range", "4", "44"])
+        self.assertEqual(entries, ["--control-vector-layer-range", "4", "44"])
+
+    def test_setting_replaces_that_option_and_leaves_the_others(self):
+        entries = engine.set_flags(RUN_CONFIG["args"], ["--max-context", "131072"])
+        self.assertEqual(entries.count("--max-context"), 1)
+        self.assertIn("131072", entries)
+        self.assertIn("q8_0", entries)                  # --kv untouched
+        self.assertNotIn("32768", entries)
+
+    def test_setting_an_option_that_was_not_there_appends_it(self):
+        entries = engine.set_flags(RUN_CONFIG["args"], ["--vram-reserve-mib", "700"])
+        self.assertEqual(entries[-2:], ["--vram-reserve-mib", "700"])
+
+    def test_a_bare_flag_is_an_option_with_no_value(self):
+        entries = engine.set_flags([], ["--vision"])
+        self.assertEqual(entries, ["--vision"])
+
+    def test_clearing_takes_the_option_and_its_values(self):
+        self.assertEqual(engine.clear_flags(RUN_CONFIG["args"], ["--kv"]),
+                         [e for e in RUN_CONFIG["args"] if e != "--kv" and e != "q8_0"])
+
+
+class FlagCheckTests(FlagsTestCase):
+    def test_an_ordinary_option_passes(self):
+        self.assertEqual({}, engine.check_flags(["--vram-reserve-mib", "700", "--spec", "4"]))
+
+    def test_the_options_the_launcher_writes_are_refused_with_the_reason(self):
+        for flag in ("--model", "--pack", "--native", "--ple-gguf", "--expert-profile",
+                     "--api-key", "--host", "--port", "--serve"):
+            why = engine.check_flags([flag, "x"]).get(flag)
+            self.assertIsNotNone(why, flag)
+            self.assertIn("launcher", why or "")
+
+    def test_an_option_that_is_not_a_setting_is_refused(self):
+        self.assertIn("print", engine.check_flags(["--help"]).get("--help", ""))
+
+    def test_a_value_with_no_option_in_front_is_refused(self):
+        why = engine.check_flags(["700"]).get("700")
+        self.assertIsNotNone(why)
+        self.assertIn("option", why or "")
+
+    def test_a_value_cannot_hold_a_line_break(self):
+        self.assertIsNotNone(engine.check_flags(["--spec", "4\n--model", "x"]).get("--spec"))
+
+
+class RunConfigWriteTests(FlagsTestCase):
+    def test_it_writes_the_way_the_engine_writes(self):
+        path = self.run_config()
+        cfg = engine.read_run_config(path)
+        cfg[engine.USER_KEY] = ["--vram-reserve-mib", "700"]
+        engine.write_run_config(path, cfg)
+        self.assertEqual(engine.read_text(path), json.dumps(cfg, indent=1))
+        self.assertEqual(engine.flags_of(engine.read_run_config(path)),
+                         ["--vram-reserve-mib", "700"])
+        self.assertEqual(engine.flags_of(engine.read_run_config(path + ".bak")), [])
+
+    def test_a_file_that_would_not_start_is_caught_before_it_is_written(self):
+        self.assertIsNone(engine.startable(RUN_CONFIG))
+        self.assertIn("args", engine.startable({**RUN_CONFIG, "args": []}) or "")
+        self.assertIn("not a list", engine.startable({**RUN_CONFIG, engine.USER_KEY: "x"}) or "")
+        self.assertIn("not a list", engine.startable({**RUN_CONFIG, "args": [1, 2]}) or "")
+        self.assertIn("JSON object", engine.startable([]) or "")
+
+    def test_a_bom_does_not_make_the_engines_file_unreadable(self):
+        path = self.run_config()
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        with open(path, "wb") as fh:
+            fh.write(b"\xef\xbb\xbf" + raw)
+        self.assertEqual(engine.flags_of(engine.read_run_config(path)), [])
+
+
+class LogTailTests(FlagsTestCase):
+    def test_the_last_lines_of_the_engines_log_come_back(self):
+        self.write_descriptor()
+        path = self.run_config()
+        log = os.path.join(self.cfg.ctrl_dir, "data", "polystrata-src", "terminal",
+                           "strata-qwen4-ud-iq4_xs.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write("\n".join("line %d" % n for n in range(50)) + "\n")
+        tail = engine.log_tail(self.cfg, "polystrata", MODELS, lines=3)
+        self.assertEqual(tail.splitlines(), ["line 47", "line 48", "line 49"])
+
+    def test_the_key_is_taken_out_of_it(self):
+        self.write_descriptor()
+        path = self.run_config()
+        log = os.path.join(self.cfg.ctrl_dir, "data", "polystrata-src", "terminal",
+                           "strata-qwen4-ud-iq4_xs.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write("engine said: key sk-not-a-real-key in use\n")
+        self.assertNotIn("sk-not-a-real-key", engine.log_tail(self.cfg, "polystrata", MODELS))
+
+    def test_no_log_yet_is_not_an_error(self):
+        self.write_descriptor()
+        self.assertEqual("", engine.log_tail(self.cfg, "polystrata", MODELS))
+
+
+class TuningForwardedTests(FlagsTestCase):
+    def test_only_a_descriptor_that_carries_the_placeholder_passes_it_on(self):
+        self.assertEqual(engine.tuning_forwarded({"TUNING_ENV": "CONTEXT={context} KV={kv}"}),
+                         {"context": True, "kv": True, "vision": False})
+        self.assertEqual(engine.tuning_forwarded({"TUNING_ENV": ""}),
+                         {"context": False, "kv": False, "vision": False})
+        self.assertEqual(engine.tuning_forwarded({}),
+                         {"context": False, "kv": False, "vision": False})
 
 
 if __name__ == "__main__":
