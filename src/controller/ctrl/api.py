@@ -13,6 +13,7 @@ import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from . import engine
 from . import proxy
 from .models import valid_context, valid_file_name, valid_name, valid_vision
 
@@ -140,6 +141,73 @@ class Handler(BaseHTTPRequestHandler):
             "state": self.ctx.llm_state(),
         })
 
+    def _engine(self):
+        """What the active engine IS, and every knob cadger hands it.
+
+        The engine's own flags are the authority on what the ENGINE takes, and they
+        live in its image, which the controller does not have. This is the whole
+        contract cadger has with it: the descriptor, the tuning in force, and
+        engine.env - which a caller may then change through POST /engine/env.
+        """
+        self._json(200, engine.surface(self.ctx.config, self.ctx.engine(),
+                                       self.ctx.models.read()))
+
+    def _set_engine_env(self):
+        """Write engine.env: the one file a caller may write for the engine.
+
+        Its values are exported into the engine container verbatim, and the supervisor
+        watches the file - so a change restarts the engine, which is what makes the new
+        value take effect. No root, and the same file 'cadger arg' edits by hand.
+        """
+        raw = self.read_body()
+        if raw is None:
+            return
+        try:
+            data = json.loads(raw or b"{}")
+        except (ValueError, TypeError):
+            self.send_error(400, "bad json")
+            return
+        if not isinstance(data, dict):
+            self.send_error(400, "bad json")
+            return
+        set_items = data.get("set")
+        unset_items = data.get("unset")
+        if set_items is None and unset_items is None:
+            self.send_error(400, 'send {"set": {"KEY": "value"}} and/or '
+                                 '{"unset": ["KEY"]}')
+            return
+        if set_items is not None and not isinstance(set_items, dict):
+            self.send_error(400, "'set' is an object of KEY: value")
+            return
+        if unset_items is not None and not isinstance(unset_items, list):
+            self.send_error(400, "'unset' is a list of KEY")
+            return
+        for key, value in (set_items or {}).items():
+            if isinstance(value, (dict, list)):
+                self.send_error(400, "'%s' takes one value, not a list or an object" % key)
+                return
+        set_items = {str(k): str(v) for k, v in (set_items or {}).items()}
+        unset_items = [str(k) for k in (unset_items or [])]
+        desc = engine.descriptor(self.ctx.config, self.ctx.engine())
+        # All or nothing: a request that names one key cadger will not write writes
+        # NOTHING, so a caller never has to guess which half of it landed.
+        bad = engine.validate(set_items, unset_items, desc)
+        if bad:
+            self.send_error(400, "; ".join("cannot set %s: %s" % item
+                                           for item in sorted(bad.items())))
+            return
+        try:
+            engine.write_env(self.ctx.config, set_items, unset_items)
+        except OSError as exc:
+            log.warning("cannot write engine.env: %s", exc)
+            self.send_error(500, "cannot write engine.env")
+            return
+        self.ctx.idle.touch()   # an accepted request rearms the timer
+        log.info("engine env -> set=%s unset=%s", sorted(set_items), sorted(unset_items))
+        self._json(200, {"ok": True, "set": sorted(set_items), "unset": sorted(unset_items),
+                         "env": engine.read_kv(self.ctx.config.engine_env_path),
+                         "note": "the engine restarts within seconds to pick this up"})
+
     def _select_model(self):
         raw = self.read_body()
         if raw is None:
@@ -241,6 +309,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._models()
         if method == "GET" and normalized == "/config":
             return self._config()
+        if method == "GET" and normalized == "/engine":
+            return self._engine()
+        if method == "POST" and normalized == "/engine/env":
+            return self._set_engine_env()
         if method == "POST" and normalized == "/models/select":
             return self._select_model()
         return proxy.forward(self, self.ctx)

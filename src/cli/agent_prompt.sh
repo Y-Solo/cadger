@@ -140,6 +140,20 @@ Target machine ("the PC"):
                       length is not.)
   OpenAI endpoints : ${api}/v1/...           <- engine: chat/completions only
 
+  The engine itself: GET ${api}/engine       <- read this BEFORE tuning anything: the
+                     descriptor that declares the engine, the tuning in force, and
+                     engine.env, the values cadger hands the engine verbatim. The
+                     engine's own flags are the authority on what IT takes, and they
+                     live in its image, not here - so ask, do not assume.
+  Tune the engine  : POST ${api}/engine/env  {"set":{"KEY":"value"}} and/or {"unset":["KEY"]}
+                     Writes engine.env, the ONE file a caller may write for an engine,
+                     and it needs no root. The supervisor watches it, so the engine
+                     restarts within seconds and picks the value up. Keys the supervisor
+                     would refuse - not a shell name, PATH, LD_*, CADGER_*, or one that
+                     names the model - are refused here too, all or nothing, so a value
+                     that is accepted is a value that lands. Everything else in that
+                     file is kept where it was.
+
   REGISTER ME IN YOUR CONFIG so I appear in your model picker. This is the documented
   "Named Custom Provider" shape (~/.hermes/config.yaml, under providers:):
 

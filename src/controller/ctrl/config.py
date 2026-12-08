@@ -58,6 +58,8 @@ class Config:
     settings_path: str
     models_path: str
     known_path: str
+    engines_dir: str
+    engine_env_path: str
     stop_path: str
     try_path: str
     max_body: int
@@ -92,6 +94,12 @@ class Config:
             settings_path=os.path.join(ctrl_dir, "settings.conf"),
             models_path=os.path.join(ctrl_dir, "models.conf"),
             known_path=os.path.join(ctrl_dir, "known.list"),
+            # The descriptor directory and the engine's environment file: both live in
+            # the shared control dir, which the controller has mounted read-write. That
+            # is what lets GET /engine show the whole engine contract, and POST
+            # /engine/env write the one file the supervisor exports into the engine.
+            engines_dir=os.path.join(ctrl_dir, "engines"),
+            engine_env_path=os.path.join(ctrl_dir, "engine.env"),
             stop_path=os.path.join(ctrl_dir, "stop"),
             try_path=os.path.join(ctrl_dir, "try"),
             max_body=_int(env, "CADGER_MAX_BODY", DEFAULT_MAX_BODY, 1),

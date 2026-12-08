@@ -97,7 +97,7 @@ def parse(text):
     return data
 
 
-def _write_atomic(path, text):
+def write_atomic(path, text):
     directory = os.path.dirname(path) or "."
     # A UNIQUE temporary name. The server runs each request in its own thread, and two
     # concurrent selects sharing '.cadger.tmp.<pid>' overwrite each other's temp file:
@@ -224,7 +224,7 @@ class Models:
         if ref not in known:
             known.append(ref)
             try:
-                _write_atomic(self._known, "\n".join(known) + "\n")
+                write_atomic(self._known, "\n".join(known) + "\n")
             except OSError:
                 # The model switch succeeded; failing to remember the reference
                 # is not worth failing the request over.
@@ -257,4 +257,4 @@ class Models:
             lines.append("%s=%s" % (key, cfg.pop(key, "")))
         for key in sorted(cfg):   # anything hand-added survives a switch
             lines.append("%s=%s" % (key, cfg[key]))
-        _write_atomic(self._models, "\n".join(lines) + "\n")
+        write_atomic(self._models, "\n".join(lines) + "\n")

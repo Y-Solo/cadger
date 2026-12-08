@@ -446,5 +446,89 @@ class SelectContextTests(ServerTestCase):
         self.assertIn(b"send a model", body)
 
 
+class EngineRouteTests(ServerTestCase):
+    """GET /engine and POST /engine/env: the engine's surface, and the one file a
+    caller may write for it."""
+
+    DESC = ("NAME=polystrata\nTITLE=PolyStrata\nPORT=8080\nSTORE=/data\n"
+            "MODEL_ENV=FAMILY={family} MODEL={model}\n"
+            "TUNING_ENV=CONTEXT={context} KV={kv} VISION={vision}\n")
+
+    def useState(self):
+        self.start()
+        self.write_settings("IDLE_TIMEOUT=60\nENGINE=polystrata\n")
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "polystrata.conf"), "w") as fh:
+            fh.write(self.DESC)
+        self.select(family="qwen4", model="UD-IQ4_XS", context=262144)
+
+    def select(self, **payload):
+        return self.request("POST", "/models/select", body=json.dumps(payload))
+
+    def env_of(self, **payload):
+        return self.request("POST", "/engine/env", body=json.dumps(payload))
+
+    def engine_env_text(self):
+        try:
+            with open(os.path.join(self.ctrl, "engine.env")) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""   # nothing was ever written, which is a result too
+
+    def test_the_engine_surface_is_shown(self):
+        self.useState()
+        status, _, body = self.request("GET", "/engine")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["engine"], "polystrata")
+        self.assertEqual(data["descriptor"]["MODEL_ENV"], "FAMILY={family} MODEL={model}")
+        self.assertEqual(data["tuning"]["context"], "262144")
+        self.assertEqual(data["env"], {})
+
+    def test_a_caller_can_write_the_engine_env(self):
+        self.useState()
+        status, _, body = self.env_of(set={"STRATA_ROUTE_TAIL_SKIP": "7"})
+        self.assertEqual(200, status)
+        self.assertEqual(json.loads(body)["set"], ["STRATA_ROUTE_TAIL_SKIP"])
+        self.assertIn("STRATA_ROUTE_TAIL_SKIP=7", self.engine_env_text())
+        _, _, body = self.request("GET", "/engine")
+        self.assertEqual(json.loads(body)["env"], {"STRATA_ROUTE_TAIL_SKIP": "7"})
+
+    def test_it_can_remove_a_key_again(self):
+        self.useState()
+        self.env_of(set={"STRATA_DEFER_RANK": "4", "KEEP": "1"})
+        status, _, _ = self.env_of(unset=["STRATA_DEFER_RANK"])
+        self.assertEqual(200, status)
+        text = self.engine_env_text()
+        self.assertNotIn("STRATA_DEFER_RANK", text)
+        self.assertIn("KEEP=1", text)
+
+    def test_a_key_the_supervisor_would_drop_is_refused(self):
+        self.useState()
+        for bad in ("PATH", "LD_PRELOAD", "CADGER_CTRL", "not-a-name"):
+            status, _, body = self.env_of(set={bad: "x"})
+            self.assertEqual(400, status, bad)
+            self.assertIn(b"cannot set", body)
+        self.assertEqual("", self.engine_env_text())   # nothing was written
+
+    def test_a_key_that_names_the_model_is_refused_with_the_way_to_set_it(self):
+        self.useState()
+        status, _, body = self.env_of(set={"MODEL": "something-else"})
+        self.assertEqual(400, status)
+        self.assertIn(b"/models/select", body)
+
+    def test_one_bad_key_writes_nothing_at_all(self):
+        self.useState()
+        status, _, _ = self.env_of(set={"STRATA_DEFER_RANK": "4", "PATH": "x", "KEEP": "1"})
+        self.assertEqual(400, status)
+        self.assertEqual("", self.engine_env_text())
+
+    def test_the_shapes_are_checked(self):
+        self.useState()
+        for payload in ({}, {"set": ["A"]}, {"unset": "A"}, {"set": {"A": {"nested": 1}}}):
+            status, _, _ = self.env_of(**payload)
+            self.assertEqual(400, status, payload)
+
+
 if __name__ == "__main__":
     unittest.main()

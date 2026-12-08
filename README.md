@@ -168,6 +168,15 @@ How the agent talks to the PC:
   costing a refused start.
 - **`/v1/*`** is the OpenAI-compatible API, streamed. A request here **rearms**
   the idle timer.
+- **`GET /engine`** answers what the engine *is*: the descriptor that declares it,
+  the tuning in force, and `engine.env` — the values the supervisor exports into the
+  engine verbatim. **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or
+  `{"unset":["KEY"]}` writes that file.
+  It is the one file a caller may write for an engine, and it needs no root. The
+  supervisor watches it, so a change restarts the engine and the new value takes
+  effect. A key the supervisor would refuse — not a shell name, `PATH`, `LD_*`,
+  `CADGER_*`, or one that names the model — is refused here too, all or nothing, so a
+  setting that is accepted is a setting that lands.
 - The response header **`X-LLM-State`** is `free` when no human is on the PC (the
   LLM is loading or serving) and `busy` when a human is at the keyboard with their screen
 unlocked (the LLM is
