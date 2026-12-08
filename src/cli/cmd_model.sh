@@ -133,10 +133,8 @@ cmd_pull() {
     add_known "$ref"
     local engine; engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; engine="${engine:-llamacpp}"
     echo "Requested: $ref  (engine: $engine)"
-    if [ -n "$(engine_image "$engine")" ]; then
-        echo "The engine downloads it at its next start (or now, in your session: cadger try $ref)."
-    else
-        echo "The engine downloads it at its next start (or now, in your session: cadger try $ref)."
+    echo "The engine downloads it at its next start (or now, in your session: cadger try $ref)."
+    if [ -z "$(engine_image "$engine")" ]; then
         echo "A large model is fetched faster in parallel: cadger fetch $ref   then   cadger try file:<name.gguf>"
     fi
     echo "Watch:  cadger logs"
@@ -190,6 +188,13 @@ cmd_rm() {
     require_state_dir
     [ -d "$CADGER_DATA_DIR" ] || cadger_die "$CADGER_DATA_DIR not found (is cadger installed?)"
 
+    # find matches BASENAMES, so the search term must be the bare file name: a
+    # "file:<name>.gguf" reference carries the "file:" prefix, which no file on
+    # disk has - searching for the whole reference matched nothing and deleted
+    # nothing while reporting the reference as forgotten.
+    local needle="$name"
+    case "$needle" in file:*) needle="${needle#file:}" ;; esac
+
     local -a hits=()
     while IFS= read -r hit; do
         [ -n "$hit" ] || continue
@@ -199,7 +204,7 @@ cmd_rm() {
             "$CADGER_DATA_DIR"/*) hits+=("$hit") ;;
             *) log_warn "refusing $hit: it resolves outside $CADGER_DATA_DIR" ;;
         esac
-    done < <(find "$CADGER_DATA_DIR" -mindepth 1 -maxdepth 4 -name "*$name*" -not -type l -print 2>/dev/null | sort)
+    done < <(find "$CADGER_DATA_DIR" -mindepth 1 -maxdepth 4 -name "*$needle*" -not -type l -print 2>/dev/null | sort)
 
     if [ "${#hits[@]}" -eq 0 ]; then
         # Nothing on disk, but the catalogue may advertise it: forgetting is the only
