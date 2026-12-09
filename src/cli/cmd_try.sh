@@ -229,7 +229,11 @@ cmd_try() {
   install built for the service account '$_try_user' cannot be reached from here. Carry
   it over - it is the same image, and nothing is compiled again:
 
-      sudo -u $_try_user env XDG_RUNTIME_DIR=/run/user/$_try_uid podman save '$E_IMAGE' | podman load"
+      cd /tmp && sudo -u $_try_user env HOME=/home/$_try_user XDG_RUNTIME_DIR=/run/user/$_try_uid podman save -o engine-import.tar '$E_IMAGE' && podman load -i engine-import.tar
+
+  Run it from /tmp: a home directory is 0700 on Fedora and Bluefin, so the account cannot
+  even enter yours, and the failure reads 'cannot chdir to ...: Permission denied' - which
+  says nothing about the reason."
             fi
             cadger_die "engine '$engine' has no prebuilt image here, and no service account ('$_try_user') is installed to have built one.
   Install the engine first, then try again:

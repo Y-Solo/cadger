@@ -137,6 +137,11 @@ assert_ne 0 "$rc" "it refuses instead of starting on a missing image"
 assert_contains "$out" 'podman save' "the way over is a save|load, not a rebuild"
 assert_contains "$out" 'localhost/engine-polystrata:latest' "which names the image"
 assert_contains "$out" "$(id -un)" "and the account whose storage holds it"
+# Where it is run from matters as much as what it says: the account cannot enter a 0700
+# home, so the copy from a shell sitting in one died with "cannot chdir ... Permission
+# denied" - a real report, and a message that said nothing about the cause.
+assert_contains "$out" 'cd /tmp' "it says where to run it from"
+assert_contains "$out" 'HOME=/home/' "and gives the account its own HOME"
 assert_not_contains "$out" 'compiles the engine' "it no longer sends the reader to compile"
 
 t_summary
