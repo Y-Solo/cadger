@@ -74,4 +74,25 @@ CREATED_GROUP=0; ADDED_JOURNAL=0; ADDED_MEMBERSHIP=0; CALLER=""
 installer_record_created
 assert_contains "$(cat "$CADGER_STATE_DIR/created")" 'caller=tester' "the earlier caller survives"
 
+t_begin "the record survives a FIRST run under the installer's strict mode"
+# The installer runs with `set -euo pipefail`. The sed that read back a previous caller
+# failed on a MISSING 'created' file, pipefail made the assignment non-zero, and set -e
+# aborted the INSTALL right there: a fresh install died after creating the account and
+# before installing anything. This runs the function exactly as the installer does.
+# shellcheck disable=SC2030,SC2031
+(
+    # The installer's own strict mode is bash; this file's shebang is POSIX sh, so the
+    # linter flags `pipefail` here even though the test runner executes it with bash.
+    # shellcheck disable=SC3040
+    set -euo pipefail
+    CADGER_STATE_DIR="$T/fresh"; CADGER_LLM_USER="llm"; CADGER_GROUP="llm"
+    export CADGER_STATE_DIR CADGER_LLM_USER CADGER_GROUP
+    mkdir -p "$CADGER_STATE_DIR"
+    CALLER="tester"
+    CREATED_GROUP=1; ADDED_JOURNAL=1; ADDED_MEMBERSHIP=1
+    installer_record_created
+) 2>/dev/null
+assert_status 0 $? "a first run with no pre-existing record does not abort"
+assert_contains "$(cat "$T/fresh/created" 2>/dev/null)" 'caller=tester' "and it writes the record"
+
 t_summary

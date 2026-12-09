@@ -123,7 +123,15 @@ installer_record_created() {
     if grep -qx 'group' "$_created" 2>/dev/null; then _kept_group=1; fi
     if grep -qx 'journal' "$_created" 2>/dev/null; then _kept_journal=1; fi
     if grep -qx 'membership' "$_created" 2>/dev/null; then _kept_membership=1; fi
-    _kept_caller="$(sed -n 's/^caller=//p' "$_created" 2>/dev/null | tail -1)"
+    # Read a previous record if there is one. GUARDED, not just `2>/dev/null`: the
+    # installer runs under `set -o pipefail`, so a sed that fails on the MISSING file (a
+    # first install has no 'created' yet) made this assignment non-zero and `set -e`
+    # aborted the whole install right here - after the account was created and before
+    # anything was installed. A test runs this under the installer's own strict mode.
+    _kept_caller=""
+    if [ -r "$_created" ]; then
+        _kept_caller="$(sed -n 's/^caller=//p' "$_created" | tail -1)"
+    fi
     : > "$_created"
     if [ "${CREATED_GROUP:-0}" = 1 ] || [ "$_kept_group" = 1 ]; then printf 'group\n' >> "$_created"; fi
     if [ "${ADDED_JOURNAL:-0}" = 1 ] || [ "$_kept_journal" = 1 ]; then printf 'journal\n' >> "$_created"; fi
