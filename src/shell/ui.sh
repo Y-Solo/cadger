@@ -162,11 +162,7 @@ ui_spin() {
     wait "$pid" || rc=$?
     printf '\r\033[K'
     if [ "$rc" -ne 0 ]; then
-        log_warn "$msg — failed (exit $rc)"
-        sed 's/^/      /' "$out" | tail -30 >&2
-        log_warn "full output kept in: $out"
-    else
-        rm -f "$out"
+        report_capture "$msg" "$rc" "$out"
     fi
     return "$rc"
 }

@@ -62,6 +62,14 @@ run_quiet() {  # run_quiet "message" cmd args...
     fi
     out="$(mktemp)"
     "$@" >"$out" 2>&1 || rc=$?
+    report_capture "$msg" "$rc" "$out"
+    return "$rc"
+}
+
+# A command failed, and this is the output it kept. run_quiet and ui_spin carried this
+# block verbatim - and a diagnostic is exactly where two copies come to differ.
+report_capture() {  # report_capture MSG RC FILE
+    local msg="$1" rc="$2" out="$3"
     if [ "$rc" -ne 0 ]; then
         log_warn "$msg — failed (exit $rc)"
         sed 's/^/      /' "$out" | tail -30 >&2
@@ -69,7 +77,6 @@ run_quiet() {  # run_quiet "message" cmd args...
     else
         rm -f "$out"
     fi
-    return "$rc"
 }
 
 # --- strict mode -------------------------------------------------------------

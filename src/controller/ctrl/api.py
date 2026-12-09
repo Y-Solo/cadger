@@ -111,6 +111,25 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(previous)
 
     # --- responses ----------------------------------------------------------
+    def _body_object(self):
+        """The request body as a dict, or None after answering 400.
+
+        Four routes opened with these nine lines verbatim. One copy, so a fifth route cannot
+        get the refusal subtly wrong - a body this parsed as a list, say, and then indexed.
+        """
+        raw = self.read_body()
+        if raw is None:
+            return None
+        try:
+            data = json.loads(raw or b"{}")
+        except (ValueError, TypeError):
+            self.send_error(400, "bad json")
+            return None
+        if not isinstance(data, dict):
+            self.send_error(400, "bad json")
+            return None
+        return data
+
     def _json(self, status, payload):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
@@ -166,16 +185,8 @@ class Handler(BaseHTTPRequestHandler):
         written one key at a time, each in its own atomic replace. A failure between two of
         them is possible and is reported as what it is, not as a half-applied success.
         """
-        raw = self.read_body()
-        if raw is None:
-            return
-        try:
-            data = json.loads(raw or b"{}")
-        except (ValueError, TypeError):
-            self.send_error(400, "bad json")
-            return
-        if not isinstance(data, dict):
-            self.send_error(400, "bad json")
+        data = self._body_object()
+        if data is None:
             return
         if not data:
             self.send_error(400, "nothing to set (idle_timeout, engine)")
@@ -312,16 +323,8 @@ class Handler(BaseHTTPRequestHandler):
         watches the file - so a change restarts the engine, which is what makes the new
         value take effect. No root, and the same file 'cadger arg' edits by hand.
         """
-        raw = self.read_body()
-        if raw is None:
-            return
-        try:
-            data = json.loads(raw or b"{}")
-        except (ValueError, TypeError):
-            self.send_error(400, "bad json")
-            return
-        if not isinstance(data, dict):
-            self.send_error(400, "bad json")
+        data = self._body_object()
+        if data is None:
             return
         set_items = data.get("set")
         unset_items = data.get("unset")
@@ -373,16 +376,8 @@ class Handler(BaseHTTPRequestHandler):
         so GET /engine carries the tail of its log, and the next start says why in its own
         words.
         """
-        raw = self.read_body()
-        if raw is None:
-            return
-        try:
-            data = json.loads(raw or b"{}")
-        except (ValueError, TypeError):
-            self.send_error(400, "bad json")
-            return
-        if not isinstance(data, dict):
-            self.send_error(400, "bad json")
+        data = self._body_object()
+        if data is None:
             return
         asked_set, asked_clear = data.get("set"), data.get("clear")
         if asked_set is None and asked_clear is None:
@@ -511,16 +506,8 @@ class Handler(BaseHTTPRequestHandler):
         return proxy.forward(self, self.ctx)
 
     def _select_model(self):
-        raw = self.read_body()
-        if raw is None:
-            return
-        try:
-            data = json.loads(raw or b"{}")
-        except (ValueError, TypeError):
-            self.send_error(400, "bad json")
-            return
-        if not isinstance(data, dict):
-            self.send_error(400, "bad json")
+        data = self._body_object()
+        if data is None:
             return
         family = str(data.get("family", "") or "").strip()
         model = str(data.get("model", "") or "").strip()
