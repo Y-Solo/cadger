@@ -70,12 +70,13 @@ t_begin "and it does not suggest a command that no longer exists"
 assert_contains "$out" "do not suggest 'cadger set clients'" "the removed command is flagged"
 assert_not_contains "$out" "cadger set clients <ip" "and not offered as an option"
 
-t_begin "the busy bullet is a sentence, not a splice"
-# It was one: a later edit cut the line mid-sentence and left an orphan 'the GPU).'
-# behind. This bullet is what a remote agent reads to decide what a 503 means, so its
-# wording is load-bearing - and nothing asserted it.
-assert_contains "$out" 'their screen is UNLOCKED' "the unlock state is named"
-assert_contains "$out" 'the LLM is paused to give them the GPU.' "the sentence survives on one line"
+t_begin "the busy bullet names a session, not a lock"
+# It is what a remote agent reads to decide what a 503 means, so its wording is
+# load-bearing. A locked or sleeping session is still the human's - the busy state is
+# their SESSION, not an unlocked screen - and nothing may say otherwise.
+assert_contains "$out" 'a human session is open right now' "the busy state names the session"
+assert_contains "$out" 'A locked or sleeping session is still their session, and' "the sentence survives on one line"
+assert_not_contains "$out" 'their screen is UNLOCKED' "and the lock-based wording is gone"
 assert_not_contains "$out" 'a human is logged in right now' "and the old, misleading wording is gone"
 
 t_summary

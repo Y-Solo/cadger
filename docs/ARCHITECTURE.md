@@ -103,7 +103,9 @@ helper). The descriptor's own `DEFAULT_MODEL` wins for a fresh install of that e
 ## The GPU state machine
 
 Only one thing ever holds the GPU: a process. The question "who?" is answered by the
-two cut flags, checked by the supervisor in its loop.
+two cut flags, checked by the supervisor in its loop. The controller asks the other
+question - **is a human session present?** - exactly once per pass, and both the park
+and the power-off decisions read that one answer, so they cannot disagree.
 
 ```
               nobody logged in (flag cleared)
@@ -120,22 +122,27 @@ two cut flags, checked by the supervisor in its loop.
    nobody logged in AND idle > IDLE_TIMEOUT --> controller powers the host off
 ```
 
-- **Nobody at the keyboard -> the engine serves.** No `stop`, no `try`: the supervisor
+- **No session -> the engine serves.** No `stop`, no `try`: the supervisor
   keeps the engine running.
-- **A human logs in -> the cut.** The controller's watch loop detects a seated,
-  non-`gdm`, non-`llm` session and writes `<state>/stop`. The supervisor sees it,
-  stops the engine (TERM, then KILL after `CADGER_STOP_GRACE` seconds so a wedged
-  engine cannot hold the GPU). `X-LLM-State` becomes `busy`.
+- **A human session exists -> the cut.** The controller's watch loop detects a seated,
+  non-`gdm`, non-`llm` session and writes `<state>/stop`. The session counts in ANY
+  state - active, idle, locked, or suspended in sleep - because logind still lists it
+  and a sleep is the desktop's decision, not an abandonment; the incident that made
+  this the rule read a locked (hence sleeping) session as "nobody here" and powered the
+  machine off under its owner. The supervisor sees the flag and stops the engine (TERM,
+  then KILL after `CADGER_STOP_GRACE` seconds so a wedged engine cannot hold the GPU).
+  `X-LLM-State` becomes `busy`.
 - **A `cadger try` instance -> the same cut.** The generated try unit writes
   `<state>/try` on start (`ExecStartPre`) and removes it on stop (`ExecStopPost`), so
   a test instance in the human's session keeps the background engine off the GPU.
 - **The human logs out -> the LLM returns.** After `CADGER_HUMAN_CLEAR_POLLS` polls
-  with nobody seated, the controller removes `stop`; the supervisor starts the engine
-  again. No reboot.
-- **Idle and empty -> the host powers off.** With no human and no request for
-  `IDLE_TIMEOUT` seconds, the controller asks the host to power off (D-Bus
-  `PowerOff`, `systemctl` as fallback, with bounded backoff on failure). `0` disables
-  automatic power-off.
+  with no session, the controller removes `stop`; the supervisor starts the engine
+  again. No reboot. A logout is the only thing that hands the GPU back.
+- **No session at all, idle and empty -> the host powers off.** With **no session** and
+  no request for `IDLE_TIMEOUT` seconds, the controller asks the host to power off
+  (D-Bus `PowerOff`, `systemctl` as fallback, with bounded backoff on failure). `0`
+  disables automatic power-off. A session present means the host is **never** powered
+  off, in any state.
 - **Boot.** Both flags are cleared at controller start, and the supervisor waits up
   to 30 seconds for a stale flag, leaving the engine **parked** while one is still
   set — the controller clears it the moment the machine is free. A flag left by a
@@ -152,7 +159,7 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 | `/var/lib/cadger/settings.conf` | `llm:cadger` `0664` | CLI (`set`), installer | engine, idle timeout, port |
 | `/var/lib/cadger/engine.env` | `llm:cadger` `0664` | CLI (`arg`) | extra per-engine settings |
 | `/var/lib/cadger/known.list` | `llm:cadger` `0664` | controller, CLI | models already asked for |
-| `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human is at the keyboard (unlocked session) |
+| `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human session exists — active, idle, locked or suspended |
 | `/var/lib/cadger/try` | `llm:cadger` `0664` | **the human's try unit** | a `cadger try` holds the GPU |
 | `/var/lib/cadger/data/` | `llm:cadger` | the engine (as `llm`) | model store, mounted `/data`; deleted by CLI `rm` |
 | `/var/lib/cadger/engines/*.conf` | `llm:cadger` `0664` | installer | engine descriptors, refreshed each install |

@@ -91,8 +91,15 @@ class EngineListeningTests(unittest.TestCase):
 
 
 class TickOrderTests(unittest.TestCase):
-    """The two regressions: the engine is parked BEFORE the power goes, and an answer
-    being served is never cut by the idle delay running out under it."""
+    """The decisions that share the one session question.
+
+    _tick asks "is a human session present?" once. A session in ANY state - active,
+    idle, locked, or suspended - parks the engine, keeps the GPU, and NEVER powers
+    off; only a logout (no session) clears the hold, and only no session AND the
+    idle delay run out powers the host off. Two earlier regressions are pinned too:
+    the engine is parked BEFORE the power goes, and an answer being served is never
+    cut by the idle delay running out under it.
+    """
 
     def _tick_with_records(self, idle_seconds, inflight=0):
         ctx = _ctx()
@@ -143,6 +150,47 @@ class TickOrderTests(unittest.TestCase):
             watch._tick(ctx, power, 0)
         self.assertTrue(os.path.exists(ctx.config.stop_path), "the LLM was cut")
         power.perform.assert_not_called()
+
+    def test_a_session_present_never_powers_off(self):
+        # Any state - active, idle, locked, suspended - reaches the loop as "a human
+        # is here" (the predicate settles that; the loop must not care WHICH state).
+        # Even with the idle delay long expired, a present session parks and never
+        # powers off.
+        ctx = _ctx()
+        ctx.idle = mock.Mock(idle_seconds=lambda: 10 ** 9, inflight=lambda: 0)
+        power = mock.Mock()
+        power.due.return_value = True
+        with mock.patch.object(watch, "human_session_present", return_value=True):
+            watch._tick(ctx, power, 0)
+        self.assertTrue(os.path.exists(ctx.config.stop_path), "the hold is raised")
+        power.perform.assert_not_called()
+
+    def test_no_session_lets_the_engine_run_again(self):
+        # A logout is the ONLY thing that hands the GPU back: with no session, the
+        # hold is cleared once the clear-polls have passed, so the engine may serve.
+        ctx = _ctx()
+        ctx.state.ensure_stop()
+        power = mock.Mock()
+        power.due.return_value = False
+        with mock.patch.object(watch, "human_session_present", return_value=False):
+            watch._tick(ctx, power, ctx.config.human_clear_polls)
+        self.assertFalse(os.path.exists(ctx.config.stop_path), "the hold was cleared")
+        power.perform.assert_not_called()
+
+    def test_no_session_and_idle_powers_off(self):
+        # cadger's original purpose, intact: no session at all and no request for the
+        # timeout -> park the engine so it exits, then power the host off.
+        ctx = _ctx()
+        ctx.idle = mock.Mock(idle_seconds=lambda: 10 ** 9, inflight=lambda: 0)
+        power = mock.Mock()
+        power.due.return_value = True
+        order = []
+        power.perform.side_effect = lambda: order.append("power")
+        with mock.patch.object(watch, "human_session_present", return_value=False), \
+             mock.patch.object(watch, "park_engine",
+                               side_effect=lambda *a, **k: order.append("park")):
+            watch._tick(ctx, power, ctx.config.human_clear_polls)
+        self.assertEqual(order, ["park", "power"])
 
 
 class ParkedCadenceTests(unittest.TestCase):

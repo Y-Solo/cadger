@@ -239,14 +239,19 @@ So if you want a window, ask for it, and say what you measured. The README's
 | Value | Means | What a client should do |
 |---|---|---|
 | `free` | nobody is on the PC; the LLM is loading or serving | carry on |
-| `busy` | a human is at the keyboard, screen unlocked; the LLM is paused | **stop retrying**; try again later |
+| `busy` | a human session is open — active, idle, locked or suspended — so the engine is parked | **stop retrying**; try again later |
 
 The header carries **only these two**. `no model` is not a header value at all: it is the
 `state` field of `GET /models`' JSON body, for the case where nobody is at the keyboard and
 no model has been selected yet. That answer's header is still `free` — the machine is fine,
 it just has nothing to serve.
 
-## And if nobody is logged in...
+## And if there is no session at all...
+
+A session in ANY state — active, idle, locked, or suspended in sleep — is a human here:
+the engine stays parked and the machine is **never** powered off under it. A locked screen
+is not "away", and a sleep is the desktop's decision, not an abandonment. Only a **logout**
+gives the GPU back — so the power-off needs **no session at all**:
 
 ...and no request arrives before the idle timeout, the PC powers itself off. That is
 the product working, not a fault. The PC never calls back — waking it again is a

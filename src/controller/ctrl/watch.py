@@ -54,9 +54,14 @@ def watch_loop(ctx, power, stop_event):
 def _tick(ctx, power, no_human, said_busy=False):
     """One pass. Returns (no_human, said_busy, human) so the caller keeps both
     counters and knows whether to slow down."""
+    # A session in ANY state - active, idle, locked, suspended - is a human here:
+    # raise the hold, keep the GPU for them, and never power off. One question, one
+    # answer: the power-off below is reached only when THIS same call says no, so the
+    # two decisions can never disagree. During a sleep the machine is frozen anyway,
+    # so cadger decides nothing there - and on both sides of the sleep this holds.
     if human_session_present(ctx.config):
         if ctx.state.ensure_stop():
-            log.info("unlocked human session detected -> wrote %s: cutting the LLM",
+            log.info("human session present -> wrote %s: cutting the LLM",
                      ctx.config.stop_path)
         return 0, False, True
 

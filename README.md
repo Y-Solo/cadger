@@ -53,9 +53,13 @@ The cut that frees your GPU — the whole point of the project — is **a plain 
 socket.** That is the smallest surface this problem has.
 
 - **You log in** → the controller drops `/ctrl/stop`; the supervisor stops the engine and
-  your game gets the card to itself.
+  your game gets the card to itself. The GPU stays yours for as long as your session
+  exists — **active, idle, locked, or suspended.** A locked screen is not "away" and a
+  sleeping session is not an abandonment: both still hold the card, and cadger will
+  **never** power the machine off under a session, sleeping or not.
 - **You log out** → after a couple of polls, so a fast logout/login does not flap the
-  GPU, the flag is cleared and the engine comes back. **No reboot, no re-login.**
+  GPU, the flag is cleared and the engine comes back. **No reboot, no re-login.** A
+  logout is the only thing that hands the GPU back.
 
 ## Install
 
@@ -131,8 +135,9 @@ The short version of the API:
 The fine print — the traps, the three lists of `/models`, what `busy` means for a retry,
 and how to rename a model in your agent's dropdown — is in **[docs/AGENT.md](docs/AGENT.md)**.
 
-If nobody is logged in and no request arrives before the idle timeout, the PC powers
-itself off. That is the product working. The PC never calls back.
+If **no session exists** and no request arrives before the idle timeout, the PC powers
+itself off. That is the product working — a sleeping session is still a session, not an
+idle machine, so it is never powered off. The PC never calls back.
 
 ## Engines
 

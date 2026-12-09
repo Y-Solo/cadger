@@ -265,16 +265,16 @@ How it behaves (please respect this design):
         human is using it.
   * Response header "X-LLM-State":
       - "free" : no human on the PC — the LLM is loading or serving.
-      - "busy" : a human is at the keyboard right now (their screen is UNLOCKED) —
-                 the LLM is paused to give them the GPU. STOP retrying for now;
-                 it resumes by itself once nobody is at the keyboard, so a later
-                 attempt may succeed.
+      - "busy" : a human session is open right now — active, idle, locked or
+                 suspended. A locked or sleeping session is still their session, and
+                 the PC is NEVER powered off under one. STOP retrying for now; it
+                 resumes by itself only after a LOGOUT, so a later attempt may succeed.
   * Every request under /v1/* rearms a ${IDLE_TIMEOUT} s idle timer - and so does its
     END, and nothing in flight is ever cut: the PC powers itself off only after the delay
     has passed with nothing asked AND nothing being served. A long answer, or a long
     prompt being read, is therefore left to finish, however long it takes.
     GET /health does NOT rearm it — use it for liveness only, never in a loop.
-  * If nobody is logged in and no request arrives for ${IDLE_TIMEOUT} s, the PC
+  * If NO session exists and no request arrives for ${IDLE_TIMEOUT} s, the PC
     powers itself off. That is intended: do not poll to keep it awake.
   * The catalogue above is served by the CONTROLLER, so it only exists while the PC
     is awake. That is why it must be cached (step 3) rather than consulted on demand.

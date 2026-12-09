@@ -7,11 +7,15 @@ which has no structured seat and is therefore the second choice. Both parsers
 are pure functions so they can be tested against synthetic input without ever
 touching the real machine.
 
-A session is only a human if its screen is NOT LOCKED. That is not a detail: a
-locked screen is precisely the case this machine exists for - it lends its GPU
-while its owner is away. A locked session counted as "someone is here" stopped
-the engine on a PC nobody was using, and its owner then found it unreachable
-from the LAN with a locked screen in front of it. That is how this was found.
+A session that EXISTS with a seat is a human, in EVERY state: active, idle,
+locked, or suspended in sleep. None of those is absence. The incident behind
+this rule: an owner sat at a GNOME session that locked on idle and then
+suspended, and an earlier version asked logind for each session's LockedHint and
+read a LOCKED session - hence a sleeping one - as "nobody here". So it cleared
+the hold, let the engine start and take the GPU, and armed its idle power-off
+under an owner who was still his session's. Only a LOGOUT is absence: a locked
+screen and a suspended session are still his, and it is the desktop that owns
+sleep - cadger must not read a sleep as an abandonment.
 """
 import json
 import logging
@@ -45,9 +49,9 @@ def parse_busctl_json(text, non_human):
     """The ids of human sessions in an a(susso) reply, possibly empty.
 
     Each struct is (id, uid, user, seat, object_path), so the seat is field 3
-    and the user field 2 - positions, not guessed columns. Returning the IDS
-    rather than a yes/no is what lets the caller ask whether each session's
-    screen is locked, which no text reply can answer.
+    and the user field 2 - positions, not guessed columns. An id is just the
+    handle logind assigns a session; the caller reduces this list to the one
+    question that decides the GPU - is any session here at all?
     """
     doc = json.loads(text)
     data = doc.get("data") if isinstance(doc, dict) else None
@@ -82,31 +86,19 @@ def _run(cmd, timeout=10):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
-def session_is_locked(session_id, runner=_run):
-    """logind's LockedHint for a session: True, False, or None when unreadable.
+def human_session_present(config, runner=_run):
+    """True if a human session with a seat is open, in ANY state.
 
-    None is not a third answer to act on: the caller treats it as "a human is
-    present". Guessing "nobody is here" from a failed read would cut the engine
-    under someone's hands, the one mistake this must never make.
+    Existence is the whole test. A session that is active, idle, locked, or
+    suspended in sleep is still its owner's, and logind LISTS all of them, so
+    the session table alone answers it. Reading a LockedHint - or an IdleHint -
+    as absence is the bug this replaces: it turned a locked, sleeping owner into
+    "nobody here", which cleared the hold and armed the power-off under him.
+
+    An unreadable table is not "nobody here" either: a failed enumeration counts
+    as a human, because guessing "nobody" would cut the engine or power the
+    machine off under someone - the one mistake this must never make.
     """
-    try:
-        result = runner(["loginctl", "show-session", str(session_id), "-p", "LockedHint"])
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.warning("loginctl show-session %s failed (%s): assuming a human is present",
-                    session_id, exc)
-        return None
-    if result.returncode != 0:
-        log.warning("loginctl show-session %s rc=%s: assuming a human is present",
-                    session_id, result.returncode)
-        return None
-    for line in result.stdout.splitlines():
-        if line.startswith("LockedHint="):
-            return line.split("=", 1)[1].strip() == "yes"
-    return None
-
-
-def human_session_present(config, runner=_run, locked=session_is_locked):
-    """True if a human session with a seat is open AND its screen is not locked."""
     non_human = config.non_human_users
     candidates = None
     try:
@@ -131,10 +123,4 @@ def human_session_present(config, runner=_run, locked=session_is_locked):
                         result.returncode, (result.stderr or result.stdout or "").strip())
             return True
         candidates = parse_loginctl_text(result.stdout, non_human)
-    if not candidates:
-        return False
-    for session_id in candidates:
-        if locked(session_id, runner) is not True:
-            return True
-    log.info("every human session is locked: nobody at the keyboard")
-    return False
+    return bool(candidates)

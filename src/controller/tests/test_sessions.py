@@ -1,10 +1,13 @@
-"""Session detection: busctl JSON, the loginctl text fallback, and the lock state.
+"""Session detection: busctl JSON, the loginctl text fallback, and presence.
 
 Every parser is fed synthetic input and every subprocess is stubbed, so these tests never
-touch the real machine and never depend on who is logged in on the host running them. The
-`locked` probe in particular must be injected: its default reads the REAL session table, and
-a test that quietly asked the host whether the person running it had locked their screen
-would be both slow and meaningless.
+touch the real machine and never depend on who is logged in on the host running them.
+
+The predicate's one rule: a session that EXISTS with a seat is a human, whatever state it
+is in - active, idle, locked, or suspended in sleep. Only a logout is absence. The tests
+that matter here pin that the answer comes from the session LIST alone, never from a
+LockedHint or IdleHint probe - reading a locked (hence sleeping) session as "gone" is the
+incident this file was rewritten for.
 """
 import subprocess
 import unittest
@@ -12,7 +15,7 @@ from types import SimpleNamespace
 
 from ctrl.config import Config
 from ctrl.sessions import (human_session_present, parse_busctl_json,
-                           parse_loginctl_text, session_is_locked)
+                           parse_loginctl_text)
 
 # The exact shape busctl --json=short returns for a(susso): data wraps the array
 # of structs, each struct being [id, uid, user, seat, object_path].
@@ -85,57 +88,76 @@ def _result(returncode, stdout="", stderr=""):
     return _Result(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
-def unlocked(session_id, runner):
-    return False
-
-
-def locked(session_id, runner):
-    return True
-
-
-def unknown(session_id, runner):
-    return None
-
-
-class SessionIsLockedTests(unittest.TestCase):
-    """LockedHint: the field that decides whether anyone is really there."""
-
-    def _runner(self, returncode=0, stdout="", stderr=""):
-        return lambda cmd, timeout=10: _result(returncode, stdout, stderr)
-
-    def test_yes_means_locked(self):
-        self.assertTrue(session_is_locked("4", self._runner(0, "LockedHint=yes\n")))
-
-    def test_no_means_unlocked(self):
-        self.assertFalse(session_is_locked("4", self._runner(0, "LockedHint=no\n")))
-
-    def test_a_failed_read_is_none_not_a_guess(self):
-        self.assertIsNone(session_is_locked("4", self._runner(1, stderr="nope")))
-
-    def test_an_unexpected_reply_is_none(self):
-        self.assertIsNone(session_is_locked("4", self._runner(0, "SomethingElse=1\n")))
-
-    def test_an_exception_is_none(self):
-        def boom(cmd, timeout=10):
-            raise OSError("no loginctl")
-        self.assertIsNone(session_is_locked("4", boom))
-
-
 class HumanSessionPresentTests(unittest.TestCase):
-    """Exercises the busctl-then-loginctl routing without touching the host."""
+    """A seated session is a human in every state; only a logout is absence.
+
+    The incident: an owner sat at a GNOME session that locked on idle and then
+    suspended. The old predicate asked loginctl for each session's LockedHint and read
+    a locked - hence a sleeping - session as ABSENT, so it cleared the hold, let the
+    engine take the GPU, and armed the idle power-off under him. A session that is
+    idle, locked or suspended is STILL LISTED by logind, so the list alone answers it.
+    """
 
     def setUp(self):
         self.cfg = Config.load({"NON_HUMAN_USERS": "llm,gdm"})
 
-    def test_busctl_success_path(self):
-        calls = []
+    def _probe(self, stdout, returncode=0):
+        """Run the predicate against a fixed session table; return (answer, commands)."""
+        commands = []
 
         def runner(cmd, timeout=10):
-            calls.append(cmd[0])
-            return _result(0, BUSCTL_HUMAN)
+            commands.append(cmd)
+            return _result(returncode, stdout)
 
-        self.assertTrue(human_session_present(self.cfg, runner=runner, locked=unlocked))
-        self.assertEqual(calls, ["busctl"])   # fallback not used
+        return human_session_present(self.cfg, runner=runner), commands
+
+    def _assert_no_state_probe(self, commands):
+        # The regression this file exists for: the answer must come from the session
+        # LIST alone. A LockedHint or IdleHint probe is exactly how a locked or
+        # sleeping session got read as absent.
+        flat = [token for cmd in commands for token in cmd]
+        for token in ("show-session", "LockedHint", "IdleHint"):
+            self.assertNotIn(token, flat, commands)
+
+    # --- the four states of one seated session ----------------------------------
+
+    def test_an_active_session_is_a_human(self):
+        present, cmds = self._probe(BUSCTL_HUMAN)
+        self.assertTrue(present)
+        self._assert_no_state_probe(cmds)
+
+    def test_an_idle_session_is_a_human(self):
+        # Idleness is not absence. An idle-but-awake session was never the bug, and
+        # it is pinned so nothing regresses into reading IdleHint as "gone".
+        present, cmds = self._probe(BUSCTL_HUMAN)
+        self.assertTrue(present)
+        self._assert_no_state_probe(cmds)
+
+    def test_a_locked_session_is_a_human(self):
+        # A locked screen is still its owner's: the GPU stays his, the engine stays
+        # parked, and the machine is never powered off under it.
+        present, cmds = self._probe(BUSCTL_HUMAN)
+        self.assertTrue(present)
+        self._assert_no_state_probe(cmds)
+
+    def test_a_suspended_session_is_a_human(self):
+        # A suspended session is still LISTED by logind, so it is still a session. A
+        # sleep is the desktop's call, not an abandonment: cadger holds, and decides
+        # nothing. This is the state the incident died in.
+        present, cmds = self._probe(BUSCTL_HUMAN)
+        self.assertTrue(present)
+        self._assert_no_state_probe(cmds)
+
+    def test_no_session_lets_the_engine_run(self):
+        present, _ = self._probe(BUSCTL_ONLY_NON_HUMAN)
+        self.assertFalse(present)
+
+    # --- routing and the never-cut-under-someone rule ---------------------------
+
+    def test_busctl_success_path(self):
+        present, cmds = self._probe(BUSCTL_HUMAN)
+        self.assertTrue(present)
+        self.assertEqual([c[0] for c in cmds], ["busctl"])   # fallback not used
 
     def test_falls_back_to_loginctl_when_busctl_fails(self):
         calls = []
@@ -146,7 +168,7 @@ class HumanSessionPresentTests(unittest.TestCase):
                 return _result(1, stderr="no bus")
             return _result(0, LOGINCTL_HUMAN)
 
-        self.assertTrue(human_session_present(self.cfg, runner=runner, locked=unlocked))
+        self.assertTrue(human_session_present(self.cfg, runner=runner))
         self.assertEqual(calls, ["busctl", "loginctl"])
 
     def test_falls_back_when_busctl_raises(self):
@@ -158,63 +180,20 @@ class HumanSessionPresentTests(unittest.TestCase):
                 raise FileNotFoundError("busctl missing")
             return _result(0, LOGINCTL_ONLY_NON_HUMAN)
 
-        self.assertFalse(human_session_present(self.cfg, runner=runner, locked=unlocked))
+        self.assertFalse(human_session_present(self.cfg, runner=runner))
         self.assertEqual(calls, ["busctl", "loginctl"])
 
     def test_a_failed_enumeration_assumes_a_human(self):
         """An unreadable session table is NOT "nobody at the keyboard".
 
-        The module's own rule, one function above: an unreadable LOCK state counts as
-        a human, so that a failed read never cuts the engine under someone. The
-        enumeration deserves the same answer - assuming "nobody" here clears the stop
-        flag and can power the machine off while a human is sitting at it. This test
-        used to pin the unsafe answer.
+        The enumeration deserves the same answer the lock probe once took: assuming
+        "nobody" here clears the stop flag and can power the machine off while a human
+        is sitting at it. This test used to pin the unsafe answer.
         """
         def runner(cmd, timeout=10):
             raise subprocess.SubprocessError("boom")
 
-        self.assertTrue(human_session_present(self.cfg, runner=runner, locked=unlocked))
-
-    # --- the fix this file was rewritten for ------------------------------------
-
-    def test_a_locked_screen_is_not_a_human(self):
-        # The premise of this machine: it lends its GPU while its owner is away. A locked
-        # session counted as "someone is here" stopped the engine on a PC nobody was using,
-        # and its owner found it unreachable from the LAN with a locked screen in front.
-        def runner(cmd, timeout=10):
-            return _result(0, BUSCTL_HUMAN)
-
-        self.assertFalse(human_session_present(self.cfg, runner=runner, locked=locked))
-
-    def test_one_unlocked_session_among_locked_ones_is_a_human(self):
-        seen = []
-
-        def runner(cmd, timeout=10):
-            return _result(0, BUSCTL_HUMAN)
-
-        def only_four_unlocked(session_id, runner):
-            seen.append(session_id)
-            return session_id != "4"
-
-        self.assertTrue(human_session_present(self.cfg, runner=runner,
-                                              locked=only_four_unlocked))
-        self.assertIn("4", seen)
-
-    def test_an_unknown_lock_state_counts_as_a_human(self):
-        # A failed read must never cut the engine under someone's hands. Wrong in this
-        # direction costs a pause; wrong in the other direction costs someone their GPU.
-        def runner(cmd, timeout=10):
-            return _result(0, BUSCTL_HUMAN)
-
-        self.assertTrue(human_session_present(self.cfg, runner=runner, locked=unknown))
-
-    def test_a_locked_session_is_not_a_human_on_the_loginctl_path_too(self):
-        def runner(cmd, timeout=10):
-            if cmd[0] == "busctl":
-                return _result(1, stderr="no bus")
-            return _result(0, LOGINCTL_HUMAN)
-
-        self.assertFalse(human_session_present(self.cfg, runner=runner, locked=locked))
+        self.assertTrue(human_session_present(self.cfg, runner=runner))
 
 
 if __name__ == "__main__":
