@@ -213,10 +213,28 @@ cmd_try() {
         # account's storage, but a test instance runs in YOURS, so it needs its own
         # copy under the name the installer gives it.
         E_IMAGE="localhost/engine-$engine:latest"
-        command -v podman >/dev/null 2>&1 && podman image exists "$E_IMAGE" 2>/dev/null || cadger_die \
-"engine '$engine' has no prebuilt image, and '$E_IMAGE' is not in your own podman storage.
-  Build it once (it compiles the engine: ~25 min), then try again:
+        if ! { command -v podman >/dev/null 2>&1 && podman image exists "$E_IMAGE" 2>/dev/null; }; then
+            # Saying "reinstall" here was worse than saying nothing: the installer builds
+            # this image for the SERVICE account, so re-running it re-creates the one image
+            # a test instance cannot reach - it cost a reader twenty minutes and gave
+            # nothing. A rootless store is per-user, so the copy has to be carried over,
+            # and that is one root command naming the account cadger created. When there
+            # is no such account, nothing was built at all, and installing really is the
+            # answer.
+            _try_user="${CADGER_LLM_USER:-llm}"
+            _try_uid="$(id -u "$_try_user" 2>/dev/null)"
+            if [ -n "$_try_uid" ]; then
+                cadger_die "engine '$engine' has no prebuilt image, and '$E_IMAGE' is not in your own podman storage.
+  A test instance runs as you, and rootless image stores are per-user, so the copy the
+  install built for the service account '$_try_user' cannot be reached from here. Carry
+  it over - it is the same image, and nothing is compiled again:
+
+      sudo -u $_try_user env XDG_RUNTIME_DIR=/run/user/$_try_uid podman save '$E_IMAGE' | podman load"
+            fi
+            cadger_die "engine '$engine' has no prebuilt image here, and no service account ('$_try_user') is installed to have built one.
+  Install the engine first, then try again:
       sudo ./install.sh --engine $engine"
+        fi
     fi
     E_CMD="$(render "$(engine_get "$engine" CMD)")"
     [ -n "$E_CMD" ] || cadger_die "engine '$engine' has no CMD in its descriptor"

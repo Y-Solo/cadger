@@ -116,4 +116,27 @@ assert_contains "$body" 'LLAMA_ARG_HF_REPO=ggml-org/Qwen3-0.6B-GGUF:Q8_0' "the m
 assert_contains "$body" 'LLAMA_ARG_CTX_SIZE=2048' "an ordinary setting is still carried"
 rm -f "$CADGER_STATE_DIR/engine.env"
 
+# --- the engine image a test instance cannot reach ---------------------------
+# The install builds a source-built engine's image for the SERVICE account, and rootless
+# podman stores are per-user, so 'cadger try' as the human cannot use that copy. The
+# message used to send the reader to reinstall - which re-creates the same unreachable
+# image, at the price of a compile. What it has to do instead is name the account and the
+# one command that carries the copy over.
+cat > "$BIN/podman" <<'EOF'
+#!/bin/sh
+# Only 'image exists' matters here: it says the image is NOT in this storage.
+[ "$1" = "image" ] && [ "$2" = "exists" ] && exit 1
+exit 0
+EOF
+chmod +x "$BIN/podman"
+
+t_begin "an engine whose image only the service account has says how to get one"
+printf 'ENGINE=polystrata\n' > "$CADGER_STATE_DIR/settings.conf"
+out="$(CADGER_LLM_USER="$(id -un)" "$CLI" try 2>&1)"; rc=$?
+assert_ne 0 "$rc" "it refuses instead of starting on a missing image"
+assert_contains "$out" 'podman save' "the way over is a save|load, not a rebuild"
+assert_contains "$out" 'localhost/engine-polystrata:latest' "which names the image"
+assert_contains "$out" "$(id -un)" "and the account whose storage holds it"
+assert_not_contains "$out" 'compiles the engine' "it no longer sends the reader to compile"
+
 t_summary
