@@ -48,8 +48,12 @@ LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(l
    delivered through a conversation, which hands the secret to a third-party model.
 2. An accepted request **rearms the idle clock** (`IdleClock`). A refused request does
    not — a `413` for a body too large cannot keep the machine alive.
-3. `GET /health` is answered directly (no timer rearm). `GET /config`, `GET /models` and
-   `POST /models/select` are the small control API. Everything else is relayed.
+3. `GET /health` is answered directly (no timer rearm), and so is the control API:
+   `GET|POST /config`, `GET|POST /models/select`, `GET /models`, `GET|POST /engine/flags`,
+   `POST /engine/env`, `GET /engine`, `GET /host`. `/engine/settings` is relayed on purpose
+   (it is the engine's own view of itself). Everything else is relayed as well - a path this
+   API does not know reaches the engine, which is why a 503 proves nothing about whether a
+   route exists.
 4. For a relay, the controller strips hop-by-hop headers, adds its upstream
    `Authorization` if configured, and opens a loopback connection to the engine
    (`127.0.0.1:8080`). It then **re-frames** the response as HTTP/1.1 chunked

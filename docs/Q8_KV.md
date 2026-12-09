@@ -35,8 +35,10 @@ cadger arg KV=q8_0               # a per-machine override, in engine.env
 POST /engine/flags {"set":["--kv","q8_0"]}   # the engine's own options, from the LAN
 ```
 
-None of them is checked: upstream's table is the judge, and it does not answer — it
-silently runs fp16. What changes with the default gone is who decided, so the rule is
+One of them is checked, and refuses with a reason: `POST /models/select` rejects `q4_0`
+for these families (`kv_error` in the controller), because upstream would silently run it as
+fp16. The other two are not checked there — on `cadger arg KV=…` and `POST /engine/flags`,
+upstream's table is the judge, and it does not answer. What changes with the default gone is who decided, so the rule is
 worth knowing before `q4_0` gets typed. If a value you wrote looks ignored, the engine's
 own log says what it actually ran, and `GET /engine` carries its tail.
 
