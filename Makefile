@@ -53,6 +53,15 @@ test-integration: build ## integration tests in a sandbox tree (no root, no podm
 test-controller: ## unit tests of the controller package (stdlib unittest)
 	@python3 -m unittest discover -s src/controller/tests -t src/controller
 
+test-one: build ## one test file while iterating: make test-one F=tests/unit/test_flags.sh
+	@test -n "$(F)" || { echo "usage: make test-one F=tests/unit/test_x.sh"; exit 2; }
+	@test -f "$(F)" || { echo "no such test file: $(F)"; exit 2; }
+	@bash "$(F)"
+
+test-one-py: ## one controller test by name: make test-one-py T=test_proxy
+	@test -n "$(T)" || { echo "usage: make test-one-py T=test_proxy"; exit 2; }
+	@python3 -m unittest discover -s src/controller/tests -t src/controller -k "$(T)" -v
+
 install: ## install on this machine (needs root: sudo make install)
 	@sudo ./install.sh
 

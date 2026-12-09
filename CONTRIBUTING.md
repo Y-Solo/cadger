@@ -16,7 +16,15 @@ make check     # syntax-check every shell part (bash -n, or sh -n for the superv
 make test      # the whole suite: unit + integration
 make build     # assemble the single-file scripts into dist/
 make lint      # shellcheck, when it is installed
+
+# while iterating, run ONE test instead of the suite - the suite is minutes, one file
+# is seconds - then run the whole suite once before you commit:
+make test-one F=tests/unit/test_flags.sh    # builds, then runs that one file
+make test-one-py T=test_proxy               # one controller test, by name
 ```
+
+`test-one` builds first on purpose. The tests run against the **assembled** scripts, so a
+test file run by hand against a stale `dist/` passes and lies about it.
 
 - `make check` parses each `*.sh` part. Nothing is `shellcheck`-only: the syntax pass
   is the floor, and `make lint` (optional) is the ceiling.
