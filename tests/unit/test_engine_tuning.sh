@@ -143,4 +143,20 @@ run_env 262144 q8_0 "" ""
 assert_file "$CONF" "the recorded setup is kept"
 assert_not_contains "$(cat "$T/setup.args")" '--kv' "and setup is told nothing"
 
+t_begin "a model whose config the derived name misses still gets its tuning"
+# The engine names that file after ITS family and pack - 'strata-qwen4-qwen4-...' where a
+# file: reference is 'file:Qwen4-...' - so the derived name is not there, the staleness
+# block does not fire, and the tuning is handed to setup.sh on EVERY run. That is the
+# behaviour a tuning change actually depends on, and it is why a window asked for in
+# models.conf is served at all on this engine. Pinned here because the block above reads
+# like the thing that makes changes take effect, and it is not.
+rm -f "$CONF"
+ENGINE_FILE="$D/polystrata-src/terminal/strata-qwen4-qwen4-35b-a3b-ud-iq4_xs.json"
+printf '{\n  "args": [\n    "--max-context",\n    "32768",\n    "--kv",\n    "q8_0"\n  ]\n}\n' > "$ENGINE_FILE"
+run_env 262144 q4_0 "" ""
+assert_status 0 $? "the command runs"
+assert_file "$ENGINE_FILE" "the engine's own file is left alone (no derivation ever named it)"
+assert_contains "$(cat "$T/setup.args")" '--context 262144' "the window still reaches setup"
+assert_contains "$(cat "$T/setup.args")" '--kv q4_0' "and so does the cache format"
+
 t_summary
