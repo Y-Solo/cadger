@@ -8,7 +8,7 @@
 #
 #   @@STATE_DIR@@       the host state directory, mounted at /ctrl
 #   @@DATA_DIR@@        the model store inside it, mounted at /data
-#   @@ENV_FILE@@        engine.env, the settings this unit hands the container
+#   @@ENV_FILE@@        cadger.env, the settings this unit hands the container
 #   @@LLM_PORT@@        the port the engine listens on inside the container
 #   @@LLM_IMAGE@@       the engine image, pinned by digest or built locally
 #

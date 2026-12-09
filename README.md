@@ -124,7 +124,7 @@ The short version of the API:
 | `GET /engine` | the engine itself: its descriptor, the tuning in force, your options, and the tail of its log |
 | `GET /engine/flags` · `POST /engine/flags` · `/engine/env` | every knob the engine takes — its own launch options, the catalogue of names it accepts, and its environment |
 | `/engine/settings` | the engine's own settings, relayed — sampling, and the **names it answers to** |
-| `X-LLM-State` header | `free` (serve away), `busy` (a human has the GPU — back off), `no model` |
+| `X-LLM-State` header | `free` (serve away), `busy` (a human has the GPU — back off) |
 
 The fine print — the traps, the three lists of `/models`, what `busy` means for a retry,
 and how to rename a model in your agent's dropdown — is in **[docs/AGENT.md](docs/AGENT.md)**.

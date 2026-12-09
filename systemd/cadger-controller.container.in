@@ -29,6 +29,12 @@ Volume=@@STATE_DIR@@:/ctrl
 Volume=/run/dbus/system_bus_socket:/run/dbus/system_bus_socket
 # Required for "loginctl" to accept talking to the bus (it insists on this path).
 Volume=/run/systemd/system:/run/systemd/system:ro
+# The controller keeps its OWN timestamp on every log line (the API's format renders
+# in local time), and journald prefixes the SAME line in the host's local time. With no
+# timezone mounted the container runs on UTC: one line, two different hours, nothing
+# saying which is which. Mount ONLY /etc/localtime - it always exists. /etc/timezone does
+# not on every systemd distribution, and a Volume= at a missing path fails the unit.
+Volume=/etc/localtime:/etc/localtime:ro
 
 # --- Hardening ---
 # See cadger-llm.container.in for why SELinux separation is off here as well.

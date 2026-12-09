@@ -174,6 +174,17 @@ class ConfigWriteTests(ServerTestCase):
         self.assertIn("llamacpp", body.decode(), "the answer names what IS installed")
         self.assertNotIn("ENGINE=vllm", self.settings_text())
 
+    def test_an_unreadable_engines_dir_is_not_reported_as_empty(self):
+        # engines/ cannot be listed here (nothing created it), so listdir raises. The
+        # answer must say the directory could not be read, not report an empty inventory:
+        # "none" is an assertion about a directory this line never managed to read, and it
+        # sends a caller to reinstall an engine the machine may well already have.
+        self.start()
+        status, _, body = self.request("POST", "/config", body=b'{"engine": "vllm"}')
+        self.assertEqual(400, status)
+        self.assertIn("could not be read", body.decode())
+        self.assertNotIn("none", body.decode(), "it must not claim an inventory it could not read")
+
     def test_an_installed_engine_can_be_selected(self):
         self.start()
         os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)

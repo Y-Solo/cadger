@@ -171,7 +171,11 @@ So if you want a window, ask for it, and say what you measured. The README's
 |---|---|---|
 | `free` | nobody is on the PC; the LLM is loading or serving | carry on |
 | `busy` | a human is at the keyboard, screen unlocked; the LLM is paused | **stop retrying**; try again later |
-| `no model` | nobody at the keyboard, and no model selected | carry on — the machine is fine, it just has nothing to serve |
+
+The header carries **only these two**. `no model` is not a header value at all: it is the
+`state` field of `GET /models`' JSON body, for the case where nobody is at the keyboard and
+no model has been selected yet. That answer's header is still `free` — the machine is fine,
+it just has nothing to serve.
 
 ## And if nobody is logged in...
 

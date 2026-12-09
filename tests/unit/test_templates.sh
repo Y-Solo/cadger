@@ -67,6 +67,13 @@ assert_not_contains "$llm" 'system_bus_socket' "the engine has NO system bus"
 assert_contains "$llm" 'Volume=' "the engine has a writable store"
 assert_contains "$llm" '/ctrl:ro' "and a READ-ONLY control dir"
 
+t_begin "the controller's clock agrees with the journal it lands in"
+# The API puts its own timestamp on every line, rendered in local time; journald stamps
+# the same line in the host's local time. With no timezone mounted the container runs on
+# UTC and the two disagree by hours. Assert the MOUNT itself, not the prose above it.
+assert_contains "$ctl" 'Volume=/etc/localtime:/etc/localtime:ro' "the controller mounts the host's localtime"
+assert_not_contains "$llm" '/etc/localtime' "the engine container is untouched"
+
 t_begin "the descriptors declare what the code needs"
 for conf in engines/*.conf; do
     [ -e "$conf" ] || continue

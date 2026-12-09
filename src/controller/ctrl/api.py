@@ -218,10 +218,14 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     installed = sorted(f[:-5] for f in os.listdir(self.ctx.config.engines_dir)
                                        if f.endswith(".conf"))
-                except OSError:
-                    installed = []
-                self.send_error(400, "no such engine: %s (installed: %s)"
-                                     % (name, ", ".join(installed) or "none"))
+                    named = "installed: %s" % (", ".join(installed) or "none")
+                except OSError as exc:
+                    # The directory could not be read, so what is installed is UNKNOWN.
+                    # "none" here would report an inventory this line never measured, and
+                    # send a caller to reinstall engines the machine already has.
+                    log.warning("cannot list %s: %s", self.ctx.config.engines_dir, exc)
+                    named = "the engines directory could not be read to list what is installed"
+                self.send_error(400, "no such engine: %s (%s)" % (name, named))
                 return
             planned.append(("ENGINE", name))
         try:
