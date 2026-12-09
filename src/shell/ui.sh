@@ -55,6 +55,28 @@ ui_confirm() {
     case "$ans" in y|Y|yes|YES|o|O|oui) return 0 ;; *) return 1 ;; esac
 }
 
+# ui_resolve_choice ANSWER NAME... — the answer a person gave, resolved to a name.
+#
+# A number inside the list picks that entry; anything that is not a number is taken as a
+# name; a number OUTSIDE the list is not a choice at all and falls back to the first name
+# (the default, which is what Enter gives). The last branch is the fix: the chain used to
+# fall through and print the raw number, which the caller then treated as a name that does
+# not exist. Split out from ui_choose so it can be tested without a terminal.
+ui_resolve_choice() {  # ui_resolve_choice ANSWER NAME...
+    local ans="$1"; shift
+    local -a names=("$@")
+    case "$ans" in
+        *[!0-9]*) printf '%s' "$ans" ;;                       # a name, taken verbatim
+        *)
+            if [ "$ans" -ge 1 ] && [ "$ans" -le "${#names[@]}" ]; then
+                printf '%s' "${names[$((ans - 1))]}"
+            else
+                printf '%s' "${names[0]}"
+            fi
+            ;;
+    esac
+}
+
 # ui_choose "Title" "name:description" ... -> prints the chosen name
 # Numbered menu, the first entry being the recommended one (press Enter).
 ui_choose() {
@@ -76,11 +98,7 @@ ui_choose() {
     printf '  choice [number or name; Enter = %s] ' "${names[0]}" > /dev/tty
     read -r ans < /dev/tty || ans=""
     ans="${ans:-${names[0]}}"
-    case "$ans" in
-        *[!0-9]*) : ;;                                  # a name
-        *) [ "$ans" -ge 1 ] && [ "$ans" -le "${#names[@]}" ] && ans="${names[$((ans - 1))]}" ;;
-    esac
-    printf '%s' "$ans"
+    ui_resolve_choice "$ans" "${names[@]}"
 }
 
 # ui_choose_multi "Title" DEFAULT "name:description" ... -> prints the chosen names,
