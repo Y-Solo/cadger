@@ -38,21 +38,18 @@ installer_resolve_build_ref() {  # installer_resolve_build_ref REF
 }
 
 # The engine's resolved, PINNED image for this machine ("" when it must be built).
+#
+# ONE resolution rule, not two. This used to be a second copy of engine_image() - without
+# the FLAVOR_DEFAULT fallback its original has, and without its warning. On a machine whose
+# GPU matches no flavor (a driver major the descriptor does not know yet) the copy therefore
+# deleted the placeholder outright: the image reference came back as "...-engine-" with no
+# digest, and the install died at the pin check below with nothing saying why. The
+# degradation the original documents - "no exact match falls back to the vendor's generic
+# flavor, never to another vendor's image" - is tested in tests/unit/test_engine.sh, and the
+# install path inherits it now instead of having its own quieter answer.
 installer_resolve_engine_image() {
-    local img flavor digest key
     if [ -n "${ENGINE_IMAGE_OVERRIDE:-}" ]; then printf '%s' "$ENGINE_IMAGE_OVERRIDE"; return 0; fi
-    img="$(engine_get "$ENGINE" IMAGE)"
-    [ -n "$img" ] || return 0
-    flavor=""
-    for key in $(gpu_flavor_keys "$ENGINE"); do
-        flavor="$(engine_get "$ENGINE" "$key")"
-        [ -n "$flavor" ] && break
-    done
-    [ -n "$flavor" ] && digest="$(engine_get "$ENGINE" "DIGEST_$flavor")"
-    img="${img//\{flavor\}/$flavor}"
-    img="${img//\{digest\}/$digest}"
-    img="${img%@}"
-    printf '%s' "$img"
+    engine_image "$ENGINE"
 }
 
 installer_build_images() {
