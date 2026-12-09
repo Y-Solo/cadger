@@ -506,6 +506,11 @@ doctor_check_units() {
 }
 
 # --- 13. journal (root) ------------------------------------------------------
+# How far back 'recent errors' looks. The heading names this window, so the label and the
+# query agree: the section used to ask for the tail of the journal with no time bound, which
+# on an idle machine is lines from days before - presented under the word 'recent'.
+CADGER_JOURNAL_WINDOW=24h
+
 # The journal lines worth reporting, from journalctl's output on stdin.
 #
 # Asked as `journalctl -p warning` this check warned on every clean run, because journald
@@ -518,19 +523,25 @@ controller_journal_findings() {
 }
 
 doctor_check_journal() {
-    doctor_section "13. recent errors"
+    doctor_section "13. recent errors (last $CADGER_JOURNAL_WINDOW)"
     doctor_require_root "journals" || return 0
     local out
     # -q matters: without it journalctl prints "-- No entries --" on STDOUT and exits 0, so
     # a machine with a perfectly clean journal was told it had warnings or errors. That is
     # the crying-wolf failure this file's own header says ends with nobody reading it.
-    out="$(journalctl -q "_SYSTEMD_USER_UNIT=$CADGER_CONTROLLER_UNIT" -n 200 --no-pager 2>/dev/null \
-           | controller_journal_findings)"
+    #
+    # --since matters for the same reason, one step further out: asking for the last 200
+    # lines with no time bound means that on an idle machine the tail of the journal is
+    # days old, and this section was calling those lines 'recent'. A label the code cannot
+    # back, in a section meant to be read when something is wrong. The window is named in
+    # the heading, so a reader knows what 'recent' means here.
+    out="$(journalctl -q "_SYSTEMD_USER_UNIT=$CADGER_CONTROLLER_UNIT" --since "$CADGER_JOURNAL_WINDOW ago" \
+           -n 200 --no-pager 2>/dev/null | controller_journal_findings)"
     if [ -n "$out" ]; then
         printf '%s\n' "$out" | sed 's/^/  /'
         doctor_warn "warnings or errors in the controller journal (above)"
     else
-        doctor_ok "no warning in the controller journal"
+        doctor_ok "no warning in the controller journal in the last $CADGER_JOURNAL_WINDOW"
     fi
 }
 

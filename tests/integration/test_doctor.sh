@@ -222,4 +222,25 @@ out="$(DRY_RUN=0 doctor_fix 2>&1)"
 assert_not_contains "$out" 'mode 2770 restored' "nothing is changed when nothing is wrong"
 assert_contains "$out" 'nothing needed a repair' "and the summary says exactly that"
 
+# --- 'recent' must be bounded, and must say what it is ------------------------------
+# The section asked journalctl for the last 200 lines with no time bound. On an idle machine
+# the tail of the journal is days old, so the section was labelling stale lines 'recent' -
+# a claim the code could not back, in the one place a person looks when something is wrong.
+t_begin "the journal window is really asked for, and named in the heading"
+doctor_require_root() { return 0; }        # this shell is not root
+# The lines are shaped like the real ones - timestamp, unit prefix, [cadger], level - because
+# the filter looks for ' WARNING ' surrounded by spaces, exactly as journald writes it. A stub
+# that invents its own shape tests nothing about the filter.
+journalctl() { printf '%s\n' "$*" > "$T/journalctl.args"; printf '2026-12-09 01:09:49,780 host cadger-controller[1]: 2026-12-09 01:09:49,780 [cadger] INFO ctrl fine\n2026-12-09 01:09:49,781 host cadger-controller[1]: 2026-12-09 01:09:49,781 [cadger] WARNING ctrl.proxy broken\n'; }
+out="$(doctor_check_journal 2>&1)"
+assert_contains "$(cat "$T/journalctl.args")" '--since' "the window reaches journalctl, not only the title"
+assert_contains "$out" 'last 24h' "the heading carries the window it used"
+assert_contains "$out" 'WARNING ctrl.proxy broken' "a real warning is still shown"
+assert_not_contains "$out" 'INFO ctrl fine' "and an INFO line is still filtered out"
+
+t_begin "and an empty window says what it looked at"
+journalctl() { : ; }                       # a journal with nothing in the window
+out="$(doctor_check_journal 2>&1)"
+assert_contains "$out" 'no warning in the controller journal in the last 24h' "it names the window it found nothing in"
+
 t_summary
