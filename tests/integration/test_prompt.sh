@@ -117,4 +117,25 @@ assert_contains "$out" "file:held-00001-of-00002.gguf" \
 assert_not_contains "$out" "file:absent-model.gguf" \
     "one whose files are missing is not offered"
 
+t_begin "a split model's own reference is not called 'never a model'"
+# The prompt told the agent that a name ending in -NNNNN-of-NNNNN.gguf is never a model,
+# and that a split set is "never through a file name" - three lines after telling it to
+# OFFER "active", which on a machine holding a two-part set IS exactly such a name: the
+# descriptor's own MODEL_n_REF. Followed literally, the task offered nothing at all, on the
+# very machine it was printed for.
+assert_not_contains "$out" "never through a file name" "the absolute claim is gone"
+assert_contains "$out" "a LATER shard" "only a LATER shard is ruled out"
+assert_contains "$out" 'the reference "active" and "available" carry' \
+    "and the set's own reference is named as the one to offer"
+
+t_begin "the context window's paragraph sits with the context window"
+# It was attached to the line BELOW it, where an agent read that the ENGINE's name takes
+# tokens ("tokens; 4096 to 1048576", "Alone, it keeps the model you already have") -
+# neither sentence is about choosing an engine.
+next_after() { printf '%s\n' "$out" | sed -n "/$1/{n;p;}"; }
+assert_contains "$(next_after 'Context window')" "tokens; 4096 to 1048576" \
+    "the paragraph follows the line it describes"
+assert_not_contains "$(next_after 'Engine to run')" "tokens;" \
+    "and the engine's line no longer carries it"
+
 t_summary

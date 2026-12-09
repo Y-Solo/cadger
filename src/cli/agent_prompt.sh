@@ -199,9 +199,6 @@ Target machine ("the PC"):
   A local file     : POST ${api}/models/select  {"family":"file","model":"<name>.gguf"}
   ...read pictures : POST ${api}/models/select  {"family":"<family>","model":"<model>","vision":"yes"}
   Context window   : POST ${api}/models/select  {"context":262144}
-  Cache format     : POST ${api}/models/select  {"kv":"q8_0"}   (what the window costs in VRAM)
-  Idle timeout     : POST ${api}/config  {"idle_timeout":300}    (0 = never power off)
-  Engine to run    : POST ${api}/config  {"engine":"polystrata"}
                      (tokens; 4096 to 1048576, or "256k". Alone, it keeps the model you
                       already have - no need to name it again. GET ${api}/models reports
                       the one in force under active.context. A larger window costs nothing
@@ -210,6 +207,13 @@ Target machine ("the PC"):
                       engine refuses a prompt longer than the window instead of cutting
                       it, so raising it is safe and lowering it below your own prompt
                       length is not.)
+  Cache format     : POST ${api}/models/select  {"kv":"q8_0"}   (what the window costs in VRAM)
+  Idle timeout     : POST ${api}/config  {"idle_timeout":300}    (0 = never power off)
+  Engine to run    : POST ${api}/config  {"engine":"polystrata"}
+                     (a NAME, never a number: the window above has its own route, and
+                      this line does not take one. The engine must be installed -
+                      cadger engines lists them, GET ${api}/engine describes the one in
+                      force.)
   OpenAI endpoints : ${api}/v1/...           <- engine: chat/completions only
 
   The engine itself: GET ${api}/engine       <- read this BEFORE tuning anything: the
@@ -292,10 +296,12 @@ What this PC holds right now:
     reference that no longer resolves. Offer only what actually runs, and confirm with a
     real request rather than assuming.
   * Two shapes are never a model of their own, wherever they appear: a picture reader
-    (any name containing "mmproj" - it is loaded BESIDE a model, never instead of one)
-    and the parts of a split model (a name ending in "-NNNNN-of-NNNNN.gguf"). A split
-    model is ONE model, served through its engine's own name - "<family>/<model>", say -
-    never through a file name.
+    (any name containing "mmproj" - it is loaded BESIDE a model, never instead of one),
+    and any part of a split model OTHER than the one reference this machine reports for
+    the set. A split model is ONE model: the reference "active" and "available" carry is
+    the engine's own name for it - a "<family>/<model>" pair for a catalogue engine, or
+    for a set on disk its first shard, "file:...-00001-of-00002.gguf" - and a LATER shard
+    ("...-00002-of-00002.gguf") is never one. Never offer a later shard.
   * "active" alone is NOT enough: the list becomes a one-slot view, and a client that
     switches models loses the way back to the one it left.
 
