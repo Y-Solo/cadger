@@ -136,6 +136,42 @@ fetch_part() {  # fetch_part URL PARTS_DIR INDEX CHUNK SIZE HAVE
     return 1
 }
 
+# fetch_run_hint BASE — how to run what was just fetched, in the shape that CAN be run.
+#
+# A picture reader is not a model (it is loaded BESIDE one) and the parts of a split model
+# are not references: the set is served through its engine's own name, and the descriptor
+# declares that as the offer's REF. The hint used to be one unconditional
+# "cadger try file:<base>", so fetching the second shard of a two-part model ended with
+# advice to run a reference nothing accepts - the same mistake the fetcher warns about in
+# the line above it, printed anyway, in the log a human reads while deciding what their
+# machine serves.
+fetch_run_hint() {  # fetch_run_hint BASE
+    local base="$1" engine n m part ref
+    engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
+    [ -n "$engine" ] || engine=llamacpp
+    case "$base" in
+        *[Mm][Mm][Pp][Rr][Oo][Jj]*) return 0 ;;
+        *-[0-9]*-of-[0-9]*.gguf)
+            n=1
+            while :; do
+                ref="$(engine_get "$engine" "MODEL_${n}_REF" 2>/dev/null || true)"
+                [ -n "$ref" ] || return 0
+                m=1
+                while :; do
+                    part="$(engine_get "$engine" "MODEL_${n}_PART_${m}" 2>/dev/null || true)"
+                    [ -n "$part" ] || break
+                    if [ "${part%%|*}" = "$base" ]; then
+                        printf 'run it:  cadger try --engine %s %s\n' "$engine" "$ref"
+                        return 0
+                    fi
+                    m=$((m + 1))
+                done
+                n=$((n + 1))
+            done ;;
+    esac
+    printf 'run it:  cadger try --engine %s file:%s\n' "$engine" "$base"
+}
+
 cmd_fetch() {
     local repo="" quant="" url="" name="" sha="" parts="${CADGER_FETCH_PARTS:-6}" force=0
     while [ $# -gt 0 ]; do
@@ -205,7 +241,7 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     local dest="$CADGER_GGUF_DIR/$base"
     if [ -s "$dest" ] && [ "$force" = 0 ]; then
         printf 'already fetched: %s (%s)\n' "$base" "$(du -h "$dest" 2>/dev/null | cut -f1)"
-        printf 'run it:  cadger try file:%s\n' "$base"
+        fetch_run_hint "$base"
         return 0
     fi
 
@@ -348,6 +384,5 @@ $(printf '%s\n' "$files" | sed 's/^/  /')"
     esac
 
     printf 'done: %s (%s)\n' "$base" "$(du -h "$dest" | cut -f1)"
-    printf 'run it:  cadger try --engine %s file:%s\n' \
-        "$(kv_get "$CADGER_SETTINGS_CONF" ENGINE | { read -r e; echo "${e:-llamacpp}"; })" "$base"
+    fetch_run_hint "$base"
 }
