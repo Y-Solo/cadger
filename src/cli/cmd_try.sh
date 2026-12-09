@@ -17,16 +17,9 @@
 # =============================================================================
 # shellcheck shell=bash
 
-# Is the 'cadger' group present in the user manager's own process? That process
-# is what starts the container, and keep-groups forwards ITS group list.
-manager_has_group() {
-    local gid pid
-    gid="$(getent group "$CADGER_GROUP" | cut -d: -f3 || true)"
-    [ -n "$gid" ] || return 1
-    pid="$(ps -u "$(id -u)" -o pid=,args= 2>/dev/null | awk '/systemd --user/ && !/awk/ {print $1; exit}')"
-    [ -n "$pid" ] || return 1
-    awk -v g="$gid" '/^Groups:/{for (i = 2; i <= NF; i++) if ($i == g) f = 1} END{exit(f ? 0 : 1)}' "/proc/$pid/status"
-}
+# The check itself lives in checks.sh, which both assemblies include; this is the name the
+# rest of `try` already calls it by. It used to be a second copy here.
+manager_has_group() { user_manager_has_group; }
 
 try_usage() {
     cat <<'EOF'

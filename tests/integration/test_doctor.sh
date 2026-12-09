@@ -38,7 +38,14 @@ export CADGER_ENV_DIR CADGER_UNIT_DIR CADGER_BIN CADGER_ADMIN_BIN
 nmcli()      { return 1; }
 gsettings()  { return 1; }
 ethtool()    { return 1; }
-nvidia-smi() { return 1; }
+# nvidia-smi has a hyphen in its name, so it cannot be a POSIX function (shellcheck SC3033:
+# that name is undefined in sh, however bash feels about it). A one-line executable on PATH
+# does the same job portably. Without it the answer depends on whether the machine running
+# the suite happens to have a GPU.
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/nvidia-smi"
+chmod +x "$T/bin/nvidia-smi"
+PATH="$T/bin:$PATH"
+export PATH
 
 mkdir -p "$T/env" "$T/unit" "$T/bin"
 

@@ -12,9 +12,10 @@
 # =============================================================================
 # shellcheck shell=bash
 
-# The effective port: settings.conf (group-readable, changed with no root) wins
-# over the container environment file, and the environment wins over both — that
-# last one is what the test suite uses.
+# The effective port: CADGER_PROXY_PORT from the environment wins (it is what the test
+# suite uses to keep off the real one), then settings.conf (group-readable, changed with no
+# root), then the default. The comment used to name a precedence the code never implemented
+# — a third source read by nothing.
 api_port() {
     local p="${CADGER_PROXY_PORT:-}"
     [ -n "$p" ] || p="$(kv_get "$CADGER_SETTINGS_CONF" PROXY_PORT)"
