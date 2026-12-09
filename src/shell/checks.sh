@@ -171,10 +171,18 @@ doctor_check_files() {
     fi
 }
 
+# The interface the default route would use. This one-liner used to live three times in
+# the tree (here twice, once in the CLI's agent prompt), and a reading of the live network
+# that differs between its callers is how two diagnostics come to describe the same machine
+# differently.
+default_iface() {
+    ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1
+}
+
 # The active NetworkManager connection name of the default-route interface.
 nm_active_connection() {
     local iface
-    iface="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
+    iface="$(default_iface)"
     [ -n "$iface" ] || return 0
     nmcli -g GENERAL.CONNECTION device show "$iface" 2>/dev/null | head -1
 }
@@ -351,7 +359,7 @@ doctor_check_gpu() {
 doctor_check_wol() {
     doctor_section "8. wake on demand"
     local iface mac
-    iface="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
+    iface="$(default_iface)"
     # A glob rather than 'ls | grep': an interface name is a file name, and one
     # may contain characters ls would escape.
     # shellcheck disable=SC2010

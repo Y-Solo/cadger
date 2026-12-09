@@ -9,21 +9,9 @@ be pointless work guarding nothing.
 import os
 import threading
 
-
-def parse(text):
-    """KEY=VALUE lines. Comments and blanks are skipped, last value wins.
-
-    Last-wins matches fs.sh's kv_get (tail -1), so a file edited by hand with a
-    duplicate line behaves the same everywhere it is read.
-    """
-    data = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        data[key.strip()] = value.strip()
-    return data
+# parse comes from models.py, where the writer that produces the same shape lives: the two
+# were byte-identical copies, and a rule stated twice is a rule that drifts.
+from .models import parse   # noqa: F401  (re-exported: settings.parse is the name callers use)
 
 
 class Settings:

@@ -1,5 +1,5 @@
 # =============================================================================
-# src/shell/agent_prompt.sh - the one thing cadger asks a human to do.
+# src/cli/agent_prompt.sh - the one thing cadger asks a human to do.
 #
 # cadger never talks to a remote agent by itself: no callback, no handshake, no state
 # exchange. What it does instead is print a complete setup prompt for whatever agent the
@@ -17,7 +17,7 @@
 # `cadger prompt` runs long after the installer is gone.
 prompt_iface() {
     local i
-    i="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
+    i="$(default_iface)"
     [ -n "$i" ] || i="$(ip -o -4 route show default 2>/dev/null | sed -n 's/.*dev \([^ ]*\).*/\1/p' | head -1)"
     printf '%s' "$i"
 }
@@ -34,8 +34,7 @@ print_agent_prompt() {
     [ -n "${PC_IP:-}" ] || PC_IP="$(ip -4 -o addr show dev "$iface" 2>/dev/null \
                                      | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1 || true)"
     [ -n "${PC_MAC:-}" ] || PC_MAC="$(cat "/sys/class/net/${iface}/address" 2>/dev/null || true)"
-    [ -n "${PROXY_PORT:-}" ] || PROXY_PORT="$(kv_get "$CADGER_SETTINGS_CONF" PROXY_PORT 2>/dev/null || true)"
-    [ -n "${PROXY_PORT:-}" ] || PROXY_PORT=8081
+    [ -n "${PROXY_PORT:-}" ] || PROXY_PORT="$(api_port)"
     [ -n "${ENGINE:-}" ] || ENGINE="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
     [ -n "${ENGINE:-}" ] || ENGINE=llamacpp
     local api="http://${PC_IP}:${PROXY_PORT}"

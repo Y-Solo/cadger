@@ -2,7 +2,7 @@
 # src/shell/api.sh — the client side of the controller's API.
 #
 # The API is how everything outside the machine talks to cadger: an
-# OpenAI-compatible endpoint on the LAN, plus three small endpoints for status
+# OpenAI-compatible endpoint on the LAN, plus the small control routes for status
 # and model selection. The CLI uses the same endpoints it documents, so a bug in
 # the documented interface shows up in `cadger status` rather than only in a
 # remote client.
@@ -50,9 +50,10 @@ api_select() {
             "$(json_escape "$family")" "$(json_escape "$model")")" 10
 }
 
-# Minimal JSON string escaping: the five characters that can end or corrupt a
-# string, plus control characters. Inputs are already restricted to a safe
-# alphabet by valid_name/valid_slug, this is defence in depth.
+# Minimal JSON string escaping: the characters that can end or corrupt a string
+# (\" \\ and the three that break a JSON parser: \n, \r, \t). Inputs are already
+# restricted to a safe alphabet by valid_name/valid_slug, so this is defence in depth —
+# and it says three control characters because three is what it escapes.
 json_escape() {
     local s="$1"
     s="${s//\\/\\\\}"

@@ -37,7 +37,7 @@ looks_like_ref() {  # looks_like_ref REF -> 0/1
         file:*)
             name="${ref#file:}"
             case "$name" in
-                ''|*/*|.*) return 1 ;;
+                ''|*/*|.*|-*) return 1 ;;
                 *[!A-Za-z0-9._+-]*) return 1 ;;
             esac
             [ "${#name}" -le 128 ] || return 1
