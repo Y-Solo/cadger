@@ -126,7 +126,7 @@ source).
   (e.g. `LLAMA_ARG_HF_REPO={ref}`).
 - `MODEL_ENV_LOCAL` — how a fetched `.gguf` becomes the engine's variable
   (e.g. `LLAMA_ARG_MODEL={path}`).
-- `DEFAULT_MODEL` — what a fresh install starts from for this engine.
+- `DEFAULT_MODEL` — what a fresh install falls back to when it downloaded no model.
 
 **Environment and runtime:**
 - `TUNING_ENV` — the descriptor-visible knobs (`{context}`, `{kv}`, `{vision}`).

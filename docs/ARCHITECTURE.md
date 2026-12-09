@@ -98,7 +98,9 @@ then does its own download at start (or loads the local `.gguf`).
 Changing the **engine** itself is a different, install-time event: `cadger engine
 <name>` writes `ENGINE` into `settings.conf` and tells you to `cadger restart`
 (which recreates the engine from the new descriptor; it needs the privileged
-helper). The descriptor's own `DEFAULT_MODEL` wins for a fresh install of that engine.
+helper). For a fresh install of that engine the descriptor's own `DEFAULT_MODEL` is the
+selection - unless that install DOWNLOADED a model, in which case the downloaded one wins
+(it is the one actually on disk; the default may not be there at all).
 
 ## The GPU state machine
 
