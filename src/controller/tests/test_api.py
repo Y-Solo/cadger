@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from ctrl import engine
+from ctrl import api, engine
 from tests.support import ServerTestCase
 
 
@@ -981,6 +981,46 @@ class EngineFlagRouteTests(ServerTestCase):
         data = json.loads(body)
         self.assertEqual(40, len(data["log_tail"].splitlines()))
         self.assertTrue(data["log_tail_truncated"])
+
+
+class VersionTests(ServerTestCase):
+    """GET /version: the running build, readable with the engine parked.
+
+    The route names the deployment when the engine cannot be asked anything, which is
+    exactly the moment a caller otherwise could not tell which build it reached.
+    """
+
+    def test_the_version_is_one_key(self):
+        self.start()
+        status, _, body = self.request("GET", "/version")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(list(data), ["version"])
+        self.assertIsInstance(data["version"], str)
+
+    def test_it_answers_while_the_engine_is_parked(self):
+        # The route must not depend on the engine or the relay: with a human holding the
+        # GPU (a stop flag) it still answers, and X-LLM-State says the machine is busy.
+        self.start()
+        self.write_flag("stop")
+        status, headers, body = self.request("GET", "/version")
+        self.assertEqual(200, status)
+        self.assertEqual("busy", headers.get("X-LLM-State"))
+        self.assertEqual(list(json.loads(body)), ["version"])
+
+    def test_the_stamped_value_is_what_is_reported(self):
+        # The value is the VERSION file the installer stages; the field carries what it
+        # read, nothing invented.
+        self.start()
+        with mock.patch("ctrl.api.VERSION", "9.9.9"):
+            _, _, body = self.request("GET", "/version")
+        self.assertEqual(json.loads(body), {"version": "9.9.9"})
+
+    def test_an_unstamped_build_says_unknown_not_a_made_up_version(self):
+        # A source tree no installer built must NOT invent a number and must not answer an
+        # empty string: the stamp cannot be read, and the answer says so.
+        with mock.patch("builtins.open", side_effect=OSError):
+            self.assertEqual("unknown", api._running_version())
 
 
 class RoutingTests(ServerTestCase):

@@ -185,6 +185,12 @@ installer_deploy_build_context() {
     run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$ctl/ctrl"
     run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
         "$SELF"/src/controller/ctrl/*.py "$ctl/ctrl/"
+    # The release the controller IS, so GET /version can name the deployment without the
+    # engine - the same `version` file the CLI's build is stamped from, dropped beside the
+    # package. The controller reads it at start (ctrl/api.py) and answers "unknown" if it is
+    # absent, so nothing hard-codes a number that would drift from the release tag.
+    run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
+        "$SELF/version" "$ctl/ctrl/VERSION"
     log_ok "contexts in $CADGER_BUILD_DIR (supervisor assembled from $(grep -cv '^#\|^$' "$SELF/src/supervisor/MANIFEST") parts)"
 }
 

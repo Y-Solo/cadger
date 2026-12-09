@@ -24,12 +24,33 @@ log = logging.getLogger("ctrl.api")
 
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
+
+def _running_version():
+    """The release this controller was built from, or "unknown".
+
+    The installer copies the repository's `version` file to VERSION beside this package
+    when it stages the controller image (src/installer/lib/deploy.sh); a run straight from
+    the source tree has no such file. "unknown" is the honest answer then - NOT an empty
+    string and NOT a made-up number, because this API must never name a build it did not
+    read. Answered by the controller ALONE, so it works while the engine is parked, which
+    is exactly when a caller was least able to name the deployment it was talking to.
+    """
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "VERSION"), "r", encoding="utf-8") as fh:
+            return fh.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+VERSION = _running_version()
+
 # Every route the controller answers ITSELF, mapped to the methods it answers. A path here
 # with a verb it does not list is a 405 - "the route exists, this verb is wrong" - which a
 # relay could never show, because the engine answers 404 for both. getattr() on the name
 # keeps one spelling per route: the table IS the route list, so it cannot drift from it.
 _ROUTES = {
     "/health":          {"GET": "_health"},
+    "/version":         {"GET": "_version"},
     "/models":          {"GET": "_models"},
     "/config":          {"GET": "_config", "POST": "_set_config"},
     "/engine":          {"GET": "_engine"},
@@ -187,6 +208,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
+
+    def _version(self):
+        """The build this API is running, so a caller can NAME the deployment.
+
+        Read-only and additive: the response is one key, {"version": "<stamp>"}, and it is
+        answered by the controller ALONE - never relayed, so it works while the engine is
+        parked, the moment a caller could otherwise not tell which build it was talking to.
+        A build whose stamp cannot be read answers "unknown" rather than inventing a number
+        or claiming an empty version.
+        """
+        self._json(200, {"version": VERSION})
 
     def _config(self):
         self._json(200, {

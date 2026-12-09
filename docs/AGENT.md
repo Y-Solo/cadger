@@ -21,6 +21,13 @@ inbound.
   answering `ok` while `GET /models` says `state: busy` is both true at once: the API is
   up, and it is not going to serve you. Read availability off `X-LLM-State == free`.
 
+- **`GET /version`** → `{"version": "<stamp>"}` — the build this API is. Read-only, one
+  key, and answered by the controller **alone** (never relayed), so it names the
+  deployment while the engine is parked — the moment a caller otherwise cannot tell which
+  build it reached. `<stamp>` is the release the installer built (the same `version` file
+  the CLI is stamped from); a build whose stamp cannot be read honestly answers
+  `"unknown"`, never an empty string and never an invented number.
+
 - **`GET /models`** → three lists, and only one of them is a menu:
   - `active` — the model this PC is set to serve, with the context window it was
     asked for and the cache format (both empty if nobody has asked, which is the honest
