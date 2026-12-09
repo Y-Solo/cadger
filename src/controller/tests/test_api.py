@@ -277,13 +277,27 @@ class ModelsRouteTests(ServerTestCase):
         _, _, body = self.request("GET", "/models")
         self.assertEqual(["file:Big-00001-of-00002.gguf"], json.loads(body)["available"])
 
+    def test_the_active_block_reports_whether_images_are_read(self):
+        # The one selection field that can make a start FAIL: "vision": "yes" makes the
+        # engine load a picture reader it must find in the store. A caller that cannot see
+        # it is a caller that sends an image and gets a machine that never came up.
+        self.start()
+        status, _, _ = self.request(
+            "POST", "/models/select",
+            body=json.dumps({"family": "qwen4", "model": "UD-IQ4_XS",
+                             "vision": "yes"}).encode())
+        self.assertEqual(200, status)
+        _, _, body = self.request("GET", "/models")
+        self.assertEqual("yes", json.loads(body)["active"]["vision"])
+
     def test_models_lists_before_any_select(self):
         self.start()
         status, _, body = self.request("GET", "/models")
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["object"], "list")
-        self.assertEqual(data["active"], {"family": "", "model": "", "context": "", "kv": ""})
+        self.assertEqual(data["active"],
+                         {"family": "", "model": "", "context": "", "kv": "", "vision": ""})
         self.assertEqual(data["known"], [])
         # Nothing is chosen yet, and the state SAYS so: a machine that installed without
         # a model is waiting, not broken. 'free' would claim something is being served and
@@ -329,9 +343,11 @@ class ModelsRouteTests(ServerTestCase):
         _, _, body = self.request("GET", "/models")
         # 'context' is the window in force; a switch that does not ask for one leaves it
         # to the ENGINE - cadger presets nothing - so the field is empty rather than a
-        # number cadger invented.
+        # number cadger invented. 'vision' is the opposite kind of field: a selection that
+        # says nothing means NO images, because a 'yes' left over from another family
+        # would meet a text-only model and cost a refused start.
         self.assertEqual(json.loads(body)["active"],
-                         {"family": "f", "model": "m", "context": "", "kv": ""})
+                         {"family": "f", "model": "m", "context": "", "kv": "", "vision": "no"})
 
     def test_a_kv_format_can_be_set_on_its_own(self):
         # The shape a caller already uses for the window: a setting alone keeps the model.

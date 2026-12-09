@@ -30,8 +30,12 @@ inbound.
 
 - **`GET /models`** → three lists, and only one of them is a menu:
   - `active` — the model this PC is set to serve, with the context window it was
-    asked for and the cache format (both empty if nobody has asked, which is the honest
-    answer: that value is the engine's choice, not cadger's);
+    asked for, the cache format, and whether it reads images (all empty if nobody has
+    asked, which is the honest answer: that value is the engine's choice, not cadger's).
+    `vision` is the one that can make a start FAIL: `"yes"` makes the engine load a
+    picture reader it must find in the store, and a reader is a second file no cadger
+    route fetches — if it is empty, images are off, and only somebody AT the PC can
+    change that (`cadger vision on`);
   - `available` — everything the store **holds**, in a shape you can select right
     now: an inventory of the folder, so a file fetched a minute ago is already in it.
     A model made of several files is here as ONE entry, under the reference the engine's

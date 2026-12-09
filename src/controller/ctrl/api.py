@@ -333,7 +333,12 @@ class Handler(BaseHTTPRequestHandler):
             "object": "list",
             "engine": self.ctx.engine(),
             "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", ""),
-                       "context": cfg.get("CONTEXT", ""), "kv": cfg.get("KV", "")},
+                       "context": cfg.get("CONTEXT", ""), "kv": cfg.get("KV", ""),
+                       # The third thing a selection can carry, and the only one that can
+                       # make a start FAIL: 'yes' makes the engine load a picture reader
+                       # it must find in the store, so a caller reading this knows whether
+                       # images are on before it sends one.
+                       "vision": cfg.get("VISION", "")},
             "model_selected": chosen,
             "known": self.ctx.models.known(),
             # The descriptor goes in because a split model's parts are not models of
