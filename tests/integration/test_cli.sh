@@ -152,6 +152,18 @@ assert_ne 0 $? "an escaping reference is refused before it reaches the file"
 "$CLI" pull >/dev/null 2>&1
 assert_ne 0 $? "a missing argument is a usage error"
 
+t_begin "a model switch drops a stale VISION, a re-pull of the same one keeps it"
+# POST /models/select has always reset VISION (models.py select): the engine loads a
+# picture reader only while it sets a model up, so a stale 'yes' would meet a text-only
+# model and cost a refused start. `pull` carried it over instead - the one place the two
+# paths to models.conf disagreed.
+printf 'REF=demo/VISION-MODEL\nFAMILY=demo\nMODEL=VISION-MODEL\nVISION=yes\n' > "$CADGER_STATE_DIR/models.conf"
+"$CLI" pull demo/OTHER-MODEL >/dev/null
+assert_eq '' "$(sed -n 's/^VISION=//p' "$CADGER_STATE_DIR/models.conf")" "a switch to another model clears VISION=yes"
+printf 'REF=demo/OTHER-MODEL\nFAMILY=demo\nMODEL=OTHER-MODEL\nVISION=yes\n' > "$CADGER_STATE_DIR/models.conf"
+"$CLI" pull demo/OTHER-MODEL >/dev/null
+assert_eq 'yes' "$(sed -n 's/^VISION=//p' "$CADGER_STATE_DIR/models.conf")" "a re-pull of the SAME reference is not a switch"
+
 t_begin "ls lists the store; rm refuses without confirmation"
 assert_contains "$("$CLI" ls)" 'demo/QUANT-X' "the store entry is listed"
 # ui_confirm returns its default ('no') when there is no terminal: deleting a

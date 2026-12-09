@@ -74,6 +74,13 @@ write_models_conf() {  # write_models_conf REF
     context="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"
     kv="$(kv_get "$CADGER_MODELS_CONF" KV)"
     vision="$(kv_get "$CADGER_MODELS_CONF" VISION)"
+    # A SWITCH drops VISION, it does not carry it over: the engine is told to load a
+    # picture reader only while it sets a model up, so a 'yes' left over from the
+    # previous family would meet a text-only model and cost a refused start. POST
+    # /models/select has always reset it for exactly this reason (models.py select);
+    # carrying it here was the one place the two paths to models.conf disagreed. A
+    # re-pull of the SAME reference is not a switch, and keeps what is there.
+    [ "$ref" = "$(kv_get "$CADGER_MODELS_CONF" REF)" ] || vision=""
     {
         echo "# Managed by cadger — change with: cadger pull <model>"
         echo
