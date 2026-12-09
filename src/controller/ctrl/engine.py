@@ -111,14 +111,33 @@ def accepted_flags(path):
     return sorted(set(re.findall(r"--[A-Za-z0-9][A-Za-z0-9._-]*", text)))
 
 
+def generated_args(record):
+    """The launch options the engine generated for itself, from its own record.
+
+    `args` is what its launcher wrote, `args_written` what it actually handed over; the
+    person's own options are the separate `user_args` field (GET /engine -> flags), and the
+    engine applies those OVER these at every start. Read-only, and reported as it is: these
+    are the arguments of the LAST start, which is the closest thing to a measurement that
+    exists while the engine is parked.
+    """
+    for key in ("args_written", "args"):
+        value = record.get(key)
+        if isinstance(value, list) and value:
+            return list(value)
+    return []
+
+
 def surface(config, engine, models_cfg):
     """Everything the controller can tell a caller about the active engine."""
     desc = descriptor(config, engine)
     run_config = run_config_path(config, engine, models_cfg)
     stored = []
+    generated = []
     if run_config and os.path.exists(run_config):
         try:
-            stored = flags_of(read_run_config(run_config))
+            record = read_run_config(run_config)
+            stored = flags_of(record)
+            generated = generated_args(record)
         except (OSError, ValueError):
             stored = []
     return {
@@ -136,6 +155,14 @@ def surface(config, engine, models_cfg):
         # rest of the engine's surface: everything its descriptor and models.conf do not
         # carry travels here (POST /engine/flags).
         "flags": stored,
+        # The other half of the engine's launch line, and the answer to the question a
+        # caller cannot otherwise answer while the engine sleeps: what it was LAST STARTED
+        # WITH. GET /models says what is asked for (models.conf), this says what the engine
+        # actually got, so "the setting was forwarded" can be checked against "the setting
+        # was used" without waiting for a start - and a prompt length in log_tail is
+        # evidence of nothing but the biggest prompt anybody sent.
+        "engine_args": generated,
+        "engine_args_from": run_config,
         "flags_path": run_config,
         # Why the last start went the way it did. Empty when there is nothing to read.
         "log_tail": log_tail(config, engine, models_cfg),

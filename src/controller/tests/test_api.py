@@ -773,6 +773,23 @@ class EngineFlagRouteTests(ServerTestCase):
         self.assertEqual(data["tuning_forwarded"],
                          {"context": True, "kv": True, "vision": True})
 
+    def test_the_engines_own_launch_arguments_are_reported(self):
+        # The measurement that does not need the engine up: what it was LAST STARTED WITH.
+        # A prompt length in log_tail says nothing (it is a ceiling nobody hit); the args
+        # the launcher wrote say what really ran.
+        path = self.useState()
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"args": ["--max-context", "32768", "--kv", "q8_0"],
+                       "args_written": ["--max-context", "262144", "--kv", "q8_0"],
+                       "user_args": ["--vram-reserve-mib", "700"]}, fh)
+        status, _, body = self.request("GET", "/engine")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["engine_args"], ["--max-context", "262144", "--kv", "q8_0"],
+                         "args_written wins: it is what the engine was handed")
+        self.assertEqual(data["flags"], ["--vram-reserve-mib", "700"],
+                         "and the person's own options stay a separate list")
+
     def test_the_route_also_reports_what_the_engine_says_it_takes(self):
         # The catalogue comes from the engine's own --help, captured by the supervisor at
         # start, so a caller can validate a name before writing it - the one thing a blind

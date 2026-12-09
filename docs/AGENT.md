@@ -52,8 +52,14 @@ inbound.
 
 - **`GET /engine`** — what the engine **is**: the descriptor that declares it, the
   tuning in force (*and which half of it the descriptor actually hands over* —
-  `tuning_forwarded`), the options a person set on this model, and the tail of the
-  engine's own log, where a start that failed says why.
+  `tuning_forwarded`), the options a person set on this model, **the arguments the engine
+  generated for itself** (`engine_args`, i.e. what it was last STARTED with — the nearest
+  thing to a measurement that exists while it sleeps), and the tail of the engine's own
+  log, where a start that failed says why.
+
+  Read the two option lists together and they mean different things: `engine_args` is what
+  ran, `flags` is what the person asked for on top. And a prompt length in `log_tail` is
+  not a window — it is the biggest prompt anybody has sent.
 
 - **`GET /engine/flags`** reads the options a person has set on the model in force — the
   same list `GET /engine` reports, under the route a caller would guess — **and what the
