@@ -65,7 +65,7 @@ try_write_env() {  # try_write_env ENVFILE
             # them into the test container instead would make `try` the one place they took
             # effect, and `try` exists to reproduce the real thing.
             if reason="$(arg_key_unsafe "$key")"; then
-                cadger_warn "ignoring $key: $reason"
+                log_warn "ignoring $key: $reason"
                 continue
             fi
             [ -n "${vals[$key]+set}" ] || order+=("$key")
@@ -82,7 +82,7 @@ try_write_env() {  # try_write_env ENVFILE
             # them into the test container instead would make `try` the one place they took
             # effect, and `try` exists to reproduce the real thing.
             if reason="$(arg_key_unsafe "$key")"; then
-                cadger_warn "ignoring $key: $reason"
+                log_warn "ignoring $key: $reason"
                 continue
             fi
             [ -n "${vals[$key]+set}" ] || order+=("$key")

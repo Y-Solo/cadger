@@ -9,6 +9,8 @@
 #   @@LLM_HOME@@        the service account's home directory (e.g. /home/llm)
 #   @@STATE_DIR@@       the host state directory, mounted at /ctrl
 #   @@DATA_DIR@@        the model store inside it, mounted at /data
+#   @@ENV_FILE@@        engine.env, the settings this unit hands the container
+#   @@LLM_PORT@@        the port the engine listens on inside the container
 #   @@LLM_IMAGE@@       the engine image, pinned by digest or built locally
 #
 # Isolation: no home mounted, NO access to the system bus, cap-drop ALL,

@@ -65,6 +65,35 @@ assert_contains "$out" 'CONTEXT=65536' "the tuning models.conf carries"
 assert_contains "$out" 'KV= VISION=' "and the values nobody set render EMPTY, not invented"
 assert_contains "$out" 'PORT=8080' "default environment"
 
+t_begin "no artefact calls a function its own assembly does not define"
+# The CLI and the supervisor ship SEPARATE libraries, with deliberately different names:
+# log_warn is the CLI's, cadger_warn the supervisor's. Calling across them is a
+# command-not-found that only appears when the branch runs - which is how `cadger try`'s
+# safety branch came to abort under `set -e` instead of skipping an unsafe key, with every
+# test still green. This scans the BUILT artefacts, so it sees what actually ships.
+names="$(grep -rhoE '^[a-z_][a-z0-9_]*\(\)' src/ | tr -d '()' | sort -u)"
+[ -n "$names" ] || t_fail "could not read a function name from src/" "the scan is broken"
+bad=0
+for art in dist/cadger dist/supervise.sh dist/cadger-admin; do
+    [ -e "$art" ] || continue
+    for n in $names; do
+        grep -qE "^${n}\(\)" "$art" && continue          # its own definition: fine
+        # A CALL, not a word in a sentence or a comment: the name must start a command,
+        # which is what makes this a scan for real and not for the word "step" in
+        # "the next step" - the first version of this test failed on exactly that.
+        # A CALL, not a word in prose: the name has to start a command AND be followed by
+        # what a command is followed by - an argument (anything that is not a word
+        # character), a separator, or the end of the line. "It must be cached (step 3)" and
+        # "step the work is invisible to whoever" are the false positives that taught this
+        # test the difference, and both are why the pattern asks about what FOLLOWS the name.
+        pat="(^[[:space:]]*|[;|&({]|then |do |else )${n}([[:space:]]*[^A-Za-z0-9_[:space:];]|[[:space:]]*;|[[:space:]]*\$)"
+        grep -vE '^[[:space:]]*#' "$art" | grep -qE "$pat" || continue
+        t_fail "$art calls $n, which its assembly does not define" "the branch fails at run time"
+        bad=1
+    done
+done
+[ "$bad" = 0 ] && t_ok "every call resolves inside its own artefact"
+
 t_begin "the CLI refuses every key the supervisor would drop"
 # The authority is src/supervisor/lib/env.sh: it is what drops a key on the way into the
 # engine. A third copy of the list lives in the CLI, and a third copy in a test would drift

@@ -6,8 +6,7 @@
 # truncated copy of a cadger script cannot do anything on its own.
 #
 # Contract (set by the caller, all optional):
-#   CADGER_QUIET=1   silence log_info/log_debug
-#   CADGER_DEBUG=1   enable log_debug
+#   CADGER_QUIET=1   silence log_info
 #   DRY_RUN=1        run() prints the command instead of executing it
 #   NO_COLOR / not a tty on stdout -> no escape sequences
 # =============================================================================
@@ -33,10 +32,6 @@ log_step() { printf '\n%s▸%s %s\n' "$C_STEP" "$C_OFF" "$*"; }
 log_ok()   { printf '    %s✓%s %s\n' "$C_OK" "$C_OFF" "$*"; }
 log_warn() { printf '    %s!%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
 log_info() { [ -n "${CADGER_QUIET:-}" ] || printf '    %s%s%s\n' "$C_DIM" "$*" "$C_OFF"; }
-log_debug() {
-    [ -n "${CADGER_DEBUG:-}" ] || return 0
-    printf '    %s· %s%s\n' "$C_DIM" "$*" "$C_OFF" >&2
-}
 cadger_die() { printf '    %s✗%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; exit 1; }
 
 # --- running things ----------------------------------------------------------

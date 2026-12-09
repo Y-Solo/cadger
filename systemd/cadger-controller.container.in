@@ -7,6 +7,7 @@
 #
 #   @@LLM_HOME@@         the service account's home directory (e.g. /home/llm)
 #   @@STATE_DIR@@        the host state directory, mounted at /ctrl
+#   @@ENV_FILE@@         the settings this unit passes through to the engine
 #   @@CONTROLLER_IMAGE@@ the controller image (API entry, built from source)
 #
 # This is the ONLY container that sees the system bus (d-Bus): it needs it to

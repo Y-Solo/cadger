@@ -161,8 +161,6 @@ ui_spin() {
     # the diagnostics below — the whole point of ui_spin — would never print.
     wait "$pid" || rc=$?
     printf '\r\033[K'
-    if [ "$rc" -ne 0 ]; then
-        report_capture "$msg" "$rc" "$out"
-    fi
+    report_capture "$msg" "$rc" "$out"
     return "$rc"
 }

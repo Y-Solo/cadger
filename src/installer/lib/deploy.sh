@@ -54,7 +54,6 @@ installer_subst() {   # installer_subst < TEMPLATE > RENDERED
         -e "s|@@ENV_FILE@@|$v_env|g" \
         -e "s|@@LLM_IMAGE@@|$v_llm_image|g" \
         -e "s|@@CONTROLLER_IMAGE@@|$v_ctrl_image|g" \
-        -e "s|@@PROXY_PORT@@|$(installer_subst_escape "$PROXY_PORT")|g" \
         -e "s|@@LLM_PORT@@|$(installer_subst_escape "$LLM_PORT")|g" \
         -e "s|@@GROUP@@|$v_group|g" \
         -e "s|@@CONTROLLER_UNIT@@|$v_ctrl_unit|g" \

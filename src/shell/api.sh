@@ -25,10 +25,10 @@ api_port() {
 api_host() { printf '%s' "${CADGER_API_HOST:-127.0.0.1}"; }
 api_base() { printf 'http://%s:%s' "$(api_host)" "$(api_port)"; }
 
-# api_curl METHOD PATH [BODY] [TIMEOUT] -> body on stdout, HTTP status on
-# stderr? No: curl's exit status is what callers branch on, and a failure must
-# be distinguishable from an empty answer. Status code is printed to stdout only
-# with api_status().
+# api_curl METHOD PATH [BODY] [TIMEOUT] -> the body on stdout. The HTTP status is not
+# printed at all: curl's own exit status is what callers branch on, and a failure has
+# to be distinguishable from an empty answer. A caller that wants the status asks curl
+# for it with --write-out, which is what the routes that need one do.
 api_curl() {
     local method="$1" path="$2" body="${3:-}" timeout="${4:-10}"
     local -a args=(-fsS -m "$timeout" -X "$method" "$(api_base)$path")
