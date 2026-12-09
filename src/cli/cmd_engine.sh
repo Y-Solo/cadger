@@ -24,7 +24,7 @@ engine_latest_release() {  # engine_latest_release NAME
 
 cmd_engines() {
     require_state_dir
-    local cur; cur="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; cur="${cur:-llamacpp}"
+    local cur; cur="$(active_engine)"
     local n title ref bref bcommit img latest
     [ -n "$(engine_names)" ] || cadger_die "no engine descriptor in $CADGER_ENGINES_DIR"
     while IFS= read -r n; do
@@ -63,7 +63,7 @@ cmd_engine() {
     local name="${1:-}"
     if [ -z "$name" ]; then
         require_state_dir
-        local e; e="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; e="${e:-llamacpp}"
+        local e; e="$(active_engine)"
         printf 'engine: %s\n' "$e"
         engine_exists "$e" || printf '  (no descriptor for it in %s)\n' "$CADGER_ENGINES_DIR"
         return 0
@@ -80,7 +80,7 @@ cmd_engine() {
 # 'the descriptor is data, not code' visible.
 cmd_args() {
     require_state_dir
-    local engine; engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; engine="${engine:-llamacpp}"
+    local engine; engine="$(active_engine)"
     engine_required "$engine"
     echo "engine: $engine"
     render_vars_for "$engine" "$(active_ref)"

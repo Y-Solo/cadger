@@ -86,10 +86,6 @@ engine_image() {  # engine_image NAME
     printf '%s' "$img"
 }
 
-# The R_* variables below are the interface between render_vars_for() and
-# render(): one fills them, the other reads them, and shellcheck cannot follow
-# that across functions. Everything else in this file stays checked.
-# shellcheck disable=SC2034
 #
 # The FLAVOR_* keys to try, best match first. Reading a *list* is what makes a
 # machine with no exact match degrade to the generic flavor of its vendor

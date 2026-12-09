@@ -25,7 +25,7 @@ cmd_status() {
 
 cmd_config() {
     [ -d "$CADGER_STATE_DIR" ] || cadger_die "$CADGER_STATE_DIR not found (is cadger installed?)"
-    local engine; engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; engine="${engine:-llamacpp}"
+    local engine; engine="$(active_engine)"
     printf 'ENGINE=%s\n' "$engine"
     printf 'PROXY_PORT=%s\n' "$(api_port)"
     if [ -r "$CADGER_SETTINGS_CONF" ]; then
@@ -89,7 +89,7 @@ cmd_set_context() {
     # it did. llama.cpp's descriptor is empty on purpose - it reads a NUMBER through
     # LLAMA_ARG_CTX_SIZE - so say where the value goes instead of reporting a window the
     # engine will never be given.
-    local eng tuning; eng="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; eng="${eng:-llamacpp}"
+    local eng tuning; eng="$(active_engine)"
     tuning="$(engine_get "$eng" TUNING_ENV)"
     case "$tuning" in
         *'{context}'*) log_ok "context -> ${num} tokens (the engine restarts within seconds and re-runs the model's setup)" ;;

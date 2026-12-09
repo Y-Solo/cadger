@@ -283,7 +283,7 @@ doctor_check_engines() {
             esac
         done
     done
-    local eng; eng="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; eng="${eng:-llamacpp}"
+    local eng; eng="$(active_engine)"
     if engine_exists "$eng"; then
         doctor_ok "active engine: $eng"
     else

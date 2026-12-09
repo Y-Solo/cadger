@@ -162,8 +162,9 @@ class Handler(BaseHTTPRequestHandler):
             a tunnel in front of the port; there is no setting here that could pretend to
             do it.
 
-        Validated all-or-nothing and written in one pass: a half-applied request leaves
-        the caller unable to say which half landed.
+        Validated all-or-nothing - every value is checked BEFORE the first write - then
+        written one key at a time, each in its own atomic replace. A failure between two of
+        them is possible and is reported as what it is, not as a half-applied success.
         """
         raw = self.read_body()
         if raw is None:
