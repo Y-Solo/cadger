@@ -21,6 +21,10 @@ printf 'file:some-model.gguf\n' > "$T/state/known.list"
 printf 'API_KEY=super-secret-value-xyz\n' > "$T/env/cadger.env"
 
 run() { CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" "$CLI" prompt 2>&1; }
+# A second run with a store of its own: the inventory assertions need files to exist, and
+# pointing CADGER_GGUF_DIR at a directory of the test's own is what keeps them off the
+# machine the tests happen to run on.
+run_store() { CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_GGUF_DIR="$T/gguf" "$CLI" prompt 2>&1; }
 
 t_begin "it prints the setup task, with what this PC holds"
 out="$(run)"
@@ -82,5 +86,35 @@ assert_contains "$out" 'a human session is open right now' "the busy state names
 assert_contains "$out" 'A locked or sleeping session is still their session, and' "the sentence survives on one line"
 assert_not_contains "$out" 'their screen is UNLOCKED' "and the lock-based wording is gone"
 assert_not_contains "$out" 'a human is logged in right now' "and the old, misleading wording is gone"
+
+t_begin "nothing selected: it names no model this PC does not hold"
+# The engine's DEFAULT_MODEL is what the ENGINE would run when nobody has chosen - not what
+# this machine is set to serve, and the model it names need not be on disk at all. Printed
+# as "active" it sent the agent to a model that could not load: on the machine this was
+# found on, qwen36/UD-Q3_K_M while the only model held was a Qwen4 the human had just
+# downloaded. Both halves are pinned here, on a descriptor of the test's own.
+mkdir -p "$T/state/engines" "$T/gguf"
+# Held is a SPLIT model on purpose, like the Qwen4 this was found on: its parts are not
+# models of their own, so only the descriptor's own offer can put it in front of the agent.
+printf 'DEFAULT_MODEL=default/family\nMODEL_COUNT=2\nMODEL_1_NAME=Held\nMODEL_1_REF=file:held-00001-of-00002.gguf\nMODEL_1_PART_1=held-00001-of-00002.gguf|10|aa\nMODEL_1_PART_2=held-00002-of-00002.gguf|10|bb\nMODEL_2_NAME=Absent\nMODEL_2_REF=file:absent-model.gguf\nMODEL_2_PART_1=absent-model.gguf|10|cc\n' > "$T/state/engines/fake.conf"
+: > "$T/gguf/held-00001-of-00002.gguf"
+: > "$T/gguf/held-00002-of-00002.gguf"
+printf 'ENGINE=fake\nPROXY_PORT=9\nIDLE_TIMEOUT=42\n' > "$T/state/settings.conf"
+printf '' > "$T/state/models.conf"
+printf '' > "$T/state/known.list"
+out="$(run_store)"
+assert_match 'active[[:space:]]*: [(]nothing selected yet[)]' "$out" \
+    "it says nothing is selected"
+assert_not_contains "$out" "default/family" \
+    "and it never announces the engine's own default as this machine's model"
+
+t_begin "and it offers the model this PC holds, with nothing selected"
+# A split model's parts are not models of their own, so the .gguf scan skips them - which is
+# how a 32 GB model the human had just downloaded stayed invisible to the agent, and the
+# machine looked empty. The reference offered is the descriptor's own.
+assert_contains "$out" "file:held-00001-of-00002.gguf" \
+    "the declared split model whose files are all present is offered, by its own reference"
+assert_not_contains "$out" "file:absent-model.gguf" \
+    "one whose files are missing is not offered"
 
 t_summary

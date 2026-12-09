@@ -58,7 +58,11 @@ print_agent_prompt() {
     # choose among the models" is not checkable; one that names the reference makes the
     # last line of the agent's answer a verification instead of a claim.
     active="$(kv_get "$CADGER_MODELS_CONF" REF 2>/dev/null || true)"
-    [ -n "$active" ] || active="$(engine_get "$ENGINE" DEFAULT_MODEL 2>/dev/null || true)"
+    # NOT the engine's DEFAULT_MODEL. That key says what the ENGINE would run when nobody
+    # has chosen - it is not this machine's selection, and the model it names may not even
+    # be on disk. Announcing it as "active" read as a fact about this PC and sent the agent
+    # to a model that could not load. "(nothing selected yet)" is the honest answer, and
+    # the provider block below already says what to do about it.
     [ -n "$active" ] || active="(nothing selected yet)"
     case "$active" in file:*) active_id="${active#file:}" ;; *) active_id="$active" ;; esac
     # The part of the provider block that only makes sense once something IS chosen. Built
@@ -105,13 +109,49 @@ print_agent_prompt() {
     # The inventory: what the folder HOLDS, in the shapes that name a model. The same
     # rule the controller applies in is_model_file() and the fetcher applies before it
     # registers anything - a picture reader and a split model's parts are not models.
+    # That rule is why the file scan below is not enough on its own: a split model's parts
+    # are skipped there, so a 32 GB model the human had just downloaded was INVISIBLE to
+    # the agent, and the machine looked empty. So the engine's OWN declared offers are read
+    # first and kept when every file they name is present - the reference is the
+    # descriptor's own (MODEL_n_REF), which is what stays right for an offer added after
+    # this code was written.
     available_one=""
+    local n i part parts present ref
+    n=1
+    while :; do
+        ref="$(engine_get "$ENGINE" "MODEL_${n}_REF" 2>/dev/null || true)"
+        [ -n "$ref" ] || break
+        present=1; i=1
+        while :; do
+            part="$(engine_get "$ENGINE" "MODEL_${n}_PART_${i}" 2>/dev/null || true)"
+            [ -n "$part" ] || break
+            parts="${part%%|*}"
+            [ -e "$CADGER_GGUF_DIR/$parts" ] || present=0
+            i=$((i + 1))
+        done
+        # A descriptor that declares no PART still gets its reference offered when the file
+        # it names is there.
+        if [ "$i" = 1 ]; then
+            case "$ref" in
+                file:*) [ -e "$CADGER_GGUF_DIR/${ref#file:}" ] || present=0 ;;
+            esac
+        fi
+        if [ "$present" = 1 ]; then
+            available_one="${available_one}${available_one:+, }${ref}"
+        fi
+        n=$((n + 1))
+    done
     for f in "$CADGER_GGUF_DIR"/*.gguf; do
         [ -e "$f" ] || continue
         name="$(basename "$f")"
         case "$name" in
             *[Mm][Mm][Pp][Rr][Oo][Jj]*) continue ;;
             *-[0-9]*-of-[0-9]*.gguf)  continue ;;
+        esac
+        # Already named by a declared offer above: the reference is the engine's own, and
+        # listing the same file twice would read as two models.
+        case ",$available_one," in
+            *",file:${name},"*) continue ;;
         esac
         available_one="${available_one}${available_one:+, }file:${name}"
     done
@@ -124,7 +164,14 @@ print_agent_prompt() {
             known_one="${known_one}${known_one:+, }${line}"
         done < "$CADGER_KNOWN_LIST"
     fi
-    [ -n "$known_one" ] || known_one="$active"
+    if [ -z "$known_one" ]; then
+        # A history with nothing in it is not the active reference: printing
+        # "(nothing selected yet)" as a KNOWN entry would read as a model's name.
+        case "$active" in
+            "(nothing selected yet)") known_one="(nothing yet)" ;;
+            *) known_one="$active" ;;
+        esac
+    fi
 
     cat <<EOF
 
@@ -234,9 +281,12 @@ What this PC holds right now:
   known     : ${known_one}
 
   * OFFER what a client can actually select, and nothing else: **"active" plus
-    "available"**. "active" is the reference this PC is set to serve; "available" is an
-    inventory of the store, already restricted to files that name a model - so a model
-    fetched a minute ago is already there, with nobody having had to select it first.
+    "available"**. "active" is the reference this PC is set to serve - nothing at all when
+    nobody has chosen. "available" is what this PC really holds: the models the engine
+    declares (under its own references) whose files are all present, plus the loose .gguf
+    files that are models of their own - so a model fetched a minute ago is already there,
+    with nobody having had to select it first, and a split model counts as ONE model rather
+    than as the parts it is made of.
   * **Do NOT offer "known".** It is a HISTORY, not a promise: it lists what this PC has
     been asked to serve, and any client may post any well-formed pair, so it can hold a
     reference that no longer resolves. Offer only what actually runs, and confirm with a
