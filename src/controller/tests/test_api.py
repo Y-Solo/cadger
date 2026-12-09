@@ -923,6 +923,29 @@ class EngineFlagRouteTests(ServerTestCase):
     def flags(self, **payload):
         return self.request("POST", "/engine/flags", body=json.dumps(payload))
 
+    def test_clearing_an_option_the_engine_writes_says_it_did_nothing(self):
+        # The NAS agent's report: POST /engine/flags {"clear":["--no-draft"]} answered 200
+        # and changed nothing, because --no-draft is in the engine's BASE args and not in
+        # the person's own options, so the clear had no target at all. A 200 that quietly
+        # did nothing is the shape of bug this API refuses; the answer says so, and says
+        # whose option it is.
+        self.useState()
+        status, _, body = self.flags(clear=["--no-draft"])
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(["--no-draft"], data["not_cleared"])
+        self.assertIn("the engine's own setup writes", data["note"])
+
+    def test_clearing_one_of_your_own_options_is_quiet_about_it(self):
+        self.useState()
+        status, _, body = self.flags(set=["--threads", "8"])
+        self.assertEqual(200, status, body)
+        status, _, body = self.flags(clear=["--threads"])
+        self.assertEqual(200, status, body)
+        data = json.loads(body)
+        self.assertEqual([], data["not_cleared"], "there was a target, so nothing is reported")
+        self.assertNotIn("--threads", data["flags"])
+
     def test_the_engine_surface_carries_its_options_and_its_log(self):
         path = self.useState()
         status, _, body = self.request("GET", "/engine")

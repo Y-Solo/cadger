@@ -125,12 +125,28 @@ inbound.
   up, so the request travels through a marker cadger owns (watching the engine's file would
   restart for ever). `GET /engine` carries the tail of the log if that start fails.
 
+  The answer says what a **clear** actually did: an option that is not the person's own —
+  the engine's setup wrote it into the **base args** — has nothing here to drop, and is
+  reported under `not_cleared` with the `note` naming it. `--no-draft` is the case that
+  exists: clearing it changes nothing, and the engine's own `--mtp on` (see
+  `POST /engine/env` below) is what writes the base args without it.
+
 - **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or `{"unset":["KEY"]}` —
   the one file a caller may write for an engine, with no root. The supervisor watches
   it, so a change restarts the engine and the new value takes effect. A key the
   supervisor would refuse — not a shell name, `PATH`, `LD_*`, `CADGER_*`, or one that
   names the model — is refused here too, **all or nothing**: a setting that is
   accepted is a setting that lands.
+
+  Two of the engine's own choices are **setup** options, and the shipped descriptor
+  translates them for you: `MTP` (`on`/`off` — the draft layer, the one lever that changes
+  this engine's speed materially) and `DRAFTER` (`mtp`, `dflash2`, `dfly2` — which drafter it
+  uses). Unlike the tuning, these are handed to the engine's own setup on **every** run, so
+  a value set once holds and `off` takes it back. That is deliberate: the recorded config
+  outranks everything an API caller can write into the engine's file, and the base args it
+  wrote — `--no-draft` — could be turned off and never on again. A word the descriptor does
+  not know is not passed, and it says so in the engine's own log, where a start explains
+  itself. Whether it took is readable: `GET /engine` shows the engine's launch line.
 
 - **`POST /config`** with `{"idle_timeout":N}` and/or `{"engine":"name"}` — cadger's own
   runtime settings, and the only two a caller may change from here. `idle_timeout` is

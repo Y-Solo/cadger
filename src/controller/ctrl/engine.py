@@ -657,6 +657,19 @@ def clear_flags(current, flags):
             for token in group]
 
 
+def clear_misses(current, flags):
+    """Which options asked to be cleared are NOT the person's own, so nothing was dropped.
+
+    cadger may write only what the engine keeps as the person's (`user_args`). An option
+    its setup generated - `--no-draft`, say - lives in the engine's BASE args, not here:
+    clearing it has nothing to drop, and a 200 that quietly did nothing is the shape of bug
+    this project exists to refuse. The caller is told instead, with the part that matters -
+    the option is the ENGINE's, so only its own setup writes it out again.
+    """
+    mine = {str(group[0]) for group in flag_groups(current)}
+    return [str(flag) for flag in (flags or []) if str(flag) not in mine]
+
+
 def write_run_config(path, cfg):
     """Write the engine's file back the way the engine writes it.
 

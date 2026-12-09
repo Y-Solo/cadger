@@ -550,6 +550,10 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.send_error(500, "the engine's file does not read as JSON: %s" % exc)
             return
+        # The option list BEFORE this request changes it: a clear can only drop what is
+        # really there, and `cfg` is mutated in place a few lines below, so asking it after
+        # the fact would ask about the result and call every clear a miss.
+        before = engine.flags_of(cfg)
         # All or nothing, as for engine.env: an option that is refused writes NOTHING.
         bad = engine.check_flags(set_entries) if set_entries else {}
         if clear:
@@ -610,16 +614,27 @@ class Handler(BaseHTTPRequestHandler):
                         "at the next engine start")
         self.ctx.idle.touch()   # an accepted request rearms the timer
         log.info("engine flags -> set=%s clear=%s", set_entries, clear)
+        # What the clear actually DID. An option that is not the person's own cannot be
+        # cleared here at all - it is the engine's, in its base args - and the answer must
+        # not read as if something had happened: the NAS agent cleared --no-draft, got 200,
+        # and drafting stayed off with nothing saying why.
+        missed = engine.clear_misses(before, clear)
         # The note reports what HAPPENED. It used to promise a restart unconditionally while
         # the log two lines above said the ask had failed - the same sentence for two
         # different outcomes, which is the one thing this API must never do.
+        note = ("the engine is asked to restart now, so this takes effect "
+                "in a few seconds; GET /engine carries the tail of its log "
+                "if that start fails") if asked else (
+               "written, but the restart could not be asked for: this takes "
+               "effect at the next engine start")
+        if missed:
+            note += ("; nothing to clear for %s: the engine's own setup writes %s, not you - "
+                     "it is in its base args, and only that setup takes it out"
+                     % (", ".join(sorted(missed)), "it" if len(missed) == 1 else "them"))
         self._json(200, {"ok": True, "set": set_entries, "clear": clear,
+                         "not_cleared": missed,
                          "flags": engine.flags_of(back), "path": path,
-                         "note": ("the engine is asked to restart now, so this takes effect "
-                                  "in a few seconds; GET /engine carries the tail of its log "
-                                  "if that start fails") if asked else
-                                 ("written, but the restart could not be asked for: this takes "
-                                  "effect at the next engine start")})
+                         "note": note})
 
     def _engine_settings(self):
         """The engine's OWN settings view, under a name that cannot collide.

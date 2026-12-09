@@ -89,4 +89,58 @@ run_cmd ""
 assert_status 0 $? "the command runs"
 assert_file "$CONF" "nothing is dropped when nothing is asked for"
 
+# --- MTP, DRAFTER and the cache format: choices the engine's own setup writes ---------
+# The recorded config outranks everything the API can write into the engine's file, so
+# drafting could be turned OFF once and never ON again: the base args carry --no-draft, and
+# --mtp on is what the engine's own setup reads to regenerate them without it. The other
+# half is the cache format, which used to be dropped in silence whenever the window
+# matched - a change the API accepted and the engine never heard about.
+run_env() {  # run_env CONTEXT KV MTP DRAFTER
+    FAMILY=qwen4 MODEL=UD-IQ4_XS VISION=no CONTEXT="$1" KV="$2" MTP="$3" DRAFTER="$4" \
+        sh -c "$CMD" > "$T/cmd.out" 2>&1
+    return $?
+}
+
+t_begin "MTP=on reaches the engine's own setup (which regenerates the args)"
+record_context 262144
+run_env 262144 q8_0 on ""
+assert_status 0 $? "the command runs"
+assert_contains "$(cat "$T/setup.args")" '--mtp on' "setup is told to draft"
+
+t_begin "MTP=off is passed too, so a choice can be taken back"
+run_env 262144 q8_0 off ""
+assert_contains "$(cat "$T/setup.args")" '--mtp off' "setup is told not to draft"
+
+t_begin "no MTP asked for means no flag: the engine's recorded choice stands"
+run_env 262144 q8_0 "" ""
+assert_not_contains "$(cat "$T/setup.args")" '--mtp' "nothing is passed"
+
+t_begin "a value that is neither on nor off is refused out loud, and reaches nobody"
+run_env 262144 q8_0 maybe ""
+assert_not_contains "$(cat "$T/setup.args")" '--mtp' "it does not reach setup"
+assert_contains "$(cat "$T/cmd.out")" "MTP='maybe' is neither on nor off" \
+    "and the reason is said where the engine's log will carry it"
+
+t_begin "DRAFTER is passed when it is one the engine names, and only then"
+run_env 262144 q8_0 "" dflash2
+assert_contains "$(cat "$T/setup.args")" '--drafter dflash2' "the drafter is passed"
+run_env 262144 q8_0 "" nonsense
+assert_not_contains "$(cat "$T/setup.args")" '--drafter' "an unknown one is not"
+assert_contains "$(cat "$T/cmd.out")" "DRAFTER='nonsense'" \
+    "and it is said out loud rather than dropped"
+
+t_begin "a cache format that differs from the recorded one is applied, not dropped in silence"
+record_context 262144                      # the engine's file records --kv q8_0
+run_env 262144 q4_0 "" ""
+assert_status 0 $? "the command runs"
+assert_no_file "$CONF" "the recorded setup is dropped, so the change takes effect"
+assert_contains "$(cat "$T/setup.args")" '--kv q4_0' "and setup is told the new format"
+assert_contains "$(cat "$T/cmd.out")" 'the cache format (q4_0)' "with the reason said out loud"
+
+t_begin "the same cache format leaves the recorded setup alone"
+record_context 262144
+run_env 262144 q8_0 "" ""
+assert_file "$CONF" "the recorded setup is kept"
+assert_not_contains "$(cat "$T/setup.args")" '--kv' "and setup is told nothing"
+
 t_summary
