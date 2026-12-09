@@ -181,7 +181,7 @@ surface. Measured with the engine down:
 |---|---|---|
 | `GET /health`, `/version`, `/models`, `/config`, `/host`, `/engine` | **answers** | cadger's own view: which build, what is selected, and what the machine is |
 | `POST /models/select` | **answers** | the model, `context`, `kv`, `vision` |
-| `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
+| `GET /engine/flags`, `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
 | `POST /engine/env` | **answers** | the environment the engine container receives |
 | `POST /engine/restart` | **answers** | **CHANGES STATE** — restart the engine; a no-op that says so while parked |
 | `POST /config` | **answers** | `idle_timeout`, `engine` |

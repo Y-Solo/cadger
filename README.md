@@ -333,8 +333,9 @@ outside, put it behind a VPN rather than inventing a secret.
 The engine runs sealed — no system bus, `DropCapability=ALL`, `NoNewPrivileges`, a
 read-only root filesystem, one writable volume — and its only view of the control
 directory is read-only. A human at the keyboard forces the GPU back with a plain flag
-file. Privilege is a single polkit rule granting the idle power-off and the restarting of
-CADGER's two units, plus one root-owned helper that is not on `PATH`.
+file. Privilege is a single polkit rule granting the idle power-off (and, for a future
+no-root restart, CADGER's two units — a grant nothing exercises yet), plus one root-owned
+helper that is not on `PATH`.
 
 The full model — every grant, and how to verify a release — is in
 [SECURITY.md](SECURITY.md).

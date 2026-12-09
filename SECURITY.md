@@ -117,7 +117,10 @@ compromise, not a hardening, and it should be read that way:
      verb. Granting `org.freedesktop.systemd1.manage-units` outright would let a
      member restart **any** service on the machine; the rule deliberately refuses to.
      It does **not** grant group members a root shell, a passwordless sudo, or any
-     action outside those two units.
+     action outside those two units. **Honest limit:** nothing exercises this grant
+     yet — `cadger restart` currently goes through `sudo cadger-admin restart`, which
+     polkit never sees — so it is present for a no-root restart to use later, and it
+     is **not known to work** as of this release. The rule file itself says the same.
 - **The privileged helper** is `/usr/local/libexec/cadger-admin`: **root-owned**,
   installed **outside `PATH`** (`/usr/local/libexec` is for commands only `sudo`
   should reach), and reachable **only** through `sudo`. It is **one file** with a
@@ -129,8 +132,10 @@ compromise, not a hardening, and it should be read that way:
 - **Daily use needs no privileges.** Choosing a model, changing the engine setting,
   adjusting the idle timeout or the engine setting are edits to group-writable files
   (`models.conf`, `settings.conf`, `engine.env`) that the controller and supervisor
-  read. The supervisor restarts the engine by itself when those files change
-  (`conf_snapshot`); the controller re-reads `settings.conf` within seconds.
+  read. The supervisor restarts the engine by itself when `models.conf` or `engine.env`
+  changes, or when the controller raises its restart marker (`conf_snapshot`);
+  `settings.conf` is not watched that way — the controller re-reads it within seconds,
+  and a change of ENGINE takes a `cadger restart`.
 - **Uninstall** is `cadger uninstall`, which hands to the helper, or plainly
   `sudo ./uninstall.sh`.
 

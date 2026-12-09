@@ -30,7 +30,8 @@ cadger config                    # the effective PROXY_PORT
 cadger doctor --root             # service state + a look at the journal
 ```
 If the port in `cadger config` is not the one your client uses, that is the problem —
-the effective port is the one in `settings.conf`, not only the one in `cadger.env`.
+the effective port is the one in `settings.conf` (the containers' environment file
+carries no API port at all, only the engine's own `LLM_PORT`).
 
 ## 2. The engine does not start
 
