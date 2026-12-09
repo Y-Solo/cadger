@@ -56,7 +56,14 @@ LAST=$(conf_snapshot)
 while :; do
     if held; then
         stop_engine
-        sleep "$CADGER_POLL"
+        # Parked: the engine is already stopped, so the only event left is the flag
+        # clearing - and looking for it is the one /bin/sleep this loop forks. While
+        # parked the wait is strung out (CADGER_PARKED_POLL); the base rate is kept
+        # everywhere else, which is what watches a running engine and starts it again
+        # promptly once the controller clears the flag. Because a parked wait can now
+        # last seconds, the flag can clear just after `held` was tested (a race the
+        # one-second base made invisible): one wasted parked wait, then the start below.
+        sleep "$CADGER_PARKED_POLL"
         continue
     fi
 
@@ -67,8 +74,12 @@ while :; do
     # reports 'no model'. A selection wakes it within a poll.
     if [ -z "$CHILD" ]; then
         if model_ready; then
-            start_engine
+            # Fingerprint BEFORE the launch, not after. Taken after, the engine.env
+            # a caller writes while the new engine is still coming up is folded into
+            # LAST and never restarts anything: the change would silently not land,
+            # which is exactly the bug the integration suite pins.
             LAST=$(conf_snapshot)
+            start_engine
             SAID_NO_MODEL=0
         else
             if [ "$SAID_NO_MODEL" != 1 ]; then

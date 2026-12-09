@@ -28,6 +28,15 @@
 : "${CADGER_STORE:=/data}"       # the model store, mounted rw
 : "${CADGER_STOP_GRACE:=10}"     # seconds TERM gets before the engine is KILLed
 : "${CADGER_POLL:=2}"            # main-loop period, seconds
+# The parked period, derived rather than configurable: with the engine already
+# stopped the only event left is the flags clearing, and the whole cost of looking
+# for it is the one /bin/sleep this loop forks each pass - measured at ~1.1 ms of
+# CPU a second at the 2 s base. Stretched while parked, and ONLY while parked: the
+# base rate is what watches a running engine (a model switch, a flag appearing, a
+# child that died) and what starts it again promptly once the controller clears the
+# flag. It stays a multiple of CADGER_POLL so a test that shortens the base shortens
+# this too.
+CADGER_PARKED_POLL=$((CADGER_POLL * 5))
 
 CADGER_MODELS_CONF="$CADGER_CTRL/models.conf"
 CADGER_SETTINGS_CONF="$CADGER_CTRL/settings.conf"
