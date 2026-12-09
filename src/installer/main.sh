@@ -242,6 +242,14 @@ installer_main() {
     # Before the services start: the engine must find the model already referenced,
     # or it would begin downloading its own default while we download this one.
     installer_fetch_model
+    # And the SELECTION is decided after those downloads, never before them: a model this
+    # install fetched is what the machine serves, and the engine's own default is only the
+    # fallback for an install that downloaded nothing. Written earlier - which is what the
+    # installer did, inside ensure_state - the default became the selection before a single
+    # byte of the download had arrived, and installer_set_model_ref, which never overrides a
+    # selection, then kept it: the fetched model was served by nobody. Still before the
+    # services start, for the reason above.
+    installer_model_default
     installer_start_services
     installer_print_closing
     installer_print_prompt

@@ -164,16 +164,16 @@ installer_ensure_state() {
         run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" \
             "$SELF/config/models.conf" "$CADGER_MODELS_CONF"
     fi
-    # The engine's own DEFAULT_MODEL goes through installer_set_model_ref, which
-    # KEEPS a selection the human already made for THIS engine and replaces one made
-    # for another. Calling it only when models.conf was absent (as this did) left a
-    # stale reference behind whenever a re-install switched engine: settings.conf
-    # changed but models.conf kept the old engine's shape ("repo:quant" means nothing
-    # to the poly engine), and the engine could then not resolve its own model.
-    local dmodel; dmodel="$(engine_get "$ENGINE" DEFAULT_MODEL)"
-    if [ -n "$dmodel" ]; then
-        installer_set_model_ref "$dmodel"
-    fi
+    # The engine's own DEFAULT_MODEL is deliberately NOT written here. It used to be, and
+    # the ORDER was the whole problem: written before the download this install is about to
+    # perform, it was already the machine's selection by the time an offer finished arriving
+    # - and installer_set_model_ref never overrides a selection - so the machine served a
+    # model it might not even hold (the engine's default) while the 32 GB the human had just
+    # ticked sat in the store, unused and unserved. The selection is decided after the
+    # downloads now: installer_model_default (model.sh, called from main.sh once
+    # installer_fetch_model is done) writes it only when nothing was downloaded, and keeps
+    # the engine-switch behaviour this block existed for (a reference made for ANOTHER
+    # engine is stale and still gets replaced).
     if [ ! -e "$CADGER_SETTINGS_CONF" ]; then
         run install -m 0664 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" \
             "$SELF/config/settings.conf" "$CADGER_SETTINGS_CONF"

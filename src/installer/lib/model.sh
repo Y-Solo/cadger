@@ -214,3 +214,20 @@ installer_fetch_model() {
         fi
     done
 }
+
+# installer_model_default — the engine's own DEFAULT_MODEL, written once the download step
+# is behind us, and only when it left nothing selected.
+#
+# It is the fallback, not the choice. A model the human ticked and this install fetched is
+# what the machine serves; only when nobody downloaded anything does the engine's own
+# default stand - which is what the installer always did, minus the part where the default
+# outranked the download (it was written BEFORE the question, so by the time an offer had
+# arrived installer_set_model_ref, which never overrides a selection, kept the default and
+# the fetched model was never served). installer_set_model_ref still keeps a selection made
+# for THIS engine and still replaces one made for another.
+installer_model_default() {
+    local dmodel
+    dmodel="$(engine_get "$ENGINE" DEFAULT_MODEL)"
+    [ -n "$dmodel" ] || return 0
+    installer_set_model_ref "$dmodel"
+}
