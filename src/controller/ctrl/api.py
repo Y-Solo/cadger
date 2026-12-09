@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import socket
-import time
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -18,7 +17,7 @@ from urllib.parse import urlsplit
 from . import engine
 from . import proxy
 from .models import kv_error, set_key, valid_context, valid_file_name, valid_name, valid_vision
-from .state import STATE_FREE
+from .state import STATE_BUSY, STATE_FREE
 
 log = logging.getLogger("ctrl.api")
 
@@ -57,6 +56,7 @@ _ROUTES = {
     "/host":            {"GET": "_host"},
     "/engine/env":      {"POST": "_set_engine_env"},
     "/engine/flags":    {"GET": "_engine_flags", "POST": "_set_engine_flags"},
+    "/engine/restart":  {"POST": "_restart_engine"},
     "/engine/settings": {"GET": "_engine_settings", "POST": "_engine_settings"},
     "/models/select":   {"POST": "_select_model"},
 }
@@ -360,14 +360,64 @@ class Handler(BaseHTTPRequestHandler):
         # And what the ENGINE says it takes, captured by the supervisor from its own
         # --help at start: the caller can validate a name before writing it, which is the
         # one thing a blind passthrough cannot offer. None means it has not been asked yet.
-        help_path = engine.flags_help_path(self.ctx.config, self.ctx.engine())
-        try:
-            captured_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.stat(help_path).st_mtime))
-        except OSError:
-            captured_at = ""
+        # The SAME three keys POST /engine/restart answers with (engine.accepted_surface),
+        # one helper, so the two routes cannot drift apart.
         self._json(200, {"engine": self.ctx.engine(), "flags": stored, "flags_path": path,
-                         "accepted": engine.accepted_flags(help_path),
-                         "accepted_from": help_path, "accepted_at": captured_at})
+                         **engine.accepted_surface(self.ctx.config, self.ctx.engine())})
+
+    def _restart_engine(self):
+        """Restart the engine through the mechanism the supervisor already watches.
+
+        The controller does not own the engine - the SUPERVISOR does - so this starts
+        nothing itself. It raises the marker `<ctrl>/restart` (State.request_restart), the
+        same one POST /engine/flags raises: the supervisor fingerprints it inside
+        conf_snapshot() and, when it changes, stops and restarts the engine it holds
+        (src/supervisor/main.sh). One mechanism, already watched - a second way to start
+        the engine would be a second thing to keep honest, and a signal the supervisor does
+        not read would silently do nothing.
+
+        This route is in _ROUTES, so routing decides before parking does: it is a
+        state-changing route that EXISTS, and it must not read as an absent one while
+        parked (the 4392a2e fix). It needs the STORE, not the engine - raising a marker is
+        all it does - so parking does not gate it.
+
+        While a human (or 'cadger try') holds the GPU the supervisor never starts the
+        engine, and this does NOT clear that hold: a restart that fought the park would
+        hand the GPU back to the LLM while its owner is using the machine. So the honest
+        answer while parked is a no-op that says so - the request is recorded, the engine
+        stays PARKED, and it comes up with the current settings when the hold clears.
+
+        The answer carries `accepted` / `accepted_from` / `accepted_at`, the exact trio
+        GET /engine/flags reports (engine.accepted_surface). `accepted` is what the engine's
+        own --help named, captured by the supervisor when it starts it, so a client reads in
+        THIS answer whether the engine has been asked yet, and the same fields on the next
+        GET /engine/flags confirm the start that lands.
+        """
+        # The route takes no parameters. A declared body is read and discarded so the
+        # connection stays in step; unlike the JSON routes, its absence is not an error:
+        # there is nothing here for a body to say.
+        if self.headers.get("Content-Length") is not None and self.read_body() is None:
+            return
+        if not self.ctx.state.request_restart():
+            log.warning("cannot raise the restart marker in %s", self.ctx.config.ctrl_dir)
+            self.send_error(500, "cannot ask the supervisor to restart the engine")
+            return
+        self.ctx.idle.touch()   # an accepted request rearms the timer
+        state = self.ctx.llm_state()
+        if state == STATE_BUSY:
+            note = ("a human (or a 'cadger try') holds the GPU: the request is recorded but "
+                    "the engine stays PARKED - it comes up with the current settings when the "
+                    "GPU is released, and this does not take the machine back from the human")
+        elif not engine.model_selected(self.ctx.models.read()):
+            note = ("nothing is selected to serve, so the engine will not start: pick a model "
+                    "(POST /models/select) and it comes up within seconds")
+        else:
+            note = ("the engine is asked to restart now and comes up with the current settings "
+                    "in a few seconds; GET /engine carries the tail of its log if that start "
+                    "fails, and its engine_args are what the new start actually ran")
+        log.info("engine restart requested; state=%s", state)
+        self._json(200, {"ok": True, "state": state, "note": note,
+                         **engine.accepted_surface(self.ctx.config, self.ctx.engine())})
 
     def _host(self):
         """Which machine runs the models, and what it has left.

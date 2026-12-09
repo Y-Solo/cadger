@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import time
 
 from .models import parse, write_atomic
 
@@ -123,6 +124,25 @@ def accepted_flags(path):
     except OSError:
         return None
     return sorted(set(re.findall(r"--[A-Za-z0-9][A-Za-z0-9._-]*", text)))
+
+
+def accepted_surface(config, engine):
+    """The whole catalogue answer: `accepted`, `accepted_from`, `accepted_at`.
+
+    One helper, because GET /engine/flags and POST /engine/restart both answer with it and
+    two copies would drift. `accepted` is None until the engine has been asked (the
+    supervisor captures its --help at start), and `accepted_at` is "" until then too - the
+    honest empty state, which is what a caller reads to learn the engine has not started
+    yet. It is the moment the engine was ASKED, kept in its store, not "" or a time cadger
+    invented. (Not a per-restart clock: the capture is skipped while it is newer than the
+    descriptor, so what a SPECIFIC start ran is GET /engine's engine_args, not this.)
+    """
+    path = flags_help_path(config, engine)
+    try:
+        captured_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.stat(path).st_mtime))
+    except OSError:
+        captured_at = ""
+    return {"accepted": accepted_flags(path), "accepted_from": path, "accepted_at": captured_at}
 
 
 def generated_args(record):

@@ -132,6 +132,30 @@ inbound.
   removed the allowlist cadger used to have); a caller who needs a narrower one puts a firewall
   rule or a tunnel in front of the port, not a setting inside it.
 
+- **`POST /engine/restart`** — **CHANGES STATE.** Restart the engine now, through exactly
+  the marker `POST /engine/flags` raises. The controller is **not** the engine's parent, so
+  it starts nothing itself: it asks the **supervisor**, which fingerprints that marker
+  (`conf_snapshot`), stops the engine it holds and starts it again. Use it when nothing
+  else would restart the engine — a change to an option the engine keeps in its own run
+  config, or a plain deterministic restart of the campaign. No body; the answer is the
+  flags route's own shape: `ok`, `state`, `note`, and the `accepted` / `accepted_from` /
+  `accepted_at` trio.
+
+  **While the engine is parked** (a human, or `cadger try`, holds the GPU) this is a
+  **no-op that says so**: the supervisor never starts the engine while a hold is set, and
+  this does **not** clear the hold — a restart that fought the park would take the GPU back
+  from the person using it. The request is recorded, `state` is `busy`, `note` says the
+  engine stays parked, and it comes up with the current settings once the hold clears. Like
+  the other controls it is answered **while parked**; parking does not gate it, because it
+  needs the store (the marker), not the engine.
+
+  `accepted` is populated by the engine's own start — the supervisor captures its `--help`
+  then, which is what a restart makes happen: `null` until the engine has first been asked,
+  then the list of names it named. `accepted_at` is when that capture was taken, and it is
+  **not** a per-restart clock (the capture is skipped while it is newer than the
+  descriptor); for what a *specific* start actually ran, read `GET /engine` →
+  `engine_args`.
+
 - **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
   it accepts and what each one means, `POST {"set":{…}}` changes them (checked
   against that list, backed up, kept across starts). This is where an engine's
@@ -159,6 +183,7 @@ surface. Measured with the engine down:
 | `POST /models/select` | **answers** | the model, `context`, `kv`, `vision` |
 | `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
 | `POST /engine/env` | **answers** | the environment the engine container receives |
+| `POST /engine/restart` | **answers** | **CHANGES STATE** — restart the engine; a no-op that says so while parked |
 | `POST /config` | **answers** | `idle_timeout`, `engine` |
 | `GET /engine/settings`, `/props`, `/metrics`, `/v1/*` | `503` | the engine's own settings and its answers: these need it **up** |
 | `POST /engine/settings` | `503` | sampling (`temperature`, `top_p`, …) is the engine's to hold |
@@ -171,19 +196,26 @@ Three things follow, and the middle one cost a careful caller a wasted probe:
   **`404` whether the engine is parked or up**. Routing happens **before** parking decides.
   It used to be relayed to the engine, so with the engine down `/engine/bidule` and
   `/nexistepas` answered the same `PAUSE` as a real route — and a careful agent concluded,
-  from that alone, that a **restart route did not exist**: true, but for a reason that also
-  covered routes that DO. The absence now reads the same in both states;
+  from that alone, that no restart route existed: then correct, since `/engine/restart` did
+  not yet exist, but for a reason that also covered routes that DID, so the reasoning was
+  only accidentally right. The absence — and now the presence — reads the same in both
+  states;
 * a known path reached with the **wrong verb** answers `405` with an `Allow` header, so
   "wrong method" is told apart from "no route" — the two a relay could never separate,
   because an engine answers `404` for both;
 * sampling is only tunable while the machine serves, so ask for it in the same breath as a
   measurement — the machine is awake precisely when somebody is measuring.
 
-And one decision worth writing down, because it looks like a gap and is not: there is
-deliberately **no `POST /engine/restart`**. Anyone on the LAN could call it in a loop and
-thrash the engine, so the route does not exist; writing an engine flag
-(`POST /engine/flags`) restarts the engine anyway, which is what the route would have been
-for.
+And one decision that has since changed, written down because it was once the opposite:
+**there is a `POST /engine/restart`**, and it is the route in this document that
+**changes state**. It was deliberately absent for a while, on the reasoning that anyone on
+the LAN could call it in a loop and thrash the engine — but the owner's own agent needs a
+deterministic restart (once per candidate setting) that does not require a human hand, and
+the trust here was never per-route anyway: the port is the boundary, not a token. The route
+reuses the mechanism `POST /engine/flags` already runs on (the supervisor's restart marker),
+starts nothing from the controller, and — because a restart needs only the store, not the
+engine — is answered while parked, where it is a no-op that reports the park. **Do not loop
+it**: nothing throttles a caller, and every accepted call restarts the engine.
 
 And one precaution that is not obvious: **do not write `engine.env` or the flags while a run
 is in flight.** A change to `engine.env` restarts the engine within seconds, and the slot is

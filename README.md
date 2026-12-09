@@ -124,6 +124,7 @@ The short version of the API:
 | `GET /host` | the machine: CPU, RAM, load, disk, and the GPU with its VRAM and driver |
 | `GET /engine` | the engine itself: its descriptor, the tuning in force, your options, and the tail of its log |
 | `GET /engine/flags` · `POST /engine/flags` · `/engine/env` | every knob the engine takes — its own launch options, the catalogue of names it accepts, and its environment |
+| `POST /engine/restart` | **changes state** — restart the engine now, through the supervisor. A no-op that says so while a human holds the GPU (parked). No body. |
 | `/engine/settings` | the engine's own settings, relayed — sampling, and the **names it answers to** |
 | `X-LLM-State` header | `free` (serve away), `busy` (a human has the GPU — back off) |
 

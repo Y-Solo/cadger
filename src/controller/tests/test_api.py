@@ -983,6 +983,137 @@ class EngineFlagRouteTests(ServerTestCase):
         self.assertTrue(data["log_tail_truncated"])
 
 
+class EngineRestartRouteTests(ServerTestCase):
+    """POST /engine/restart: the deterministic trigger the supervisor already watches.
+
+    The controller is not the engine's parent, so this starts nothing itself - it raises
+    the marker `<ctrl>/restart` the supervisor fingerprints in conf_snapshot(), the SAME
+    one POST /engine/flags raises. The engine (re)starts through its supervisor, or does
+    not, and the answer says which.
+    """
+
+    DESC = ("NAME=polystrata\nTITLE=PolyStrata\nPORT=8080\nSTORE=/data\n"
+            "MODEL_ENV=FAMILY={family} MODEL={model}\n"
+            "TUNING_ENV=CONTEXT={context} KV={kv} VISION={vision}\n")
+
+    def useState(self):
+        self.start()
+        self.write_settings("IDLE_TIMEOUT=60\nENGINE=polystrata\n")
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "polystrata.conf"), "w") as fh:
+            fh.write(self.DESC)
+        self.request("POST", "/models/select",
+                     body=json.dumps({"family": "qwen4", "model": "UD-IQ4_XS"}))
+
+    def restart(self):
+        return self.request("POST", "/engine/restart")
+
+    def write_help(self):
+        """Stand in for the supervisor's capture at start: the engine's own --help, kept."""
+        help_path = os.path.join(self.ctrl, "data", ".cadger", "polystrata.flags.txt")
+        os.makedirs(os.path.dirname(help_path), exist_ok=True)
+        with open(help_path, "w", encoding="utf-8") as fh:
+            fh.write("usage: strata-poly [--model M] [--kv q8_0]\n"
+                     "  --max-context N     the window\n"
+                     "  --vram-reserve-mib N\n")
+        return help_path
+
+    def test_the_restart_raises_the_marker_the_supervisor_watches(self):
+        self.useState()
+        marker = os.path.join(self.ctrl, "restart")
+        self.assertFalse(os.path.exists(marker), "nothing asked for a restart yet")
+        status, _, body = self.restart()
+        self.assertEqual(200, status)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertTrue(os.path.exists(marker), "the marker the supervisor fingerprints")
+        first = open(marker, encoding="utf-8").read()
+        self.restart()
+        self.assertNotEqual(first, open(marker, encoding="utf-8").read(),
+                            "and its content changes on every request, so the loop re-arms")
+
+    def test_the_answer_carries_the_accepted_catalogue(self):
+        # accepted / accepted_from / accepted_at: the same trio GET /engine/flags answers
+        # with, so a client reads, in the restart's own answer, whether the engine has been
+        # asked its options yet - the supervisor captures it while it starts the engine,
+        # which is exactly what a restart makes happen.
+        self.useState()
+        help_path = self.write_help()
+        status, _, body = self.restart()
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["accepted"],
+                         ["--kv", "--max-context", "--model", "--vram-reserve-mib"])
+        self.assertEqual(data["accepted_from"], help_path)
+        self.assertTrue(data["accepted_at"], "and the moment it was captured")
+
+    def test_accepted_is_null_until_the_engine_has_been_asked(self):
+        # Before any capture, accepted is null and accepted_at is empty - not [] and not a
+        # made-up time: a caller that cannot validate must be able to tell that it cannot.
+        # These fields are wired to the engine's start, so a restart is what populates them,
+        # and GET /engine/flags - the surface they are shared with - agrees.
+        self.useState()
+        status, _, body = self.restart()
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertIsNone(data["accepted"])
+        self.assertEqual("", data["accepted_at"])
+        _, _, body = self.request("GET", "/engine/flags")
+        self.assertIsNone(json.loads(body)["accepted"])
+        # ...and the same catalogue appears on both once the engine has been asked.
+        self.write_help()
+        self.restart()
+        _, _, body = self.request("GET", "/engine/flags")
+        self.assertIsNotNone(json.loads(body)["accepted"])
+
+    def test_a_restart_while_parked_is_a_no_op_that_reports_the_park(self):
+        # A human holds the GPU (the stop flag). The supervisor never starts while a hold
+        # is set, so the restart is a no-op - and it must NOT clear the hold: a restart that
+        # fought the park would hand the GPU back to the LLM while its owner is using it.
+        self.useState()
+        self.write_flag("stop")
+        status, headers, body = self.restart()
+        self.assertEqual(200, status)
+        self.assertEqual("busy", headers.get("X-LLM-State"))
+        data = json.loads(body)
+        self.assertEqual(data["state"], "busy")
+        self.assertIn("parked", data["note"].lower())
+        self.assertTrue(os.path.exists(os.path.join(self.ctrl, "stop")),
+                        "the hold is still there: the restart did not fight the park")
+
+    def test_a_restart_with_no_model_selected_says_nothing_will_start(self):
+        # The supervisor starts only when there is something to serve: a restart with no
+        # model is another way the engine stays down, and the answer says so rather than
+        # promising a start that cannot happen.
+        self.start()
+        self.write_settings("IDLE_TIMEOUT=60\nENGINE=polystrata\n")
+        status, headers, body = self.restart()
+        self.assertEqual(200, status)
+        self.assertEqual("free", headers.get("X-LLM-State"))
+        self.assertIn("nothing is selected", json.loads(body)["note"])
+
+    def test_a_free_restart_says_the_engine_is_asked_to_come_up(self):
+        self.useState()
+        status, headers, body = self.restart()
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["state"], "free")
+        self.assertIn("restart now", data["note"])
+
+    def test_the_route_takes_no_body(self):
+        # A bare control, like the JSON routes' empty object but with nothing to send: a
+        # POST with no body at all is a valid request.
+        self.start()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.putrequest("POST", "/engine/restart")
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(200, resp.status)
+        finally:
+            conn.close()
+
+
 class VersionTests(ServerTestCase):
     """GET /version: the running build, readable with the engine parked.
 
@@ -1049,16 +1180,20 @@ class RoutingTests(ServerTestCase):
         self.assertEqual("busy", headers.get("X-LLM-State"))
         self.assertNotIn(b"PAUSE", body)
 
-    def test_the_restart_route_is_absent_in_both_states(self):
-        # The design decision an agent's probe confirmed by accident: there is deliberately
-        # no POST /engine/restart, because anyone on the LAN could loop it (writing an engine
-        # flag restarts instead). The API now says so the same way parked or not.
+    def test_the_restart_route_exists_in_both_states(self):
+        # POST /engine/restart is in _ROUTES, so routing decides before parking does: a
+        # state-changing route that EXISTS must never be indistinguishable from an absent
+        # one, whether a human holds the GPU or not (the 4392a2e fix). It was absent once,
+        # on purpose; the owner has since decided the agent needs a deterministic trigger.
         self.start()
+        marker = os.path.join(self.ctrl, "restart")
         for parked in (False, True):
             if parked:
                 self.write_flag("stop")
             status, _, _ = self.request("POST", "/engine/restart")
-            self.assertEqual(404, status, "parked=%s" % parked)
+            self.assertEqual(200, status, "parked=%s" % parked)
+            self.assertTrue(os.path.exists(marker), "parked=%s" % parked)
+            os.remove(marker)   # measure each state on its own
 
     def test_a_known_path_with_the_wrong_verb_is_405(self):
         self.start()
@@ -1066,6 +1201,16 @@ class RoutingTests(ServerTestCase):
         self.assertEqual(405, status)
         self.assertEqual("POST", headers.get("Allow"))
         self.assertIn(b"select", body)
+
+    def test_the_restart_route_with_the_wrong_verb_is_405(self):
+        # GET is not a restart. The route exists, so the answer must tell a caller that it
+        # is the VERB that is wrong - not hide the route behind a 404 the engine would
+        # otherwise share.
+        self.start()
+        status, headers, body = self.request("GET", "/engine/restart")
+        self.assertEqual(405, status)
+        self.assertEqual("POST", headers.get("Allow"))
+        self.assertIn(b"restart", body)
 
     def test_a_relayed_route_still_pauses_while_parked(self):
         # The other half of the same rule: a path that DOES need the engine answers the
