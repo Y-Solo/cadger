@@ -122,4 +122,30 @@ PATH="$saved"
 assert_match 'FLAVOR_NVIDIA_580 FLAVOR_NVIDIA FLAVOR_DEFAULT' "$got" \
     "a 580-series driver prefers the 580 flavour"
 
+t_begin "engine_mmproj_for: the reader of the offer that names this reference"
+cat > "$CADGER_STATE_DIR/engines/reader.conf" <<'EOF'
+NAME=reader
+MODEL_COUNT=2
+MODEL_1_REF=file:Big-00001-of-00002.gguf
+MODEL_1_MMPROJ=mmproj-BF16.gguf|902822144|db3ccef7|https://example.invalid/mmproj-BF16.gguf
+MODEL_1_PART_1=Big-00001-of-00002.gguf|10|aa
+MODEL_2_REF=qwen36/UD-Q3_K_M
+EOF
+assert_contains "$(engine_mmproj_for reader 'file:Big-00001-of-00002.gguf')" "mmproj-BF16.gguf" \
+    "the offer that declares a reader answers with it"
+assert_eq '' "$(engine_mmproj_for reader 'qwen36/UD-Q3_K_M')" \
+    "an offer that declares none answers nothing (a text-only model)"
+assert_eq '' "$(engine_mmproj_for reader 'file:unknown.gguf')" \
+    "a reference no offer names answers nothing"
+assert_eq '' "$(engine_mmproj_for nosuch 'file:Big-00001-of-00002.gguf')" \
+    "an engine with no descriptor answers nothing"
+
+t_begin "spec_field reads the NAME|BYTES|SHA|URL line an offer describes a file with"
+spec='mmproj-BF16.gguf|902822144|db3ccef727|https://example.invalid/mmproj-BF16.gguf'
+assert_eq 'mmproj-BF16.gguf' "$(spec_field "$spec" NAME)"  "name"
+assert_eq '902822144'        "$(spec_field "$spec" BYTES)" "bytes"
+assert_eq 'db3ccef727'       "$(spec_field "$spec" SHA)"   "sha"
+assert_eq 'https://example.invalid/mmproj-BF16.gguf' "$(spec_field "$spec" URL)" \
+    "url - the whole rest, slashes and all"
+
 t_summary

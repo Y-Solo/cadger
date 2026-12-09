@@ -127,6 +127,10 @@ source).
 - `MODEL_ENV_LOCAL` — how a fetched `.gguf` becomes the engine's variable
   (e.g. `LLAMA_ARG_MODEL={path}`).
 - `DEFAULT_MODEL` — what a fresh install falls back to when it downloaded no model.
+- `MODEL_n_MMPROJ` — the picture reader an offer needs to read images, in the same
+  `NAME|BYTES|SHA256|URL` shape as a `PART`: the engine loads it BESIDE the model and
+  looks for that exact name in the shared folder, so cadger fetches it under the
+  descriptor's name and never renames it. An offer without it is a text-only model.
 
 **Environment and runtime:**
 - `TUNING_ENV` — the descriptor-visible knobs (`{context}`, `{kv}`, `{vision}`).

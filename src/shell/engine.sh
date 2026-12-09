@@ -68,6 +68,47 @@ engine_built_get() {  # engine_built_get NAME KEY — what a source-built engine
     sed -n "s/^$2=//p" "$f" | tail -1
 }
 
+# engine_mmproj_for ENGINE REF — the picture reader this engine expects for the model REF
+# names, as the descriptor declares it ('NAME|BYTES|SHA256|URL'), or nothing.
+#
+# The descriptor is where an offer says it reads pictures, so it is also where the reader
+# comes from. Its file name is not cadger's to choose: the engine looks for its own name in
+# the shared folder, refuses to start when it is told to use pictures and cannot find it,
+# and a reader fetched under another name is a reader the engine will never see (that is
+# exactly how a vision attempt ended in a start loop). An offer that matches REF but
+# declares no reader answers nothing, which is the honest answer for a text-only model.
+engine_mmproj_for() {  # engine_mmproj_for ENGINE REF
+    local engine="$1" want="$2" n ref
+    n=1
+    while :; do
+        ref="$(engine_get "$engine" "MODEL_${n}_REF")"
+        [ -n "$ref" ] || return 0
+        if [ "$ref" = "$want" ]; then
+            engine_get "$engine" "MODEL_${n}_MMPROJ"
+            return 0
+        fi
+        n=$((n + 1))
+    done
+}
+
+# spec_field SPEC NAME|BYTES|SHA|URL - one field of a descriptor's file line.
+#
+# The descriptor describes a file as 'NAME|BYTES|SHA256|URL', and uses that shape for
+# both halves of an offer: its shards (MODEL_n_PART_k) and its picture reader
+# (MODEL_n_MMPROJ). One reader, so the two places that must read it - the installer
+# fetching it and the CLI fetching it later - cannot drift apart in what they think a
+# field is.
+spec_field() {  # spec_field SPEC NAME|BYTES|SHA|URL
+    local rest="$1" want="$2"
+    case "$want" in NAME) printf '%s' "${rest%%|*}" ; return 0 ;; esac
+    rest="${rest#*|}"
+    case "$want" in BYTES) printf '%s' "${rest%%|*}" ; return 0 ;; esac
+    rest="${rest#*|}"
+    case "$want" in SHA) printf '%s' "${rest%%|*}" ; return 0 ;; esac
+    rest="${rest#*|}"
+    case "$want" in URL) printf '%s' "$rest" ; return 0 ;; esac
+}
+
 # --- which image -----------------------------------------------
 # The engine's resolved, PINNED image for this machine ("" when it must be
 # built). A flavor tag alone is rebuilt by upstream; the digest is what makes

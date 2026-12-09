@@ -16,6 +16,9 @@ GPU_DRIVER=""             # filled by installer_detect_gpu, used by installer_en
 IDLE_TIMEOUT_ARG=""
 MODEL_CHOICE_ARG=""      # --download-model / --no-download-model, when asked that way
 MODEL_CHOICE=no          # what the question (or the flags) decided
+VISION_CHOICE_ARG=""     # --download-vision / --no-download-vision, when asked that way
+VISION_CHOICE=no         # whether the picture reader is downloaded, and VISION set
+VISION_OFFER=""          # the offer whose reader that is (a model that reads pictures)
 DRY_RUN=0
 
 installer_usage() {
@@ -36,6 +39,9 @@ Options:
   --download-model        download the model this engine suggests, no question
                           (a large file: ~17 Go for the shipped suggestion)
   --no-download-model     never ask about the model (the default when --yes)
+  --download-vision       download the picture reader too, no question (the model only
+                          reads images with it; ~0.9 Go for the shipped suggestion)
+  --no-download-vision    never ask about the picture reader
   --no-wol                do not configure Wake-on-LAN
   --yes                   unattended: never ask a question
   --dry-run               detect everything, change nothing
@@ -62,6 +68,8 @@ installer_parse_args() {
             --poweroff-backend=*) POWEROFF_BACKEND="${1#*=}"; shift ;;
             --download-model)    MODEL_CHOICE_ARG=yes; shift ;;
             --no-download-model) MODEL_CHOICE_ARG=no; shift ;;
+            --download-vision)    VISION_CHOICE_ARG=yes; shift ;;
+            --no-download-vision) VISION_CHOICE_ARG=no; shift ;;
             --no-wol)         USE_WOL=no; shift ;;
             --yes|-y)         ANSWER_ALL=1; shift ;;
             --dry-run)        DRY_RUN=1; shift ;;
@@ -76,6 +84,10 @@ installer_parse_args() {
     case "${MODEL_CHOICE_ARG:-}" in
         ''|yes|no) : ;;
         *) cadger_die "--download-model/--no-download-model take no value" ;;
+    esac
+    case "${VISION_CHOICE_ARG:-}" in
+        ''|yes|no) : ;;
+        *) cadger_die "--download-vision/--no-download-vision take no value" ;;
     esac
     case "${POWEROFF_BACKEND:-auto}" in
         auto|none) : ;;
@@ -114,7 +126,8 @@ installer_intro() {
    1. Look at this machine (podman, GPU, driver, network) and say what is missing
    2. Create a small dedicated service account named "llm"
    3. Install two container services that run as that account - isolated
-   4. Offer to download a model for you (optional, and it can be skipped)
+   4. Offer to download a model for you (optional, and it can be skipped) - and the
+      picture reader that lets it read images, when the model you ticked can
    5. Leave you a tiny helper so you can pick models later, with no root
    6. Print a ready-to-paste prompt for the agent on your always-on machine
 
@@ -129,7 +142,9 @@ installer_intro() {
   so usually no extra file is created. Uninstalling puts all of it back.
 
   It asks three things: which engine the AI runs, after how long of inactivity
-  the PC should power itself off, and whether to download a model now. All of
+  the PC should power itself off, and whether to download a model now - plus a
+  fourth when that model can read images: whether to fetch its picture reader
+  too (a second file, BESIDE the model, and reading images needs it). All of
   them can be changed later, without root.
 TXT
     printf '\n'
@@ -205,7 +220,11 @@ installer_main() {
 
     if [ "$DRY_RUN" = 1 ]; then
         if [ -n "$(installer_suggestion SUGGEST_FILE)" ]; then
-            log_step "model: the install would offer to download $(installer_suggestion SUGGEST_FILE) ($(installer_human_size "$(installer_suggestion SUGGEST_SIZE)") from $(installer_url_host "$(installer_suggestion SUGGEST_URL)")) — --download-model to skip the question"
+            log_step "model: the install would offer to download $(installer_suggestion SUGGEST_FILE) ($(installer_human_size "$(installer_suggestion SUGGEST_SIZE)")) from $(installer_url_host "$(installer_suggestion SUGGEST_URL)") — --download-model to skip the question"
+        fi
+        local _mmproj; _mmproj="$(installer_offer_mmproj 1)"
+        if [ -n "$_mmproj" ]; then
+            log_step "vision: and its picture reader $(spec_field "$_mmproj" NAME) ($(installer_human_size "$(spec_field "$_mmproj" BYTES)")) — --download-vision to answer without asking"
         fi
         log_step "Dry run: nothing was changed."
         installer_print_prompt
@@ -228,6 +247,9 @@ installer_main() {
     installer_ensure_account
     installer_ask_timeout
     installer_ask_model
+    # The reader, asked after the model because it belongs to the model just ticked: an
+    # offer that says it reads pictures declares the file that makes it true.
+    installer_ask_vision
     installer_ensure_state
     # Now that the account AND the state directory exist, the CDI specification can
     # be written where podman rootless will look for it.
@@ -242,6 +264,9 @@ installer_main() {
     # Before the services start: the engine must find the model already referenced,
     # or it would begin downloading its own default while we download this one.
     installer_fetch_model
+    # The picture reader, when this install was asked for one: it lands under the name
+    # the engine will demand, and it is only useful with the VISION that turns it on.
+    installer_fetch_vision
     # And the SELECTION is decided after those downloads, never before them: a model this
     # install fetched is what the machine serves, and the engine's own default is only the
     # fallback for an install that downloaded nothing. Written earlier - which is what the

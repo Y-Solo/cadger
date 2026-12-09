@@ -76,6 +76,12 @@ installer_offer_part() {
     printf '%s' "$v"
 }
 
+# installer_offer_mmproj INDEX - the picture reader this offer declares as
+# 'NAME|BYTES|SHA256|URL', or nothing when it declares none (a text-only model).
+installer_offer_mmproj() {
+    engine_get "$ENGINE" "MODEL_${1}_MMPROJ"
+}
+
 # installer_offer_index NAME — the index of the offer with that NAME, or nothing.
 installer_offer_index() {
     local want="$1" i n
@@ -216,6 +222,80 @@ installer_fetch_model() {
             log_ok "Model: $name is in the shared folder and is offered to clients (switch with: cadger pull $ref)"
         fi
     done
+}
+
+# installer_ask_vision - the fourth question, and only when there is something to ask.
+#
+# Asked after the model, because it is about the model that was just ticked: an offer
+# that says it reads pictures declares the reader that makes it true - a SECOND file the
+# engine loads BESIDE the model - so it is its own yes/no rather than another line in the
+# list. The same rule as the model question applies: no terminal is not a yes, and an
+# unattended install never moves a gigabyte on its own.
+installer_ask_vision() {
+    VISION_CHOICE=no
+    VISION_OFFER=""
+    [ "${MODEL_CHOICE:-no}" = yes ] || return 0
+    local i spec
+    for i in ${MODEL_CHOICES:-}; do
+        spec="$(installer_offer_mmproj "$i")"
+        [ -n "$spec" ] || continue
+        VISION_OFFER="$i"
+        break
+    done
+    [ -n "$VISION_OFFER" ] || return 0
+    case "${VISION_CHOICE_ARG:-}" in
+        yes) VISION_CHOICE=yes; return 0 ;;
+        no)  return 0 ;;
+    esac
+    if [ "${ANSWER_ALL:-0}" = 1 ]; then
+        log_step "vision: the picture reader is not downloaded (unattended install; --vision to include it)"
+        return 0
+    fi
+    if ! ui_tty_available; then
+        log_step "vision: the picture reader is not downloaded (no terminal to ask on; --vision to include it)"
+        return 0
+    fi
+    local name bytes
+    name="$(spec_field "$spec" NAME)"
+    bytes="$(spec_field "$spec" BYTES)"
+    if ui_confirm "Download the picture reader too, so this model can read images? ($name, $(installer_human_size "$bytes"))" no; then
+        VISION_CHOICE=yes
+    fi
+}
+
+# installer_fetch_vision - the reader, under the name the engine will demand it by, and
+# the setting that makes it used.
+#
+# Both halves matter, and leaving either out is how a machine ends up unable to read
+# pictures. The file without VISION is a download nobody uses; VISION without the file is
+# a start loop - the engine refuses to start when it is told to use pictures and cannot
+# find its own reader, once a second, which is what "vision will not turn on" looks like
+# from outside. The name is the descriptor's, never cadger's choice: the engine looks for
+# its own (mmproj-BF16.gguf here), and a reader fetched under another name is invisible.
+installer_fetch_vision() {
+    [ "${VISION_CHOICE:-no}" = yes ] || return 0
+    [ -n "${VISION_OFFER:-}" ] || return 0
+    local spec name bytes sha url
+    spec="$(installer_offer_mmproj "$VISION_OFFER")"
+    [ -n "$spec" ] || return 0
+    name="$(spec_field "$spec" NAME)";   bytes="$(spec_field "$spec" BYTES)"
+    sha="$(spec_field "$spec" SHA)";     url="$(spec_field "$spec" URL)"
+    log_step "Vision: $name ($(installer_human_size "$bytes"))"
+    log_step "  so this model can read images; the engine loads it BESIDE the model"
+    if [ -e "$CADGER_GGUF_DIR/$name" ]; then
+        log_ok "already fetched: $name"
+    else
+        log_step "  $name ($(installer_human_size "$bytes")) from $(installer_url_host "$url")"
+        if ! run_as_llm "$CADGER_BIN" fetch --url "$url" --name "$name" --sha256 "$sha"; then
+            log_warn "the picture reader did not finish ($name). The install is complete without it,"
+            log_warn "  and the model stays text-only: finish it later with  cadger vision on"
+            return 0
+        fi
+    fi
+    kv_set "$CADGER_MODELS_CONF" VISION yes 0664
+    # kv_set writes through mktemp AS ROOT; restore the owner 'install -o llm' gives.
+    chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_MODELS_CONF" 2>/dev/null || true
+    log_ok "Model: this one can read images (VISION=yes, and the reader is in the store)"
 }
 
 # installer_model_default — the engine's own DEFAULT_MODEL, written once the download step
