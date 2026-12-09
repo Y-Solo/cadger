@@ -795,7 +795,8 @@ class EngineFlagRouteTests(ServerTestCase):
         # start, so a caller can validate a name before writing it - the one thing a blind
         # passthrough cannot offer. While parked, this is the only way to know.
         path = self.useState()
-        help_path = os.path.join(self.ctrl, "polystrata.flags.txt")
+        help_path = os.path.join(self.ctrl, "data", ".cadger", "polystrata.flags.txt")
+        os.makedirs(os.path.dirname(help_path), exist_ok=True)
         with open(help_path, "w", encoding="utf-8") as fh:
             fh.write("usage: strata-poly [--model M] [--kv q8_0]\n"
                      "  --max-context N     the window\n"

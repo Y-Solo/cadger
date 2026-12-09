@@ -32,6 +32,7 @@ cat > "$CTRL/engines/demo.conf" <<EOF
 NAME=demo
 CMD=sh -c 'env > $CTRL/engine.env.seen; echo \$\$ > $CTRL/engine.pid; sleep 300 & echo \$! > $CTRL/helper.pid; sh -c "trap \"\" TERM; sleep 300" & echo \$! > $CTRL/stubborn.pid; wait'
 HELP_CMD=printf 'usage: demo [--alpha] [--beta N]\n  --gamma   the third one\n'
+STORE=$T/store
 EOF
 
 # Wait for a file to appear (bounded), so the test never sleeps more than needed.
@@ -246,13 +247,15 @@ wait "$SUP2_PID" 2>/dev/null
 # the first version captured the fake engine's command line with --help, and the fake engine
 # started, overwriting the files the other assertions were watching.)
 t_begin "the engine's option list is captured, where the API can serve it"
-if wait_for "$CTRL/demo.flags.txt"; then
-    t_ok "the answer was kept at demo.flags.txt"
+if wait_for "$T/store/.cadger/demo.flags.txt"; then
+    t_ok "the answer was kept in the store, where the controller reads it"
 else
-    t_fail "nothing was captured" "no demo.flags.txt appeared"
+    t_fail "nothing was captured" "no catalogue appeared in the store"
 fi
-if [ -e "$CTRL/demo.flags.txt" ]; then
-    assert_contains "$(cat "$CTRL/demo.flags.txt")" '--alpha' "and it holds what the engine named"
+if [ -e "$T/store/.cadger/demo.flags.txt" ]; then
+    assert_contains "$(cat "$T/store/.cadger/demo.flags.txt")" '--alpha' "and it holds what the engine named"
 fi
+assert_not_contains "$(cat "$CTRL/demo.flags.txt" 2>/dev/null)" '--alpha' \
+    "and NOT in the control directory, which this container mounts read-only"
 
 t_summary

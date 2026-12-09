@@ -140,7 +140,9 @@ shell line the supervisor runs, and **`HELP_CMD`** is how to ask that engine for
 option list — the supervisor captures the answer at start and the API serves it as
 `GET /engine/flags` → `accepted`, so a caller can validate an option name *before* writing
 it. It is declared rather than guessed on purpose, because a `CMD` is a shell line: one that
-ignored an appended `--help` would start the engine instead of describing it. Nothing about engines is hard-coded, so adding
+ignored an appended `--help` would start the engine instead of describing it. The answer is
+kept in the engine's **store** (`STORE`), which is the one folder both containers write —
+the engine's container mounts the control directory read-only, a property worth keeping. Nothing about engines is hard-coded, so adding
 one — Ollama, say — is dropping a file. The CLI and the supervisor read the same
 descriptor, so an engine works both in the background session and in `cadger try`.
 

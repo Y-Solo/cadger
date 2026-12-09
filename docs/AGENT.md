@@ -68,7 +68,11 @@ inbound.
   writing while the engine is parked cannot ask it anything). `accepted` is **null** until
   the engine has been asked, and that is not the same as `[]`: null means "cannot validate",
   and a caller that treats it as "no options" would be guessing. `accepted_at` says when the
-  answer was taken.
+  answer was taken, and `accepted_from` says where it is kept — in the engine's **store**
+  (`STORE`), not in the control directory, because the engine's container mounts the control
+  directory read-only on purpose (that is what stops a broken engine from editing what cadger
+  believes). A descriptor that names no store, or no way to ask, gets no catalogue at all:
+  `null`, honestly, rather than a guess.
 
 - **`POST /engine/flags`** with `{"set":["--option","value"]}` and/or
   `{"clear":["--option"]}` — writes those options into the store the engine keeps as
@@ -90,23 +94,12 @@ inbound.
   controller re-reads it within seconds, so nothing restarts. `engine` must be an installed
   descriptor — a machine told to run one it does not have is a start that cannot work,
   which the caller would never see. Two keys are refused **with their reason**: the API port
-  and how it authenticates, because the engine's container fixes both — a value accepted here
-  would be a promise this machine does not keep. And there is deliberately **no client list
-  to widen**: this port answers everything that can reach it, and it keeps no credential at
-  all. That is the boundary, chosen with open eyes (docs/ARCHITECTURE.md records the outage
-  that removed the allowlist cadger used to have), and a caller who needs a narrower one puts
-  a firewall rule or a tunnel in front of the port rather than a setting inside it.
+  (the engine's container fixes it too) and the client list, which *is* the trust boundary —
+  a caller able to widen it could open this machine to anything that can reach it.
 
 - **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
   it accepts and what each one means, `POST {"set":{…}}` changes them (checked
-  against that list, backed up, kept across starts). They are **defaults, not policy**: an
-  engine applies one to a request that brings none, and a request carrying its own
-  `temperature`/`top_p`/`min_p` wins over it. A caller that wants a value for *one* job sends
-  it with that job; setting the default here changes every client's fallback instead. (This
-  is not a guess: the engine's own source has `sampling = {**defaults, **req_values}`, and
-  describes each setting as "default X for requests that send none". Its repetition-loop
-  recovery raises temperature/presence_penalty on a repeated reply and never touches a
-  client's `top_p`/`top_k`.) This is where an engine's
+  against that list, backed up, kept across starts). This is where an engine's
   particularities live — **including the names it answers to**: set `aliases` and the
   model appears in `/v1/models` under that name *as well as* its own, so the
   dropdown on your always-on machine can say `Qwen4 35B` instead of a quantisation

@@ -32,13 +32,28 @@ CHILD=""     # the engine's PID, empty when it is not running
 # declared command is one that does not exit on its own. Asked once (again only if the
 # descriptor is newer than the answer), so it costs a second on the first start and nothing
 # after that.
-flags_help_path() { printf '%s/%s.flags.txt' "$CADGER_CTRL" "$ENGINE"; }
+# Where the engine's own --help answer is kept: in the STORE, not in the control
+# directory. That is forced by the isolation rather than chosen for tidiness - this
+# container mounts the control directory READ-ONLY on purpose (it is what stops a broken
+# engine from rewriting what cadger believes), and the store is the one folder both
+# containers write. The failure was silent: a redirect that cannot open its file never
+# runs the command at all, so the capture "ran" and reported that the engine said nothing.
+flags_help_path() { printf '%s/.cadger/%s.flags.txt' "${1%/}" "$ENGINE"; }
 
 capture_flags() {
-    CF_PATH="$(flags_help_path)"
-    CF_DESC="$CADGER_ENGINES_DIR/$ENGINE.conf"
     CF_HELP="$(desc "$ENGINE" HELP_CMD)"
-    [ -n "$CF_HELP" ] || return 0
+    CF_STORE="$(desc "$ENGINE" STORE)"
+    # Two things must be DECLARED for a catalogue to exist at all: how to ask, and a place
+    # to put the answer that the controller can read. Neither is guessed; a descriptor
+    # naming neither gets no capture, and the route answers "never asked" rather than
+    # inventing a list.
+    [ -n "$CF_HELP" ] && [ -n "$CF_STORE" ] || return 0
+    CF_PATH="$(flags_help_path "$CF_STORE")"
+    CF_DESC="$CADGER_ENGINES_DIR/$ENGINE.conf"
+    if ! mkdir -p "${CF_STORE%/}/.cadger" 2>/dev/null; then
+        cadger_warn "cannot keep the engine's option list in ${CF_STORE%/}/.cadger - leaving it unknown"
+        return 0
+    fi
     if [ -s "$CF_PATH" ] && [ "$CF_PATH" -nt "$CF_DESC" ]; then
         cadger_log "the engine's options are already known: $CF_PATH"
         return 0

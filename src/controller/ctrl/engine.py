@@ -90,8 +90,22 @@ def refusal(key, value, desc):
 
 
 def flags_help_path(config, engine):
-    """Where the supervisor leaves the engine's own --help, once it has asked."""
-    return os.path.join(config.ctrl_dir, "%s.flags.txt" % engine)
+    """Where the supervisor leaves the engine's own --help, once it has asked.
+
+    In the STORE, not in the control directory, and that is forced rather than tidy: the
+    engine's container mounts the control directory READ-ONLY - a property worth keeping,
+    since it is what stops a broken engine from editing what cadger believes - while the
+    store is the one folder both containers write. Writing it where the supervisor cannot
+    was not a loud mistake either: a redirect that cannot open its file never runs the
+    command, so the capture reported that the engine had named nothing.
+
+    A descriptor declaring no STORE gets no path, and accepted_flags() then answers None -
+    the same honest "never asked" as an engine that never answered.
+    """
+    store = (descriptor(config, engine).get("STORE") or "").strip().rstrip("/")
+    if not store:
+        return ""
+    return host_path(config, engine, "%s/.cadger/%s.flags.txt" % (store, engine))
 
 
 def accepted_flags(path):
