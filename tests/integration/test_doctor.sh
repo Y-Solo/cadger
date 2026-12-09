@@ -222,6 +222,19 @@ out="$(DRY_RUN=0 doctor_fix 2>&1)"
 assert_not_contains "$out" 'mode 2770 restored' "nothing is changed when nothing is wrong"
 assert_contains "$out" 'nothing needed a repair' "and the summary says exactly that"
 
+# --- a dry run must not cross the sudo boundary -------------------------------------
+# exec_admin re-execs through sudo, which resets the environment: DRY_RUN would not
+# survive the crossing, so '--fix' would perform the very repairs a dry run promised to
+# only describe. doctor_fix must stop AT the helper boundary when DRY_RUN=1, and only then.
+t_begin "a dry run of --fix never reaches the helper"
+doctor_have_root() { return 1; }                 # this shell is not root
+exec_admin() { printf 'REACHED_EXEC_ADMIN %s\n' "$*"; }   # the crossing, recorded
+out="$(DRY_RUN=1 doctor_fix 2>&1)"
+assert_not_contains "$out" 'REACHED_EXEC_ADMIN' "the helper is not reached under a dry run"
+assert_contains "$out" 'dry-run' "it says what it would have handed over instead"
+out="$(DRY_RUN=0 doctor_fix 2>&1)"
+assert_contains "$out" 'REACHED_EXEC_ADMIN' "without DRY_RUN it does hand over to the helper"
+
 # --- 'recent' must be bounded, and must say what it is ------------------------------
 # The section asked journalctl for the last 200 lines with no time bound. On an idle machine
 # the tail of the journal is days old, so the section was labelling stale lines 'recent' -

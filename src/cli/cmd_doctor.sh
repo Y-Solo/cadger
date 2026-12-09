@@ -33,6 +33,14 @@ doctor_fix() {
     log_step "Repairs"
 
     if ! doctor_have_root; then
+        # A DRY_RUN must not reach the helper: exec_admin re-execs through sudo, which
+        # resets the environment, so DRY_RUN would not survive the crossing and the
+        # "repairs" would be performed for real under a flag that promised otherwise.
+        # So a dry run says what it WOULD hand over and stops here.
+        if [ "${DRY_RUN:-0}" = 1 ]; then
+            log_info "[dry-run] would re-run the repairs through the helper (sudo cadger-admin doctor --fix)"
+            return 0
+        fi
         log_info "the repairs need root — re-running them through the helper"
         exec_admin doctor --fix
     fi
