@@ -92,7 +92,7 @@ class ProxySaysItOnceTests(ServerTestCase):
         self.start()
         with self.assertLogs("ctrl.proxy", level="WARNING") as caught:
             for _ in range(5):
-                status, _, _ = self.request("GET", "/boom")
+                status, _, _ = self.request("GET", "/v1/boom")
                 self.assertEqual(503, status)
             status, _, _ = self.request("GET", "/v1/models")
             self.assertEqual(200, status)

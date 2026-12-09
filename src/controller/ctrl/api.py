@@ -24,6 +24,40 @@ log = logging.getLogger("ctrl.api")
 
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
+# Every route the controller answers ITSELF, mapped to the methods it answers. A path here
+# with a verb it does not list is a 405 - "the route exists, this verb is wrong" - which a
+# relay could never show, because the engine answers 404 for both. getattr() on the name
+# keeps one spelling per route: the table IS the route list, so it cannot drift from it.
+_ROUTES = {
+    "/health":          {"GET": "_health"},
+    "/models":          {"GET": "_models"},
+    "/config":          {"GET": "_config", "POST": "_set_config"},
+    "/engine":          {"GET": "_engine"},
+    "/host":            {"GET": "_host"},
+    "/engine/env":      {"POST": "_set_engine_env"},
+    "/engine/flags":    {"GET": "_engine_flags", "POST": "_set_engine_flags"},
+    "/engine/settings": {"GET": "_engine_settings", "POST": "_engine_settings"},
+    "/models/select":   {"POST": "_select_model"},
+}
+
+# What the controller RELAYS to the engine, and NOTHING else. A path that is neither an own
+# route nor one of these is ABSENT from this API: answered 404 whether the engine is parked
+# or up, so a 503 always means "this route exists and needs the engine" and never swallows an
+# absence. Before this, EVERY unknown path was relayed, so while parked /engine/bidule,
+# /nexistepas and /engine/restart all answered the same 503 PAUSE as a real relayed route -
+# and a competent external agent concluded, from that alone, that a restart route did not
+# exist: true, but for a reason that also covered routes that DID, so the reasoning was only
+# accidentally right. The set is the documented relayed surface (docs/AGENT.md): the
+# OpenAI-compatible API, and the engine's own view of itself. /engine/settings is relayed
+# from its own handler above, where the name collision with cadger's /config is resolved.
+_RELAY_EXACT = frozenset({"/v1", "/props", "/metrics"})
+_RELAY_PREFIXES = ("/v1/",)
+
+
+def _relayed(path):
+    """Is this path one the controller hands to the engine?"""
+    return path in _RELAY_EXACT or any(path.startswith(p) for p in _RELAY_PREFIXES)
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -39,8 +73,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.ctx
 
     # --- error path ---------------------------------------------------------
-    def send_error(self, code, message=None, explain=None):
-        # Overridden so even a framework parse error carries X-LLM-State.
+    def send_error(self, code, message=None, explain=None, headers=None):
+        # Overridden so even a framework parse error carries X-LLM-State. `headers` lets a
+        # 405 carry its Allow without a second, hand-rolled sender to fall out of step with
+        # this one.
         try:
             short = self.responses[code][0]
         except (KeyError, TypeError):
@@ -49,6 +85,8 @@ class Handler(BaseHTTPRequestHandler):
         body = ("%d %s\n" % (code, text)).encode("utf-8", "replace")
         self.send_response(code, text)
         self.send_header("X-LLM-State", self.ctx.llm_state())
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
@@ -634,33 +672,24 @@ class Handler(BaseHTTPRequestHandler):
     # --- dispatch -----------------------------------------------------------
     def _dispatch(self, method):
         path = urlsplit(self.path).path
-        normalized = path.rstrip("/") or "/"
-        if method == "GET" and (path == "/health" or path.startswith("/health/")):
-            return self._health()
-        if method == "GET" and normalized == "/models":
-            return self._models()
-        if method == "GET" and normalized == "/config":
-            return self._config()
-        if method == "POST" and normalized == "/config":
-            return self._set_config()
-        if method == "GET" and normalized == "/engine":
-            return self._engine()
-        if method == "GET" and normalized == "/host":
-            return self._host()
-        if method == "POST" and normalized == "/engine/env":
-            return self._set_engine_env()
-        if method == "GET" and normalized == "/engine/flags":
-            return self._engine_flags()
-        if method == "POST" and normalized == "/engine/flags":
-            return self._set_engine_flags()
-        # The engine answers /config for ITS settings; cadger answers /config for its own
-        # four (idle_timeout, engine, proxy_port, auth). Two /configs is one too many, so
-        # the engine's is reached under /engine/.
-        if method in ("GET", "POST") and normalized == "/engine/settings":
-            return self._engine_settings()
-        if method == "POST" and normalized == "/models/select":
-            return self._select_model()
-        return proxy.forward(self, self.ctx)
+        # One spelling per route: a trailing slash and nothing else is the same path, so
+        # /models/ and /models are the same route and the table needs them once.
+        key = path.rstrip("/") or "/"
+        routes = _ROUTES.get(key)
+        if routes is None:
+            # Neither an own route nor a relayed one: the path does not exist on this API,
+            # and it says so whether the engine is up or parked. This is the ordering that
+            # matters - a parking decision taken BEFORE routing turned an absence into a
+            # 503, indistinguishable from "this route needs the engine".
+            if _relayed(key):
+                return proxy.forward(self, self.ctx)
+            return self.send_error(404, "no route %s on this API" % key)
+        handler = routes.get(method)
+        if handler is None:
+            allow = ", ".join(sorted(routes))
+            return self.send_error(405, "%s answers %s" % (key, allow),
+                                   headers={"Allow": allow})
+        return getattr(self, handler)()
 
     def do_GET(self):
         self._dispatch("GET")

@@ -36,12 +36,15 @@ class _Upstream(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.startswith("/stream"):
+        # Under /v1/, the one prefix the controller relays: anything else is answered 404
+        # by the controller before a relay is ever attempted, so a relay test must live
+        # on the relayed surface.
+        if self.path.startswith("/v1/stream"):
             self._stream()
-        elif self.path.startswith("/nobody"):
+        elif self.path.startswith("/v1/nobody"):
             self.send_response(204)
             self.end_headers()
-        elif self.path.startswith("/boom"):
+        elif self.path.startswith("/v1/boom"):
             self.close_connection = True
             self.wfile.write(b"")   # drop without a response
         else:

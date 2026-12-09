@@ -386,7 +386,7 @@ class ProxyTests(ServerTestCase):
         self.start()
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            conn.request("GET", "/stream")
+            conn.request("GET", "/v1/stream")
             resp = conn.getresponse()
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.getheader("X-LLM-State"), "free")
@@ -421,7 +421,7 @@ class ProxyTests(ServerTestCase):
         chunk a moment before the worker leaves its 'finally', and that is not a leak.
         """
         self.start()
-        status, _, _ = self.request("GET", "/stream")
+        status, _, _ = self.request("GET", "/v1/stream")
         self.assertEqual(status, 200)
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and self.ctx.idle.inflight():
@@ -430,14 +430,14 @@ class ProxyTests(ServerTestCase):
 
     def test_no_body_status_has_no_transfer_encoding(self):
         self.start()
-        status, headers, body = self.request("GET", "/nobody")
+        status, headers, body = self.request("GET", "/v1/nobody")
         self.assertEqual(status, 204)
         self.assertNotIn("Transfer-Encoding", headers)
         self.assertEqual(body, b"")
 
     def test_upstream_down_is_503(self):
         self.start()
-        status, headers, _ = self.request("GET", "/boom")
+        status, headers, _ = self.request("GET", "/v1/boom")
         self.assertEqual(status, 503)
         self.assertEqual(headers.get("X-LLM-State"), "free")
 
@@ -466,7 +466,7 @@ class PauseIsNotFailureTests(ServerTestCase):
 
     def test_an_engine_that_is_not_answering_is_not_dressed_up_as_a_pause(self):
         self.start()          # no flag: the state is FREE, and the upstream refuses
-        status, headers, body = self.request("GET", "/boom")
+        status, headers, body = self.request("GET", "/v1/boom")
         self.assertEqual(503, status)
         self.assertEqual("free", headers.get("X-LLM-State"))
         payload = json.loads(body)
@@ -700,6 +700,11 @@ class EngineRouteTests(ServerTestCase):
         self.assertEqual(data["descriptor"]["MODEL_ENV"], "FAMILY={family} MODEL={model}")
         self.assertEqual(data["tuning"]["context"], "262144")
         self.assertEqual(data["env"], {})
+        # env_from_descriptor is the half of the engine's environment that comes from the
+        # descriptor: the tuning travels here, so a caller can SEE it reach the engine
+        # rather than having to trust that the supervisor renders TUNING_ENV.
+        self.assertEqual(data["env_from_descriptor"]["CONTEXT"], "262144")
+        self.assertEqual(data["env_from_descriptor"]["MODEL"], "UD-IQ4_XS")
 
     def test_a_caller_can_write_the_engine_env(self):
         self.useState()
@@ -960,9 +965,76 @@ class EngineFlagRouteTests(ServerTestCase):
         with open(log, "w", encoding="utf-8") as fh:
             fh.write("strata-poly: ERROR unknown option --nonsense\nkey sk-live\n")
         _, _, body = self.request("GET", "/engine")
-        tail = json.loads(body)["log_tail"]
-        self.assertIn("unknown option", tail)
-        self.assertNotIn("sk-live", tail)
+        data = json.loads(body)
+        self.assertIn("unknown option", data["log_tail"])
+        self.assertNotIn("sk-live", data["log_tail"])
+        self.assertFalse(data["log_tail_truncated"], "a two-line log is the whole log")
+
+    def test_a_long_log_tail_says_that_it_was_cut(self):
+        # A tail that does not announce its own cut hides the error it was fetched for:
+        # the cap is deliberate, so it is SAID, not silently raised.
+        self.useState()
+        log = os.path.join(self.ctrl, "data", "polystrata-src", "terminal", "m.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write("\n".join("line %d" % n for n in range(200)) + "\n")
+        _, _, body = self.request("GET", "/engine")
+        data = json.loads(body)
+        self.assertEqual(40, len(data["log_tail"].splitlines()))
+        self.assertTrue(data["log_tail_truncated"])
+
+
+class RoutingTests(ServerTestCase):
+    """Routing happens BEFORE parking decides.
+
+    A 404 means the route is ABSENT whether the engine is parked or up, and a 405 means it
+    exists with another verb. This is the ordering a competent external agent found missing:
+    while parked, every unknown path answered the same 503 PAUSE as a real relayed route, so
+    it concluded - correctly, but for a reason that also covered routes that DO exist - that
+    no restart route existed. A 503 must now mean exactly one thing: the route exists and
+    needs the engine.
+    """
+
+    def test_an_unknown_route_is_404_while_free(self):
+        self.start()
+        status, headers, body = self.request("GET", "/nexistepas")
+        self.assertEqual(404, status)
+        self.assertEqual("free", headers.get("X-LLM-State"))
+        self.assertNotIn(b"PAUSE", body)
+
+    def test_an_unknown_route_is_still_404_while_parked(self):
+        self.start()
+        self.write_flag("stop")
+        status, headers, body = self.request("GET", "/nexistepas")
+        self.assertEqual(404, status, "a parked engine must not turn an absence into a pause")
+        self.assertEqual("busy", headers.get("X-LLM-State"))
+        self.assertNotIn(b"PAUSE", body)
+
+    def test_the_restart_route_is_absent_in_both_states(self):
+        # The design decision an agent's probe confirmed by accident: there is deliberately
+        # no POST /engine/restart, because anyone on the LAN could loop it (writing an engine
+        # flag restarts instead). The API now says so the same way parked or not.
+        self.start()
+        for parked in (False, True):
+            if parked:
+                self.write_flag("stop")
+            status, _, _ = self.request("POST", "/engine/restart")
+            self.assertEqual(404, status, "parked=%s" % parked)
+
+    def test_a_known_path_with_the_wrong_verb_is_405(self):
+        self.start()
+        status, headers, body = self.request("GET", "/models/select")
+        self.assertEqual(405, status)
+        self.assertEqual("POST", headers.get("Allow"))
+        self.assertIn(b"select", body)
+
+    def test_a_relayed_route_still_pauses_while_parked(self):
+        # The other half of the same rule: a path that DOES need the engine answers the
+        # pause. 503 is now the one signal that the route is real and the engine is gone.
+        self.start()
+        self.write_flag("stop")
+        status, _, body = self.request("GET", "/v1/models")
+        self.assertEqual(503, status)
+        self.assertIn(b"PAUSE", body)
 
 
 if __name__ == "__main__":

@@ -50,10 +50,13 @@ LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(l
    not — a `413` for a body too large cannot keep the machine alive.
 3. `GET /health` is answered directly (no timer rearm), and so is the control API:
    `GET|POST /config`, `POST /models/select`, `GET /models`, `GET|POST /engine/flags`,
-   `POST /engine/env`, `GET /engine`, `GET /host`. `/engine/settings` is relayed on purpose
-   (it is the engine's own view of itself). Everything else is relayed as well - a path this
-   API does not know reaches the engine, which is why a 503 proves nothing about whether a
-   route exists.
+   `POST /engine/env`, `GET /engine`, `GET /host`. Everything else is **routed before** any
+   parking decision: `/v1/*`, `/props`, `/metrics` and `/engine/settings` are relayed (so a
+   parked engine answers them `503`), a known path with the wrong verb is `405`, and a path
+   outside both sets is answered `404` in both states. This ordering is why a `503` now
+   means "this route exists and needs the engine" and nothing else — relaying EVERY unknown
+   path made an absent route and a parked one indistinguishable, the trap a remote agent
+   fell into.
 4. For a relay, the controller strips hop-by-hop headers, adds its upstream
    `Authorization` if configured, and opens a loopback connection to the engine
    (`127.0.0.1:8080`). It then **re-frames** the response as HTTP/1.1 chunked

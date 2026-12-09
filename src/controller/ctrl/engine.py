@@ -154,6 +154,8 @@ def surface(config, engine, models_cfg):
             generated = generated_args(record)
         except (OSError, ValueError):
             stored = []
+    user_env = read_kv(config.engine_env_path)
+    tail, tail_truncated = log_tail(config, engine, models_cfg)
     return {
         "engine": engine,
         "descriptor": {k: desc[k] for k in _HEADLINE if k in desc},
@@ -164,7 +166,15 @@ def surface(config, engine, models_cfg):
         # Which of those the descriptor actually HANDS the engine: a caller that sets one
         # this says False for, and is not told, is the bug this whole area exists for.
         "tuning_forwarded": tuning_forwarded(desc),
-        "env": read_kv(config.engine_env_path),
+        "env": user_env,
+        # The other half of the engine's environment: what the descriptor's own MODEL_ENV
+        # / TUNING_ENV / DEFAULT_ENV / ENV_STORE render to. `env` above is only engine.env,
+        # the file a caller may write, and the TUNING reaches the engine through THIS half,
+        # not through that one - a caller that read `tuning.vision: "yes"`, then saw no
+        # VISION in `env`, concluded the picture reader was never injected, which is false.
+        # Read this with `tuning_forwarded` and the value that reaches the engine is
+        # visible rather than trusted.
+        "env_from_descriptor": descriptor_env(desc, models_cfg, user_env),
         # The options a person set on this model, in the engine's own store. This is the
         # rest of the engine's surface: everything its descriptor and models.conf do not
         # carry travels here (POST /engine/flags).
@@ -179,7 +189,11 @@ def surface(config, engine, models_cfg):
         "engine_args_from": run_config,
         "flags_path": run_config,
         # Why the last start went the way it did. Empty when there is nothing to read.
-        "log_tail": log_tail(config, engine, models_cfg),
+        # log_tail_truncated says the log holds more than this tail shows, so a caller
+        # is told about the cut: an unannounced one hides the very error it was fetched
+        # for, which is the same family of fault as every other claim here.
+        "log_tail": tail,
+        "log_tail_truncated": tail_truncated,
         "paths": {"descriptor": os.path.join(config.engines_dir, "%s.conf" % engine),
                   "env": config.engine_env_path},
     }
@@ -347,6 +361,62 @@ def tuning_forwarded(desc):
     """
     tuning = desc.get("TUNING_ENV") or ""
     return {key: ("{%s}" % key) in tuning for key in ("context", "kv", "vision")}
+
+
+def render_env(text, desc, models_cfg):
+    """A descriptor environment line with its {placeholders} filled, as the supervisor
+    fills them (src/supervisor/lib/render.sh).
+
+    Only the tokens a descriptor's *ENV keys actually use are substituted here: the model
+    and where it lives, the tuning, the store and the shared GGUF folder. {port}, {flavor},
+    {cuda_arch}, {engine_ref} and {commit} are CMD and settings tokens, not environment
+    ones - a descriptor that spelled one in an ENV line would show it standing rather than
+    replaced with a value this cannot know.
+    """
+    ref = str(models_cfg.get("REF", ""))
+    name = ref[len("file:"):] if ref.startswith("file:") else ""
+    store = (desc.get("STORE") or "").strip().rstrip("/")
+    values = {
+        "ref": ref,
+        "family": models_cfg.get("FAMILY", ""),
+        "model": models_cfg.get("MODEL", ""),
+        "name": name,
+        "path": "%s/gguf/%s" % (store, name) if name and store else "",
+        "context": models_cfg.get("CONTEXT", ""),
+        "kv": models_cfg.get("KV", ""),
+        "vision": models_cfg.get("VISION", ""),
+        "store": store,
+        "gguf": desc.get("SHARED_GGUF", ""),
+    }
+    for key, value in values.items():
+        text = text.replace("{%s}" % key, str(value))
+    return text
+
+
+def descriptor_env(desc, models_cfg, user_env):
+    """The environment the DESCRIPTOR hands the engine, rendered from models.conf.
+
+    The engine's process gets two environments folded into one: this, from the
+    descriptor's MODEL_ENV (or MODEL_ENV_LOCAL for a fetched .gguf), TUNING_ENV,
+    DEFAULT_ENV and ENV_STORE; and engine.env (the `env` field). engine.env WINS where
+    both name a key, so a key it already sets is left out here - exactly as the
+    supervisor drops the descriptor's copy of it (src/supervisor/lib/env.sh, build_env).
+
+    This exists so the tuning can be SEEN reaching the engine. models.conf's `vision` and
+    the descriptor's `tuning_forwarded` are two halves of a claim, and the third - the
+    rendered value - was invisible, so a caller had to trust the supervisor to connect
+    them. A descriptor that carries no {kv}, say, simply renders none here, truthfully.
+    """
+    model_key = ("MODEL_ENV_LOCAL" if str(models_cfg.get("REF", "")).startswith("file:")
+                 else "MODEL_ENV")
+    out = {}
+    for key in (model_key, "TUNING_ENV", "DEFAULT_ENV", "ENV_STORE"):
+        for pair in render_env(desc.get(key) or "", desc, models_cfg).split():
+            name, sep, value = pair.partition("=")
+            name = name.strip()
+            if sep and name and name not in user_env:
+                out[name] = value
+    return out
 
 
 # --- the engine's OWN run config: the options it was set up with, and the file a
@@ -527,6 +597,12 @@ def startable(cfg):
 def log_tail(config, engine, models_cfg, lines=40):
     """The last lines the engine wrote, so a start that failed says why.
 
+    Returns (text, truncated). `truncated` is True when the log holds more than this tail
+    shows, so the caller is TOLD the cut instead of reading a tail as the whole story - the
+    error a boot log is fetched for is often older than the last lines, and a silent cut is
+    the same family of fault as every other unbacked claim here. The cap is deliberate (the
+    log grows without bound and this answer rides on GET /engine): announced, not raised.
+
     The path comes from the engine's own run config and is the one the ENGINE sees: its
     container mounts the store at /data ('/data/polystrata-src/...'). The controller sees
     that same folder under its control dir, so the store prefix is mapped over - it is
@@ -537,34 +613,45 @@ def log_tail(config, engine, models_cfg, lines=40):
     """
     path = run_config_path(config, engine, models_cfg)
     if not path:
-        return ""
+        return "", False
     try:
         cfg = read_run_config(path)
     except (OSError, ValueError):
-        return ""
+        return "", False
     log_path = str(cfg.get("log") or "")
     if not log_path:
-        return ""
+        return "", False
     log_path = host_path(config, engine, log_path)
     if not os.path.exists(log_path):
-        return ""
-    text = "\n".join(_tail(log_path, lines))
+        return "", False
+    tail, truncated = _tail(log_path, lines)
+    text = "\n".join(tail)
     for secret in (config.upstream_key, str(cfg.get("api_key") or "")):
         if secret:
             text = text.replace(secret, "***")
-    return text
+    return text, truncated
 
 
 def _tail(path, lines, max_bytes=65536):
-    """The last `lines` of a file, reading at most the last 64 KiB of it."""
+    """The last `lines` of a file, and whether that cut anything off.
+
+    Reads at most the last 64 KiB: a tail is what is wanted, and the log grows without
+    bound. `truncated` is True when the file holds more than what comes back, so a caller
+    can tell a short log from a cut one.
+    """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            truncated = False
             try:
                 if os.fstat(fh.fileno()).st_size > max_bytes:
                     fh.seek(-max_bytes, os.SEEK_END)
                     fh.readline()          # the first line is half of one: drop it
+                    truncated = True
             except OSError:
                 fh.seek(0)
-            return fh.read().splitlines()[-lines:]
+            body = fh.read().splitlines()
     except OSError:
-        return []
+        return [], False
+    if len(body) > lines:
+        truncated = True
+    return body[-lines:], truncated

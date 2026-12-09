@@ -14,6 +14,13 @@ inbound.
   probe only** and deliberately does **not** rearm the idle timer: polling it in a
   loop is how you keep a sleeping PC awake all night. Don't.
 
+  **`ok` is not availability.** Two axes, two questions: liveness ("the controller is
+  up and can talk to you", what this route is for) and state ("is a human holding the
+  GPU right now"). The state rides on every answer's `X-LLM-State` header — `free` means
+  serve away, `busy` means a human has the machine and the engine is parked. So `/health`
+  answering `ok` while `GET /models` says `state: busy` is both true at once: the API is
+  up, and it is not going to serve you. Read availability off `X-LLM-State == free`.
+
 - **`GET /models`** → three lists, and only one of them is a menu:
   - `active` — the model this PC is set to serve, with the context window it was
     asked for and the cache format (both empty if nobody has asked, which is the honest
@@ -60,6 +67,19 @@ inbound.
   Read the two option lists together and they mean different things: `engine_args` is what
   ran, `flags` is what the person asked for on top. And a prompt length in `log_tail` is
   not a window — it is the biggest prompt anybody has sent.
+
+  The **environment** comes in two halves and the field names say which is which. `env` is
+  `engine.env`, the one file a caller may write (`POST /engine/env`). It is **not** the whole
+  environment: the tuning reaches the engine through the descriptor's own `MODEL_ENV` /
+  `TUNING_ENV` / `ENV_STORE`, which `env_from_descriptor` renders from models.conf
+  (engine.env wins where both name a key, which is why a key it already sets is left out
+  there). So `VISION=yes` shows up in `env_from_descriptor`, not in `env` — and `vision` in
+  `tuning` with `vision: true` in `tuning_forwarded` becomes a claim you can **check**
+  against it rather than trust.
+
+  `log_tail` is a **tail** — the last 40 lines. `log_tail_truncated` says the log held more
+  than that, so a short tail is never mistaken for the whole log: the error a start failed
+  with is often older than the last few lines.
 
 - **`GET /engine/flags`** reads the options a person has set on the model in force — the
   same list `GET /engine` reports, under the route a caller would guess — **and what the
@@ -138,15 +158,25 @@ surface. Measured with the engine down:
 
 Three things follow, and the middle one cost a careful caller a wasted probe:
 
-* a `503` does **not** mean "unsupported": the half of the surface that works is exactly
-  the half that answers anyway;
-* a `503` does **not** mean "supported" either. **Every path this API does not know is
-  relayed to the engine**, so `/engine/bidule` and `/nexistepas` answer the same `PAUSE` as
-  a real route with the engine down — measured, not assumed. While parked, the only
-  evidence of a route existing is a **`200` on a write, or a `400` that speaks its
-  grammar**; a relayed route can only be proven with the engine **up**;
+* a `503` means one thing only: **this route exists and it needs the engine**. Nothing
+  else answers `503` — cadger's own routes all answer while parked (the table above);
+* a path that is neither an own route nor one of the relayed ones above is answered
+  **`404` whether the engine is parked or up**. Routing happens **before** parking decides.
+  It used to be relayed to the engine, so with the engine down `/engine/bidule` and
+  `/nexistepas` answered the same `PAUSE` as a real route — and a careful agent concluded,
+  from that alone, that a **restart route did not exist**: true, but for a reason that also
+  covered routes that DO. The absence now reads the same in both states;
+* a known path reached with the **wrong verb** answers `405` with an `Allow` header, so
+  "wrong method" is told apart from "no route" — the two a relay could never separate,
+  because an engine answers `404` for both;
 * sampling is only tunable while the machine serves, so ask for it in the same breath as a
   measurement — the machine is awake precisely when somebody is measuring.
+
+And one decision worth writing down, because it looks like a gap and is not: there is
+deliberately **no `POST /engine/restart`**. Anyone on the LAN could call it in a loop and
+thrash the engine, so the route does not exist; writing an engine flag
+(`POST /engine/flags`) restarts the engine anyway, which is what the route would have been
+for.
 
 And one precaution that is not obvious: **do not write `engine.env` or the flags while a run
 is in flight.** A change to `engine.env` restarts the engine within seconds, and the slot is

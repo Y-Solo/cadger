@@ -115,7 +115,7 @@ The short version of the API:
 
 | Endpoint | What it's for |
 |---|---|
-| `GET /health` | liveness only — and it deliberately does **not** rearm the idle timer. Never poll it in a loop. |
+| `GET /health` | liveness only — never rearm the idle timer, and read availability off the `X-LLM-State` header (`free`/`busy`), not off `ok`. Don't poll it in a loop. |
 | `GET /models` | what this PC serves (`active`), what the store holds (`available`), and what it once knew (`known`). Offer the first two. |
 | `POST /models/select` | switch model — and set the context window (`context`) and the cache format (`kv`) in the same breath |
 | `POST /config` | cadger's own two: the idle timeout, and which engine to run |

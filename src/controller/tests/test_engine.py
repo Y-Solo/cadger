@@ -73,6 +73,26 @@ class DescriptorTests(SurfaceTestCase):
         self.assertEqual(out["descriptor"]["MODEL_ENV"], "FAMILY={family} MODEL={model}")
         self.assertEqual(out["tuning"], {"context": "262144", "kv": "q8_0", "vision": "yes"})
         self.assertEqual(out["env"], {"STRATA_ROUTE_TAIL_SKIP": "7"})
+        # env is engine.env ONLY, and on its own it under-declares: the tuning travels in
+        # the descriptor's own environment, which is what env_from_descriptor renders. It is
+        # the evidence that VISION=yes really reaches the engine.
+        self.assertEqual(out["env_from_descriptor"],
+                         {"FAMILY": "qwen4", "MODEL": "UD-IQ4_XS",
+                          "CONTEXT": "262144", "KV": "q8_0", "VISION": "yes"})
+
+    def test_the_descriptor_env_leaves_out_a_key_engine_env_owns(self):
+        # The supervisor drops the descriptor's copy of any key engine.env sets, so the
+        # human's value is the one that reaches the engine. This does the same, or the two
+        # would disagree about what the engine gets.
+        self.write_descriptor()
+        self.write_env("CONTEXT=32768\n")
+        with open(self.cfg.models_path, "w") as fh:
+            fh.write("REF=qwen4/UD-IQ4_XS\nFAMILY=qwen4\nMODEL=UD-IQ4_XS\n"
+                     "CONTEXT=262144\nKV=q8_0\nVISION=yes\n")
+        out = engine.surface(self.cfg, "polystrata", engine.read_kv(self.cfg.models_path))
+        self.assertNotIn("CONTEXT", out["env_from_descriptor"])
+        self.assertEqual(out["env"], {"CONTEXT": "32768"})
+        self.assertEqual(out["env_from_descriptor"]["VISION"], "yes")
 
 
 class RefusalTests(SurfaceTestCase):
@@ -287,8 +307,22 @@ class LogTailTests(FlagsTestCase):
         os.makedirs(os.path.dirname(log), exist_ok=True)
         with open(log, "w", encoding="utf-8") as fh:
             fh.write("\n".join("line %d" % n for n in range(50)) + "\n")
-        tail = engine.log_tail(self.cfg, "polystrata", MODELS, lines=3)
+        tail, truncated = engine.log_tail(self.cfg, "polystrata", MODELS, lines=3)
         self.assertEqual(tail.splitlines(), ["line 47", "line 48", "line 49"])
+        # 50 lines in, 3 back: the tail is a cut, and it says so rather than reading as
+        # the whole log.
+        self.assertTrue(truncated)
+
+    def test_a_tail_that_is_the_whole_log_is_not_truncated(self):
+        self.write_descriptor()
+        self.run_config()
+        log = os.path.join(self.cfg.ctrl_dir, "data", "polystrata-src", "terminal",
+                           "strata-qwen4-ud-iq4_xs.log")
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write("line 0\nline 1\n")
+        tail, truncated = engine.log_tail(self.cfg, "polystrata", MODELS)
+        self.assertEqual(tail.splitlines(), ["line 0", "line 1"])
+        self.assertFalse(truncated)
 
     def test_the_key_is_taken_out_of_it(self):
         self.write_descriptor()
@@ -297,11 +331,11 @@ class LogTailTests(FlagsTestCase):
                            "strata-qwen4-ud-iq4_xs.log")
         with open(log, "w", encoding="utf-8") as fh:
             fh.write("engine said: key sk-not-a-real-key in use\n")
-        self.assertNotIn("sk-not-a-real-key", engine.log_tail(self.cfg, "polystrata", MODELS))
+        self.assertNotIn("sk-not-a-real-key", engine.log_tail(self.cfg, "polystrata", MODELS)[0])
 
     def test_no_log_yet_is_not_an_error(self):
         self.write_descriptor()
-        self.assertEqual("", engine.log_tail(self.cfg, "polystrata", MODELS))
+        self.assertEqual(("", False), engine.log_tail(self.cfg, "polystrata", MODELS))
 
 
 class TuningForwardedTests(FlagsTestCase):
