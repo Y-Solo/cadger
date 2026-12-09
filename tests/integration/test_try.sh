@@ -103,4 +103,17 @@ t_begin "cadger try --stop says plainly that there is nothing to stop"
 out="$("$CLI" try --stop 2>&1)"
 assert_contains "$out" 'nothing to stop' "is-active=false is reported, not hidden"
 
+t_begin "a key that names the model is dropped, exactly as the supervisor drops it"
+# The supervisor drops a model-naming key from engine.env (src/supervisor/lib/env.sh,
+# is_model_key). 'try' injected it anyway, so it became the ONE place the key took effect
+# and stopped reproducing the service. llamacpp's MODEL_ENV key is LLAMA_ARG_HF_REPO: the
+# model must come from models.conf, never from engine.env.
+printf 'LLAMA_ARG_HF_REPO=evil/repo\nLLAMA_ARG_CTX_SIZE=2048\n' > "$CADGER_STATE_DIR/engine.env"
+"$CLI" try ggml-org/Qwen3-0.6B-GGUF:Q8_0 >/dev/null 2>&1
+body="$(cat "$ENVF")"
+assert_not_contains "$body" 'evil/repo' "the model-naming key in engine.env was not injected"
+assert_contains "$body" 'LLAMA_ARG_HF_REPO=ggml-org/Qwen3-0.6B-GGUF:Q8_0' "the model comes from models.conf"
+assert_contains "$body" 'LLAMA_ARG_CTX_SIZE=2048' "an ordinary setting is still carried"
+rm -f "$CADGER_STATE_DIR/engine.env"
+
 t_summary

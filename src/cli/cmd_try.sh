@@ -78,10 +78,12 @@ try_write_env() {  # try_write_env ENVFILE
             key="${pair%%=*}"
             case "$key" in [A-Za-z_]*) ;; *) continue ;; esac
             case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
-            # The same set the supervisor drops on the way into the real engine. Injecting
-            # them into the test container instead would make `try` the one place they took
-            # effect, and `try` exists to reproduce the real thing.
-            if reason="$(arg_key_unsafe "$key")"; then
+            # The full refusal, not only the unsafe set: the supervisor drops a key that
+            # NAMES THE MODEL from engine.env too (env.sh is_model_key), and the engine
+            # being run here is $E_ENGINE, not the active one - so the model keys of the
+            # engine under test are the ones to drop. Injecting one would make `try` the
+            # one place it took effect, and `try` exists to reproduce the real engine.
+            if reason="$(arg_key_refused "$key" "$E_ENGINE")"; then
                 log_warn "ignoring $key: $reason"
                 continue
             fi

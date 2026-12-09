@@ -125,10 +125,10 @@ arg_key_unsafe() {  # arg_key_unsafe KEY - prints why, returns 0 when it is unsa
     return 0
 }
 
-arg_key_refused() {  # arg_key_refused KEY - prints why, returns 0 when it is refused
+arg_key_refused() {  # arg_key_refused KEY [ENGINE] - prints why, returns 0 when it is refused
     local why
     if why="$(arg_key_unsafe "$1")"; then printf '%s' "$why"; return 0; fi
-    if arg_key_names_the_model "$1"; then
+    if arg_key_names_the_model "$1" "${2:-$(active_engine)}"; then
         printf '%s' "it names the model - set that in models.conf (cadger pull)"
         return 0
     fi
@@ -141,9 +141,9 @@ arg_key_refused() {  # arg_key_refused KEY - prints why, returns 0 when it is re
 # models.conf, so engine.env must not shadow them: the two would disagree and the model would
 # silently be the wrong one. The supervisor has asked the same question since it was written;
 # this is the CLI asking it before it writes.
-arg_key_names_the_model() {  # arg_key_names_the_model KEY
-    local conf pair
-    conf="$(engine_conf "$(active_engine)")"
+arg_key_names_the_model() {  # arg_key_names_the_model KEY [ENGINE]
+    local conf pair engine="${2:-$(active_engine)}"
+    conf="$(engine_conf "$engine")"
     [ -r "$conf" ] || return 1
     for pair in $(sed -n 's/^MODEL_ENV[A-Z_]*=//p' "$conf"); do
         case "$pair" in "$1"=*) return 0 ;; esac
