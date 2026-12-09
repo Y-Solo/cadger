@@ -99,7 +99,14 @@ inbound.
 
 - **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
   it accepts and what each one means, `POST {"set":{…}}` changes them (checked
-  against that list, backed up, kept across starts). This is where an engine's
+  against that list, backed up, kept across starts). They are **defaults, not policy**: an
+  engine applies one to a request that brings none, and a request carrying its own
+  `temperature`/`top_p`/`min_p` wins over it. A caller that wants a value for *one* job sends
+  it with that job; setting the default here changes every client's fallback instead. (This
+  is not a guess: the engine's own source has `sampling = {**defaults, **req_values}`, and
+  describes each setting as "default X for requests that send none". Its repetition-loop
+  recovery raises temperature/presence_penalty on a repeated reply and never touches a
+  client's `top_p`/`top_k`.) This is where an engine's
   particularities live — **including the names it answers to**: set `aliases` and the
   model appears in `/v1/models` under that name *as well as* its own, so the
   dropdown on your always-on machine can say `Qwen4 35B` instead of a quantisation
