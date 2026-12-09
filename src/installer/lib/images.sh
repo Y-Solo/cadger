@@ -80,7 +80,7 @@ installer_build_images() {
 }
 
 installer_build_engine_from_source() {
-    local url ref dockerfile src built prev commit key arg
+    local url ref dockerfile src built prev commit arg
     url="$(engine_get "$ENGINE" BUILD_URL)"
     [ -n "$url" ] || cadger_die "engine '$ENGINE' has neither IMAGE nor BUILD_URL"
     installer_resolve_build_ref "${ENGINE_REF_ARG:-$(engine_get "$ENGINE" BUILD_REF)}"
