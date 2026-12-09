@@ -773,6 +773,32 @@ class EngineFlagRouteTests(ServerTestCase):
         self.assertEqual(data["tuning_forwarded"],
                          {"context": True, "kv": True, "vision": True})
 
+    def test_the_route_also_reports_what_the_engine_says_it_takes(self):
+        # The catalogue comes from the engine's own --help, captured by the supervisor at
+        # start, so a caller can validate a name before writing it - the one thing a blind
+        # passthrough cannot offer. While parked, this is the only way to know.
+        path = self.useState()
+        help_path = os.path.join(self.ctrl, "polystrata.flags.txt")
+        with open(help_path, "w", encoding="utf-8") as fh:
+            fh.write("usage: strata-poly [--model M] [--kv q8_0]\n"
+                     "  --max-context N     the window\n"
+                     "  --vram-reserve-mib N\n")
+        status, _, body = self.request("GET", "/engine/flags")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(data["accepted"],
+                         ["--kv", "--max-context", "--model", "--vram-reserve-mib"])
+        self.assertEqual(data["accepted_from"], help_path)
+        self.assertTrue(data["accepted_at"], "and the moment it was captured")
+
+    def test_accepted_is_null_until_the_engine_has_been_asked(self):
+        # Told apart from "asked, and it named nothing": a caller that cannot validate has to
+        # know that it cannot, rather than validating against an empty list that means none.
+        self.useState()
+        status, _, body = self.request("GET", "/engine/flags")
+        self.assertEqual(200, status)
+        self.assertIsNone(json.loads(body)["accepted"])
+
     def test_the_flags_can_be_read_back_from_the_route_that_writes_them(self):
         # POST writes them; GET reads them. It used to fall through to the engine and answer
         # 503 while POST answered 200, so reading and writing looked like different routes.

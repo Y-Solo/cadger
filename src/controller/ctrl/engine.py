@@ -31,6 +31,7 @@ _NEVER_PREFIX = ("LD_", "CADGER_")
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 # The descriptor keys worth showing first: what the engine IS, before the raw file.
+_HELP_MAX = 200_000   # a --help is never this big; a runaway is
 _HEADLINE = ("NAME", "TITLE", "GIST", "HOMEPAGE", "PORT", "STORE", "DEFAULT_MODEL",
              "MODEL_HELP", "MODEL_ENV", "MODEL_ENV_LOCAL", "TUNING_ENV", "DEFAULT_ENV",
              "ENV_STORE", "WORKDIR", "IMAGE", "BUILD_URL", "BUILD_REF", "GPU_QUADLET")
@@ -86,6 +87,28 @@ def refusal(key, value, desc):
         if ch in "\r\n":
             return "a value cannot hold a line break"
     return None
+
+
+def flags_help_path(config, engine):
+    """Where the supervisor leaves the engine's own --help, once it has asked."""
+    return os.path.join(config.ctrl_dir, "%s.flags.txt" % engine)
+
+
+def accepted_flags(path):
+    """Every option name the engine's own --help mentioned, or None if it was never asked.
+
+    A list of NAMES, not a validity list: it is what the engine said about itself, which is
+    the best evidence cadger can have without asking it - and it cannot, because the caller
+    who needs it is usually writing while the engine is parked. None (rather than []) is the
+    answer for "never asked", so a caller can tell that apart from "asked, named nothing":
+    validating against None is impossible, and pretending otherwise would be a lie.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(_HELP_MAX)
+    except OSError:
+        return None
+    return sorted(set(re.findall(r"--[A-Za-z0-9][A-Za-z0-9._-]*", text)))
 
 
 def surface(config, engine, models_cfg):

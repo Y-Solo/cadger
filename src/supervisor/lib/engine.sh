@@ -14,6 +14,59 @@ CMD=""
 WORKDIR=""
 CHILD=""     # the engine's PID, empty when it is not running
 
+# --- asking the engine what options it takes --------------------------------
+# The engine's own --help is the only honest catalogue of its options: it is ITS
+# vocabulary, it cannot go stale, and cadger never has to know any engine's flags. The
+# answer is kept where GET /engine/flags serves it from - which matters because the caller
+# who needs it is usually writing while the engine is PARKED, and a parked engine cannot be
+# asked anything.
+#
+# The command that asks is DECLARED, in the descriptor's HELP_CMD, and this is deliberate:
+# cadger does not append --help to the engine's own command line and hope. A CMD is a SHELL
+# LINE - the descriptor's own comment says so - and a line that ignores an unknown argument
+# would RUN THE ENGINE instead: fetch a checkout, prepare a model, hold the GPU, all for a
+# catalogue nobody asked to start anything to get. A descriptor that declares no HELP_CMD
+# gets no capture, which is the honest answer rather than a guess.
+#
+# Bounded with a deadline, and its whole process tree is killed afterwards, in case the
+# declared command is one that does not exit on its own. Asked once (again only if the
+# descriptor is newer than the answer), so it costs a second on the first start and nothing
+# after that.
+flags_help_path() { printf '%s/%s.flags.txt' "$CADGER_CTRL" "$ENGINE"; }
+
+capture_flags() {
+    CF_PATH="$(flags_help_path)"
+    CF_DESC="$CADGER_ENGINES_DIR/$ENGINE.conf"
+    CF_HELP="$(desc "$ENGINE" HELP_CMD)"
+    [ -n "$CF_HELP" ] || return 0
+    if [ -s "$CF_PATH" ] && [ "$CF_PATH" -nt "$CF_DESC" ]; then
+        cadger_log "the engine's options are already known: $CF_PATH"
+        return 0
+    fi
+    cadger_log "asking the engine what options it takes: $CF_HELP"
+    set -f
+    # shellcheck disable=SC2086
+    env $ENVV sh -c "$CF_HELP" > "$CF_PATH.part" 2>&1 &
+    CHILD=$!
+    set +f
+    CF_WAIT=0
+    while [ "$CF_WAIT" -lt "${CADGER_HELP_GRACE:-10}" ] && kill -0 "$CHILD" 2>/dev/null; do
+        sleep 1
+        CF_WAIT=$((CF_WAIT + 1))
+    done
+    CF_TREE="$(engine_descendants "$CHILD")"
+    kill_tree KILL "$CF_TREE"
+    wait "$CHILD" 2>/dev/null
+    CHILD=""
+    if [ -s "$CF_PATH.part" ]; then
+        mv "$CF_PATH.part" "$CF_PATH"
+        cadger_log "the engine named $(grep -o -- '--[A-Za-z0-9][A-Za-z0-9._-]*' "$CF_PATH" | sort -u | wc -l) options"
+    else
+        rm -f "$CF_PATH.part"
+        cadger_warn "the engine said nothing about its options (--help produced no output)"
+    fi
+}
+
 # start_engine — (re)read the control files, rebuild the environment and launch
 # the engine. Called both at start-up and after every change, so it re-renders
 # CMD each time: a model switch can change {context} inside the command itself,
@@ -40,6 +93,9 @@ start_engine() {
     if [ -n "$WORKDIR" ]; then
         cd "$WORKDIR" 2>/dev/null || cadger_warn "cannot enter workdir $WORKDIR - running in $(pwd)"
     fi
+    # What the engine says IT takes, captured before the real launch so the answer is
+    # there for a caller who is writing while the engine is parked.
+    capture_flags
     # ENVV is intentionally unquoted: it is a list of KEY=VALUE words for `env`.
     # engine.env keys are already exported, so `env` inherits them too. Globbing is
     # disabled for this one expansion: a value holding * or ? would otherwise be

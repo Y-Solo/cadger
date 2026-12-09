@@ -122,7 +122,7 @@ The short version of the API:
 | `/v1/*` | the OpenAI-compatible API, streamed. A request here keeps the machine awake for as long as it is being served. |
 | `GET /host` | the machine: CPU, RAM, load, disk, and the GPU with its VRAM and driver |
 | `GET /engine` | the engine itself: its descriptor, the tuning in force, your options, and the tail of its log |
-| `POST /engine/flags` · `/engine/env` | every knob the engine takes — its own launch options, and its environment |
+| `GET /engine/flags` · `POST /engine/flags` · `/engine/env` | every knob the engine takes — its own launch options, the catalogue of names it accepts, and its environment |
 | `/engine/settings` | the engine's own settings, relayed — sampling, and the **names it answers to** |
 | `X-LLM-State` header | `free` (serve away), `busy` (a human has the GPU — back off), `no model` |
 
@@ -135,7 +135,12 @@ itself off. That is the product working. The PC never calls back.
 ## Engines
 
 An engine is a **descriptor**: one `KEY=VALUE` file, `engines/<name>.conf`, saying where
-the image comes from and how to start it. Nothing about engines is hard-coded, so adding
+the image comes from and how to start it. Two of its keys are worth knowing: `CMD` is the
+shell line the supervisor runs, and **`HELP_CMD`** is how to ask that engine for its own
+option list — the supervisor captures the answer at start and the API serves it as
+`GET /engine/flags` → `accepted`, so a caller can validate an option name *before* writing
+it. It is declared rather than guessed on purpose, because a `CMD` is a shell line: one that
+ignored an appended `--help` would start the engine instead of describing it. Nothing about engines is hard-coded, so adding
 one — Ollama, say — is dropping a file. The CLI and the supervisor read the same
 descriptor, so an engine works both in the background session and in `cadger try`.
 

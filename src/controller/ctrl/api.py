@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import socket
+import time
 import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -256,7 +257,17 @@ class Handler(BaseHTTPRequestHandler):
                 stored = engine.flags_of(engine.read_run_config(path))
             except (OSError, ValueError):
                 stored = []
-        self._json(200, {"engine": self.ctx.engine(), "flags": stored, "flags_path": path})
+        # And what the ENGINE says it takes, captured by the supervisor from its own
+        # --help at start: the caller can validate a name before writing it, which is the
+        # one thing a blind passthrough cannot offer. None means it has not been asked yet.
+        help_path = engine.flags_help_path(self.ctx.config, self.ctx.engine())
+        try:
+            captured_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.stat(help_path).st_mtime))
+        except OSError:
+            captured_at = ""
+        self._json(200, {"engine": self.ctx.engine(), "flags": stored, "flags_path": path,
+                         "accepted": engine.accepted_flags(help_path),
+                         "accepted_from": help_path, "accepted_at": captured_at})
 
     def _host(self):
         """Which machine runs the models, and what it has left.

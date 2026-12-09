@@ -56,7 +56,13 @@ inbound.
   engine's own log, where a start that failed says why.
 
 - **`GET /engine/flags`** reads the options a person has set on the model in force — the
-  same list `GET /engine` reports, under the route a caller would guess.
+  same list `GET /engine` reports, under the route a caller would guess — **and what the
+  engine says IT takes**: `accepted` is every option name the engine's own `--help` named,
+  captured by the supervisor at start and served from here, which is the point (a caller
+  writing while the engine is parked cannot ask it anything). `accepted` is **null** until
+  the engine has been asked, and that is not the same as `[]`: null means "cannot validate",
+  and a caller that treats it as "no options" would be guessing. `accepted_at` says when the
+  answer was taken.
 
 - **`POST /engine/flags`** with `{"set":["--option","value"]}` and/or
   `{"clear":["--option"]}` — writes those options into the store the engine keeps as

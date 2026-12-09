@@ -31,6 +31,7 @@ printf '# nothing yet\n' > "$CTRL/engine.env"
 cat > "$CTRL/engines/demo.conf" <<EOF
 NAME=demo
 CMD=sh -c 'env > $CTRL/engine.env.seen; echo \$\$ > $CTRL/engine.pid; sleep 300 & echo \$! > $CTRL/helper.pid; sh -c "trap \"\" TERM; sleep 300" & echo \$! > $CTRL/stubborn.pid; wait'
+HELP_CMD=printf 'usage: demo [--alpha] [--beta N]\n  --gamma   the third one\n'
 EOF
 
 # Wait for a file to appear (bounded), so the test never sleeps more than needed.
@@ -236,5 +237,22 @@ fi
 assert_eq 1 "$(grep -c 'nothing to serve' "$T/sup2.log")" "and the reason is stated exactly once"
 kill "$SUP2_PID" 2>/dev/null
 wait "$SUP2_PID" 2>/dev/null
+
+# The catalogue. The descriptor DECLARES how to ask the engine for its own option list, and
+# the answer is what GET /engine/flags serves - to a caller writing while the engine is
+# PARKED, which is the only time it matters and the one time the engine cannot be asked. The
+# declaration is the point: a CMD is a SHELL LINE, and appending --help to one that ignores
+# it RUNS THE ENGINE instead of describing it. (This test harness demonstrated exactly that:
+# the first version captured the fake engine's command line with --help, and the fake engine
+# started, overwriting the files the other assertions were watching.)
+t_begin "the engine's option list is captured, where the API can serve it"
+if wait_for "$CTRL/demo.flags.txt"; then
+    t_ok "the answer was kept at demo.flags.txt"
+else
+    t_fail "nothing was captured" "no demo.flags.txt appeared"
+fi
+if [ -e "$CTRL/demo.flags.txt" ]; then
+    assert_contains "$(cat "$CTRL/demo.flags.txt")" '--alpha' "and it holds what the engine named"
+fi
 
 t_summary
