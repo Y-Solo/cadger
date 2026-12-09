@@ -48,9 +48,10 @@
 #     not the same container.
 #
 # USAGE
-#   tools/cadger-cost.py                 # the installed services, 30 s
+#   tools/cadger-cost.py                     # the installed services, 30 s
 #   tools/cadger-cost.py --seconds 60
-#   tools/cadger-cost.py --launch        # this repo's controller, in a cgroup
+#   tools/cadger-cost.py --launch controller # this repo's controller, in a cgroup
+#   tools/cadger-cost.py --launch supervisor # this repo's supervisor, in a cgroup
 # =============================================================================
 import argparse
 import glob
@@ -58,6 +59,7 @@ import os
 import shutil
 import signal
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -223,67 +225,107 @@ def print_report(report, elapsed, title):
     print("  (CPU is us of CPU per second of wall: 1000000 us/s = one full core)")
 
 
-# --- --launch: measure THIS repo's controller, before it is installed --------
-# The installed daemon runs the code that was installed, so the loop the default
+# --- --launch: measure THIS repo's code, before it is installed --------------
+# The installed daemons run the code that was installed, so the loop the default
 # mode measures is the loop already on disk - useless for judging a change that is
-# not installed yet. This mode runs the same code from the working tree as a REAL
-# controller, in a cgroup of its own, and measures it exactly as the installed one:
-# the same watch loop, the same forks, the same sleeps. It binds a private port and
-# writes its stop flag in a temporary control dir, so it touches nothing on the
-# machine - it only reads the sessions, which is what makes it take the
-# human-present path this whole exercise is about.
+# not installed yet. This mode runs the working tree as a REAL daemon, in a cgroup
+# of its own, and measures it exactly as the installed one: the same loop, the same
+# forks, the same sleeps. The controller binds a private port and both use a
+# temporary control dir, so nothing on the machine is touched - and for the
+# controller, seeing the real human session is what makes it take the parked path
+# this whole exercise is about.
 #
-# The cgroup it uses is a fresh child of our deepest delegated ".slice". It cannot
-# go under our own scope: a cgroup with a controller in its subtree_control may not
-# hold processes directly, so the move would fail there. A slice holds only
-# sub-cgroups and moving into a new child is allowed. (This was found the hard way:
-# the first version measured zero CPU because the process never left its old cgroup.)
+# The cgroup is a fresh child of our deepest delegated ".slice". It cannot go under
+# our own scope: a cgroup with a controller in its subtree_control may not hold
+# processes directly, so the move would fail there. A slice holds only sub-cgroups
+# and moving into a new child is allowed. (This was found the hard way: the first
+# version measured zero CPU because the process never left its old cgroup.)
 
 
 def _probe_root():
-    """A delegated cgroup we may create a child in, or None."""
-    own = cgroup_of(os.getpid())
-    parts = own.strip("/").split("/")
+    """The deepest delegated slice we may create a child in, or None."""
+    parts = cgroup_of(os.getpid()).strip("/").split("/")
     for i in range(len(parts) - 1, -1, -1):
-        if parts[i].endswith(".slice"):
-            return CGROUP_ROOT + "/" + "/".join(parts[:i + 1])
+        if not parts[i].endswith(".slice"):
+            continue
+        cand = CGROUP_ROOT + "/" + "/".join(parts[:i + 1])
+        try:
+            os.mkdir(os.path.join(cand, "cadger-cost-canary"))
+            os.rmdir(os.path.join(cand, "cadger-cost-canary"))
+            return cand
+        except OSError:
+            continue
     return None
 
 
-def launch(repo, seconds, sample_ms):
-    ctrl_pkg = os.path.join(repo, "src", "controller")
+def _write(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _fork_into(probe, argv, env, cwd):
+    """Fork, move the child into the probe cgroup, and exec argv there, quiet."""
+    pid = os.fork()
+    if pid == 0:
+        with open(os.path.join(probe, "cgroup.procs"), "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+        quiet = os.open(os.devnull, os.O_RDWR)   # the daemon's log is not our output
+        os.dup2(quiet, 1)
+        os.dup2(quiet, 2)
+        os.close(quiet)
+        os.chdir(cwd)
+        os.execvpe(argv[0], argv, env)
+    return pid
+
+
+def _supervisor_tree(tmp):
+    """A control dir the supervisor can start a fake engine from, then be parked."""
+    os.makedirs(os.path.join(tmp, "engines"))
+    os.makedirs(os.path.join(tmp, "store"))
+    _write(os.path.join(tmp, "settings.conf"), "ENGINE=demo\n")
+    _write(os.path.join(tmp, "models.conf"), "REF=demo/x\nFAMILY=demo\nMODEL=x\n")
+    _write(os.path.join(tmp, "engines", "demo.conf"), "NAME=demo\nCMD=sh -c 'sleep 300'\n")
+    _write(os.path.join(tmp, "engine.env"), "# nothing yet\n")
+
+
+def launch(repo, what, seconds, sample_ms):
     root = _probe_root()
     if root is None:
         raise SystemExit("cannot find a delegated cgroup to measure in")
-    probe = os.path.join(root, "cadger-cost-probe")
+    probe = os.path.join(root, "cadger-cost-probe-%d" % os.getpid())
+    os.makedirs(probe, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="cadger-cost-")
-    child = None
+    pid = None
     try:
-        with open(os.path.join(tmp, "settings.conf"), "w", encoding="utf-8") as fh:
-            # a private port and a long idle timeout: this must never collide with
-            # the installed API, nor reach the power-off path.
-            fh.write("IDLE_TIMEOUT=100000\nPROXY_PORT=18099\n")
-        os.makedirs(probe, exist_ok=True)
-        env = dict(os.environ, CADGER_CTRL=tmp, CADGER_POWEROFF_BACKEND="log",
-                   PYTHONPATH=ctrl_pkg)
-        child = os.fork()
-        if child == 0:   # child: join the probe cgroup, then become the controller
-            with open(os.path.join(probe, "cgroup.procs"), "w", encoding="utf-8") as fh:
-                fh.write(str(os.getpid()))
-            # The controller's own log lines are not this harness's output.
-            quiet = os.open(os.devnull, os.O_RDWR)
-            os.dup2(quiet, 1)
-            os.dup2(quiet, 2)
-            os.close(quiet)
-            os.chdir(ctrl_pkg)
-            os.execvpe("python3", ["python3", "-u", "-m", "ctrl"], env)
-        time.sleep(1.5)   # let it bind and start watching before sampling starts
-        units = {"controller (this repo)": probe[len(CGROUP_ROOT):]}
-        return measure(units, seconds, sample_ms)
+        if what == "supervisor":
+            sup = os.path.join(repo, "dist", "supervise.sh")
+            if not os.path.exists(sup):
+                subprocess.run(["make", "-C", repo, "build"], check=True)
+            _supervisor_tree(tmp)
+            env = dict(os.environ, CADGER_CTRL=tmp,
+                       CADGER_STORE=os.path.join(tmp, "store"),
+                       CADGER_POLL="2", CADGER_STOP_GRACE="2")
+            pid = _fork_into(probe, ["/bin/sh", sup], env, repo)
+            time.sleep(3)                          # let it start the fake engine
+            _write(os.path.join(tmp, "stop"), "")  # a human sits down...
+            time.sleep(3)                          # ...it stops the engine and parks
+            label = "supervisor (this repo)"
+        else:
+            ctrl_pkg = os.path.join(repo, "src", "controller")
+            # a private port and a long idle timeout: never collide with the
+            # installed API, and never reach the power-off path.
+            _write(os.path.join(tmp, "settings.conf"),
+                   "IDLE_TIMEOUT=100000\nPROXY_PORT=18099\n")
+            env = dict(os.environ, CADGER_CTRL=tmp,
+                       CADGER_POWEROFF_BACKEND="log", PYTHONPATH=ctrl_pkg)
+            pid = _fork_into(probe, ["python3", "-u", "-m", "ctrl"], env, ctrl_pkg)
+            time.sleep(1.5)                        # let it bind and start watching
+            label = "controller (this repo)"
+        return measure({label: probe[len(CGROUP_ROOT):]}, seconds, sample_ms)
     finally:
-        if child:
-            os.kill(child, signal.SIGTERM)
-            os.waitpid(child, 0)
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+            os.waitpid(pid, 0)
         try:
             os.rmdir(probe)
         except OSError:
@@ -296,15 +338,15 @@ def main(argv=None):
         description="measure what cadger costs while it is idle (CPU, RSS, spawns, cadence)")
     parser.add_argument("--seconds", type=float, default=DEFAULT_SECONDS)
     parser.add_argument("--sample-ms", type=int, default=DEFAULT_SAMPLE_MS)
-    parser.add_argument("--launch", action="store_true",
-                        help="measure this repo's controller instead of the installed one")
+    parser.add_argument("--launch", choices=("controller", "supervisor"),
+                        help="measure this repo's code instead of the installed one")
     args = parser.parse_args(argv)
     if args.sample_ms < 1:
         parser.error("--sample-ms must be >= 1")
 
     if args.launch:
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        report, elapsed = launch(repo, args.seconds, args.sample_ms)
+        report, elapsed = launch(repo, args.launch, args.seconds, args.sample_ms)
         print_report(report, elapsed, "cadger cost, launched from this repo")
         return 0
 
