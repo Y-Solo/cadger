@@ -83,6 +83,17 @@ build_tree() {
     printf '[Match]\nWakeOnLan=magic\n' > "$ROOT/etc/systemd/network/50-cadger-wol.link"
     printf 'REF=file:a.gguf\n' > "$STATE/models.conf"
     printf 'the human kept this\n' > "$HUMAN_HOME/.config/containers/systemd/other.container"
+    # The service account is NOT one cadger created here (no 'account-created' marker), so
+    # its home must keep only what is not cadger's. Everything cadger put in it must go -
+    # which used to leave cadger.env, build/ and the CDI spec behind, because an rmdir of
+    # the parent cannot succeed while build/ is still inside it.
+    mkdir -p "$T/fakehome/.config/cadger/build" "$T/fakehome/.config/cdi" \
+             "$T/fakehome/.config/containers/systemd"
+    printf 'x\n'    > "$T/fakehome/.config/cadger/cadger.env"
+    printf 'x\n'    > "$T/fakehome/.config/cadger/build/engine-src"
+    printf 'x\n'    > "$T/fakehome/.config/cdi/nvidia.yaml"
+    printf 'x\n'    > "$T/fakehome/.config/containers/systemd/cadger-llm.container"
+    printf 'kept\n' > "$T/fakehome/.config/containers/systemd/other.container"
     printf 'unrelated\n' > "$T/keepme"     # outside the tree: must survive
 }
 
@@ -110,6 +121,13 @@ assert_no_file "$STATE" "the state directory is gone"
 assert_no_file "$ROOT/usr/local/libexec/cadger" "the libexec/cadger subdir is gone (the rmdir fix)"
 assert_file "$T/keepme" "an unrelated file was left alone"
 assert_no_file "$ROOT/etc/systemd/network/50-cadger-wol.link" "our Wake-on-LAN link is removed"
+# A service home cadger only borrowed: everything cadger put in it goes, and nothing that
+# is not cadger's. The 'build' context and the CDI spec used to survive, because removing
+# the parent with rmdir failed while build/ was still inside it.
+assert_no_file "$T/fakehome/.config/cadger" "cadger's own config dir (env + build context) is gone"
+assert_no_file "$T/fakehome/.config/cdi" "and the CDI spec it wrote is gone"
+assert_no_file "$T/fakehome/.config/containers/systemd/cadger-llm.container" "the Quadlet it wrote is gone"
+assert_file "$T/fakehome/.config/containers/systemd/other.container" "a unit that is not cadger's survives"
 
 # --- 2. a group cadger did NOT create survives -------------------------------
 : > "$CALLS"

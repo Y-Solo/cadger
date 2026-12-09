@@ -126,12 +126,15 @@ else
     note "the '$LLM_USER' account was not created by cadger: leaving it and its home alone"
     # Its HOME stays, but cadger's own files in it do not: they are ours, and a Quadlet
     # left behind starts the containers again on the next login - with the state
-    # directory just deleted, so it fails where nobody is watching.
+    # directory just deleted, so it fails where nobody is watching. The WHOLE of
+    # ~/.config/cadger goes, not only cadger.env: the installer clones the engine
+    # sources into ~/.config/cadger/build, and an rmdir of the parent fails while that
+    # is still there, leaving cadger.env, build/ and the CDI spec behind for ever.
     rm -f "$LLM_HOME/.config/containers/systemd/cadger-llm.container" \
-          "$LLM_HOME/.config/containers/systemd/cadger-controller.container" \
-          "$LLM_HOME/.config/cadger/cadger.env" 2>/dev/null || true
-    rmdir "$LLM_HOME/.config/cadger" "$LLM_HOME/.config/containers/systemd" 2>/dev/null || true
-    note "removed cadger's own unit and environment files from that home"
+          "$LLM_HOME/.config/containers/systemd/cadger-controller.container" 2>/dev/null || true
+    rm -rf "$LLM_HOME/.config/cadger" "$LLM_HOME/.config/cdi" 2>/dev/null || true
+    rmdir "$LLM_HOME/.config/containers/systemd" 2>/dev/null || true
+    note "removed cadger's own unit, environment and build files from that home"
 fi
 
 step "4/5 removing what the installer wrote"
@@ -139,7 +142,6 @@ for f in "$POLKIT_FILE" "$BIN" "$ADMIN_BIN" "$UNINSTALL_PATH"; do
     [ -e "$f" ] && { rm -f "$f"; note "removed $f"; }
 done
 rmdir "$(dirname "$UNINSTALL_PATH")" 2>/dev/null || true
-rmdir "$(dirname "$ADMIN_BIN")" 2>/dev/null || true
 rm -rf "$STATE_DIR" && note "removed $STATE_DIR"
 # The Wake-on-LAN fallback link — only if it is the one we wrote.
 if [ -f "$WOL_FALLBACK" ] && grep -q 'WakeOnLan=magic' "$WOL_FALLBACK" 2>/dev/null; then
