@@ -94,6 +94,27 @@ installer_model_default >/dev/null 2>&1
 assert_eq "default/family" "$(kv_get "$CADGER_MODELS_CONF" REF)" \
     "the engine's own default is the fallback"
 
+t_begin "a download replaces a reference nobody ever chose"
+# The machine this was found on: REF written by the installer's own default, and known.list
+# empty - so nobody had chosen it - while the model the human ticked was fetched and the log
+# still said "keeping qwen36/UD-Q3_K_M", over a folder holding nothing but that Qwen4.
+printf 'REF=qwen36/UD-Q3_K_M\nFAMILY=qwen36\nMODEL=UD-Q3_K_M\n' > "$CADGER_MODELS_CONF"
+: > "$CADGER_KNOWN_LIST"
+MODEL_CHOICE=yes; MODEL_CHOICES=1
+out="$(installer_fetch_model 2>&1)"
+assert_contains "$out" "nobody ever chose it" "it says why the stored reference goes"
+assert_eq "file:held-00001-of-00002.gguf" "$(kv_get "$CADGER_MODELS_CONF" REF)" \
+    "the model this install fetched is the one served"
+assert_contains "$out" "is the active model" "and the log claims no more than that"
+
+t_begin "but a reference somebody chose survives the same download"
+printf 'REF=qwen36/UD-Q3_K_M\nFAMILY=qwen36\nMODEL=UD-Q3_K_M\n' > "$CADGER_MODELS_CONF"
+printf 'qwen36/UD-Q3_K_M\n' > "$CADGER_KNOWN_LIST"    # chosen: a human's selection lands here
+MODEL_CHOICE=yes; MODEL_CHOICES=1
+out="$(installer_fetch_model 2>&1)"
+assert_contains "$out" "keeping the model this machine serves" "a human's choice is kept"
+assert_eq "qwen36/UD-Q3_K_M" "$(kv_get "$CADGER_MODELS_CONF" REF)" "and it is still served"
+
 t_begin "and the order itself: the default is decided after the downloads"
 # The bug WAS the order, and no function shows it on its own: the default written first IS the
 # selection, and installer_set_model_ref never overrides one. So the call sites are checked

@@ -205,6 +205,21 @@ installer_ensure_state() {
     log_ok "models, settings, engine descriptors and the store are in place"
 }
 
+# Was this reference CHOSEN by somebody, or merely written into the file?
+#
+# known.list is the record of what this PC has been asked to serve: every selection made
+# through 'cadger pull' or POST /models/select appends to it (Models.select does), and
+# nothing else writes there. A reference that is NOT in it was therefore written by an
+# installer - the engine's own DEFAULT_MODEL, or the pre-write a fixed bug did before the
+# model question had even been asked. Treating that as "the human's choice" is how a
+# machine came to keep serving a model it did not hold while the 32 GB the human had just
+# ticked sat in the store: the installer printed "keeping qwen36/UD-Q3_K_M" over a folder
+# that held nothing but a Qwen4, and named it in the closing summary as the model served.
+_ref_was_chosen() {  # _ref_was_chosen REF
+    [ -r "$CADGER_KNOWN_LIST" ] || return 1
+    grep -Fxq "$1" "$CADGER_KNOWN_LIST" 2>/dev/null
+}
+
 # Set REF/FAMILY/MODEL in models.conf, keeping the tuning (CONTEXT/KV/VISION).
 #
 # NEVER over an existing selection. A re-install must not change what the machine
@@ -219,13 +234,22 @@ installer_ensure_state() {
 # The exception is an ENGINE change: the reference shapes differ between engines
 # ("repo:quant" means nothing to the poly engine), so a selection made for another
 # engine is stale and IS replaced.
-installer_set_model_ref() {  # installer_set_model_ref REF
-    local ref="$1" family model current current_engine
+#
+# The second argument is the other exception, and it is the narrow one: a model THIS
+# INSTALL just downloaded because the human ticked it is a choice made now, so it wins
+# over a stored reference that nobody ever chose (see _ref_was_chosen). A reference
+# somebody DID choose is still never switched - that is what makes a re-install safe.
+installer_set_model_ref() {  # installer_set_model_ref REF [downloaded]
+    local ref="$1" why="${2:-}" family model current current_engine
     current="$(kv_get "$CADGER_MODELS_CONF" REF 2>/dev/null || true)"
     current_engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
     if [ -n "$current" ] && [ "$current_engine" = "${ENGINE:-}" ]; then
-        log_info "keeping the model this machine serves: $current  (a re-install does not switch it)"
-        return 0
+        if [ "$why" = downloaded ] && ! _ref_was_chosen "$current"; then
+            log_info "replacing $current: nobody ever chose it, and this install downloaded $ref"
+        else
+            log_info "keeping the model this machine serves: $current  (a re-install does not switch it)"
+            return 0
+        fi
     fi
     if [ -n "$current" ]; then
         if [ -n "$current_engine" ]; then

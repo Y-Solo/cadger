@@ -198,11 +198,14 @@ installer_fetch_model() {
             done
             continue
         fi
-        # installer_set_model_ref KEEPS a model this machine already serves, so the
-        # first download is the active one only when nothing was selected before.
-        # Say which of the two happened instead of always claiming it serves.
+        # installer_set_model_ref KEEPS a model this machine already serves, so the first
+        # download is the active one unless what is stored was never chosen by anybody (the
+        # engine's own default, or the pre-write a fixed bug did before the model question
+        # was asked) - in which case the model the human just ticked, and this install just
+        # fetched, takes its place. Say which of the two happened instead of always claiming
+        # it serves.
         if [ -z "$served" ]; then
-            installer_set_model_ref "$ref"
+            installer_set_model_ref "$ref" downloaded
             served=1
             if [ "$(kv_get "$CADGER_MODELS_CONF" REF)" = "$ref" ]; then
                 log_ok "Model: $name is in the shared folder and is the active model"
@@ -226,7 +229,16 @@ installer_fetch_model() {
 # the fetched model was never served). installer_set_model_ref still keeps a selection made
 # for THIS engine and still replaces one made for another.
 installer_model_default() {
-    local dmodel
+    local dmodel current current_engine
+    # Nothing to decide when this machine already names a model for THIS engine: going
+    # through installer_set_model_ref would only print "keeping ..." a second time, right
+    # after the download step said exactly that - and a log that says it twice reads like
+    # two different decisions.
+    current="$(kv_get "$CADGER_MODELS_CONF" REF 2>/dev/null || true)"
+    current_engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE 2>/dev/null || true)"
+    if [ -n "$current" ] && [ "$current_engine" = "${ENGINE:-}" ]; then
+        return 0
+    fi
     dmodel="$(engine_get "$ENGINE" DEFAULT_MODEL)"
     [ -n "$dmodel" ] || return 0
     installer_set_model_ref "$dmodel"
