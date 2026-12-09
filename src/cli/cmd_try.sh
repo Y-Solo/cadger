@@ -189,7 +189,7 @@ cmd_try() {
         "your systemd session does not carry the '$CADGER_GROUP' group yet, so the container could not reach the store.
   Fix it once: log out fully and back in (or reboot). 'newgrp' alone is not enough for a service."
 
-    [ -n "$engine" ] || engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; engine="${engine:-llamacpp}"
+    [ -n "$engine" ] || engine="$(active_engine)"
     engine_required "$engine"
     [ -n "$ref" ] || ref="$(active_ref)"
     [ -n "$ref" ] && [ "$ref" != / ] || cadger_die "no model (give one, or: cadger pull <model>)"

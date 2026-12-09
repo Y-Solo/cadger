@@ -139,7 +139,7 @@ cmd_pull() {
     require_state_dir
     write_models_conf "$ref"
     add_known "$ref"
-    local engine; engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; engine="${engine:-llamacpp}"
+    local engine; engine="$(active_engine)"
     echo "Requested: $ref  (engine: $engine)"
     echo "The engine downloads it at its next start (or now, in your session: cadger try $ref)."
     if [ -z "$(engine_image "$engine")" ]; then
@@ -150,7 +150,7 @@ cmd_pull() {
 
 cmd_current() {
     require_state_dir
-    printf 'engine: %s\n' "$(kv_get "$CADGER_SETTINGS_CONF" ENGINE | { read -r e; echo "${e:-llamacpp}"; })"
+    printf 'engine: %s\n' "$(active_engine)"
     printf 'active: %s\n' "$(active_ref)"
 }
 
@@ -160,7 +160,7 @@ cmd_current() {
 cmd_ls() {
     require_state_dir
     printf 'engine: %s\nactive: %s\n' \
-        "$(kv_get "$CADGER_SETTINGS_CONF" ENGINE | { read -r e; echo "${e:-llamacpp}"; })" \
+        "$(active_engine)" \
         "$(active_ref)"
     if [ -d "$CADGER_DATA_DIR" ] && [ -n "$(ls -A "$CADGER_DATA_DIR" 2>/dev/null)" ]; then
         echo "$CADGER_DATA_DIR — $(du -sh "$CADGER_DATA_DIR" 2>/dev/null | cut -f1) used:"

@@ -496,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
         """The engine's OWN settings view, under a name that cannot collide.
 
         The engine answers /config for the settings it accepts; cadger answers /config for
-        its own three (idle_timeout, proxy_port, auth). Two /configs is one too many, and
+        its own four (idle_timeout, engine, proxy_port, auth). Two /configs is one too many, and
         the collision is not theoretical: a document that said "read GET /config" sent a
         real agent to cadger's answer, and it concluded the engine could not be configured
         at all. So the engine's own list is reached HERE, where the name says whose it is.

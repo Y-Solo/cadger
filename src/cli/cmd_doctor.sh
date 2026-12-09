@@ -74,7 +74,9 @@ doctor_fix() {
     for f in "$CADGER_MODELS_CONF" "$CADGER_SETTINGS_CONF" "$CADGER_KNOWN_LIST" "$CADGER_ENGINE_ENV"; do
         [ -e "$f" ] || continue
         if ! file_is_group_writable "$f"; then
-            if run chgrp "$CADGER_GROUP" "$f" && run chmod 0664 "$f"; then
+            if [ "${DRY_RUN:-0}" = 1 ]; then
+                log_info "[dry-run] would restore permissions on $(basename "$f")"
+            elif run chgrp "$CADGER_GROUP" "$f" && run chmod 0664 "$f"; then
                 log_ok "permissions restored on $(basename "$f")"
             else
                 # Without this the failure is silent AND the summary at the end reads
@@ -91,7 +93,9 @@ doctor_fix() {
     if command -v nmcli >/dev/null 2>&1; then
         local conn; conn="$(nm_active_connection)"
         if [ -n "$conn" ]; then
-            if run nmcli connection modify "$conn" 802-3-ethernet.wake-on-lan magic; then
+            if [ "${DRY_RUN:-0}" = 1 ]; then
+                log_info "[dry-run] would enable Wake-on-LAN on the profile '$conn'"
+            elif run nmcli connection modify "$conn" 802-3-ethernet.wake-on-lan magic; then
                 log_ok "Wake-on-LAN enabled on the NetworkManager profile '$conn'"
                 fixed=1
             fi

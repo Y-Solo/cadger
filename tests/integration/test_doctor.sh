@@ -47,6 +47,14 @@ printf '#!/bin/sh\nexit 1\n' > "$T/bin/nvidia-smi"
 chmod +x "$T/bin/nvidia-smi"
 PATH="$T/bin:$PATH"
 export PATH
+# Asserted, not assumed: the first version of this wrote the shim BEFORE creating the
+# directory, so it never existed and the test passed while printing "No such file or
+# directory" twice. A guard nobody checks is not a guard.
+if [ -x "$T/bin/nvidia-smi" ]; then
+    t_ok "the GPU probe is stubbed for this run"
+else
+    t_fail "the nvidia-smi shim was not created" "the doctor will read the real GPU"
+fi
 
 mkdir -p "$T/env" "$T/unit" "$T/bin"
 

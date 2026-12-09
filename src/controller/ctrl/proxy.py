@@ -151,8 +151,9 @@ def _send_unavailable(handler, ctx):
 def _send_json_error(handler, status, payload):
     """Every JSON answer is framed in ONE place.
 
-    This used to repeat the four headers the handler's own writer already sets, and a rule
-    written twice is how one of the copies comes to be missing a header the other has - here
-    it would have been X-LLM-State, the one that tells a client whether the box is free.
+    This repeated the four headers the handler's own writer already sets, byte for byte.
+    Nothing was missing at the time - but a rule written twice is how the two come to
+    disagree, and the header that would go missing first is X-LLM-State, the one that tells a
+    client whether the box is free.
     """
     handler._json(status, payload)

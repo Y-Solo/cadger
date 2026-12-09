@@ -18,19 +18,19 @@ T="$(t_tmpdir)"
 # --- shims -------------------------------------------------------------------
 BIN="$T/bin"; mkdir -p "$BIN"
 # getent: report the 'cadger' group as the CURRENT user's own gid, so the group
-# preflight ('manager_has_group') really succeeds - the test shell is genuinely in
+# preflight ('user_manager_has_group') really succeeds - the test shell is genuinely in
 # that group.
 cat > "$BIN/getent" <<'EOF'
 #!/bin/sh
 # Report the 'cadger' group as the current user's own gid, so the group preflight
-# ('manager_has_group') genuinely succeeds: this shell is really in that group.
+# ('user_manager_has_group') genuinely succeeds: this shell is really in that group.
 if [ "$1:$2" = "group:cadger" ]; then
     echo "cadger:x:$(id -g):$(id -un)"; exit 0
 fi
 if [ -x /usr/bin/getent ]; then exec /usr/bin/getent "$@"; fi
 exit 0
 EOF
-# ps: manager_has_group looks for a 'systemd --user' process, then reads its
+# ps: user_manager_has_group looks for a 'systemd --user' process, then reads its
 # /proc/<pid>/status. Point it at THIS shell, which is a real, readable process.
 cat > "$BIN/ps" <<'EOF'
 #!/bin/sh
