@@ -9,10 +9,11 @@
 # =============================================================================
 # shellcheck shell=bash
 
-# `cadger status` prints the controller's JSON verbatim. It is deliberately
-# machine-readable: the remote agent's setup prompt tells it to call these
-# endpoints, and a human can read them too. JSON in, JSON out — no reformatting
-# that could hide a field.
+# `cadger status` prints the controller's JSON verbatim, with a few labelled lines in
+# front of it. Deliberately machine-readable: the remote agent's setup prompt tells it to
+# call these endpoints, and a human can read them too. The JSON is passed through
+# untouched - no reformatting that could hide a field - and the labels above it say
+# whether the controller answered at all.
 cmd_status() {
     printf 'controller: '
     if api_health 3; then printf 'up\n'; else printf 'DOWN\n'; fi

@@ -82,7 +82,7 @@ cadger_strict_mode() {
     set -euo pipefail
     set -E
     trap 'rc=$?; if [ "$rc" != 0 ] && [ "${BASH_SUBSHELL:-0}" = 0 ]; then
-              printf "\n!! %s stopped at line %s (exit %s).\n   Nothing is half-done: re-running is safe.\n" \
+              printf "\n!! %s stopped at line %s (exit %s).\n   Steps that finished are done: read the last line above before re-running.\n" \
                      "${0##*/}" "$LINENO" "$rc" >&2
           fi' ERR
 }

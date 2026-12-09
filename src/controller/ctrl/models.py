@@ -35,8 +35,6 @@ _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
 # cadger's job is to say what is IN FORCE (GET /models, GET /engine), not to decide it.
 # The one thing a selection does write is VISION: not a preference but an invariant, and
 # select() explains why.
-_DEFAULTS = {}
-
 # What VISION may say, in the engine's own vocabulary: 'yes' loads its picture
 # reader, 'gpu'/'cpu' also say where that reader runs, 'no' leaves images unread.
 # 'on'/'off' are accepted as the same words, because the file used them first.
@@ -296,8 +294,6 @@ class Models:
         cfg["FAMILY"] = family
         cfg["MODEL"] = model
         cfg["VISION"] = vision or "no"
-        for key, value in _DEFAULTS.items():
-            cfg.setdefault(key, value)
         if context is not None:
             cfg["CONTEXT"] = str(context)
         if kv is not None:

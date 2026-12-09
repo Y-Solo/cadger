@@ -13,10 +13,6 @@
 # =============================================================================
 # shellcheck shell=bash
 
-require_root() {
-    [ "$(id -u)" = 0 ] || cadger_die "this must run as root (use: sudo ${1:-cadger-admin})"
-}
-
 # Replace the current process with the privileged helper. exec is deliberate: the
 # password prompt, the exit code and the signals stay the user's, and there is no
 # wrapper process left holding the terminal.

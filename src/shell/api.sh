@@ -40,26 +40,3 @@ api_curl() {
 
 api_health()     { api_curl GET /health "" "${1:-3}" >/dev/null 2>&1; }
 api_models()     { api_curl GET /models "" "${1:-10}"; }
-
-# api_select FAMILY MODEL — the controller validates the names again; the
-# escaping here is only so a strange reference cannot break the JSON.
-api_select() {
-    local family="$1" model="$2"
-    api_curl POST /models/select \
-        "$(printf '{"family":"%s","model":"%s"}' \
-            "$(json_escape "$family")" "$(json_escape "$model")")" 10
-}
-
-# Minimal JSON string escaping: the characters that can end or corrupt a string
-# (\" \\ and the three that break a JSON parser: \n, \r, \t). Inputs are already
-# restricted to a safe alphabet by valid_name/valid_slug, so this is defence in depth —
-# and it says three control characters because three is what it escapes.
-json_escape() {
-    local s="$1"
-    s="${s//\\/\\\\}"
-    s="${s//\"/\\\"}"
-    s="${s//$'\n'/\\n}"
-    s="${s//$'\r'/\\r}"
-    s="${s//$'\t'/\\t}"
-    printf '%s' "$s"
-}

@@ -8,7 +8,6 @@ that carries no body at all (204, 304, 1xx) is answered with no body and no
 Transfer-Encoding, so we never announce a chunked body that never comes.
 """
 import http.client
-import json
 import logging
 from .state import STATE_BUSY
 

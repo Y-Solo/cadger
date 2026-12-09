@@ -74,7 +74,15 @@ doctor_fix() {
     for f in "$CADGER_MODELS_CONF" "$CADGER_SETTINGS_CONF" "$CADGER_KNOWN_LIST" "$CADGER_ENGINE_ENV"; do
         [ -e "$f" ] || continue
         if ! file_is_group_writable "$f"; then
-            run chgrp "$CADGER_GROUP" "$f" && run chmod 0664 "$f" && { log_ok "permissions restored on $(basename "$f")"; fixed=1; }
+            if run chgrp "$CADGER_GROUP" "$f" && run chmod 0664 "$f"; then
+                log_ok "permissions restored on $(basename "$f")"
+            else
+                # Without this the failure is silent AND the summary at the end reads
+                # "nothing needed a repair": a file that needed one, whose repair did not
+                # work, reported as a file that needed nothing.
+                log_warn "could not restore permissions on $f — re-run: sudo ./install.sh"
+            fi
+            fixed=1
         fi
     done
     run chmod 2770 "$CADGER_STATE_DIR" 2>/dev/null || true

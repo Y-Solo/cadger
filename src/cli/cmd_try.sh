@@ -17,10 +17,6 @@
 # =============================================================================
 # shellcheck shell=bash
 
-# The check itself lives in checks.sh, which both assemblies include; this is the name the
-# rest of `try` already calls it by. It used to be a second copy here.
-manager_has_group() { user_manager_has_group; }
-
 try_usage() {
     cat <<'EOF'
 cadger try - run an engine in YOUR session, on the GPU, to test or compare.
@@ -189,7 +185,7 @@ cmd_try() {
     fi
 
     require_state_dir
-    manager_has_group || cadger_die \
+    user_manager_has_group || cadger_die \
         "your systemd session does not carry the '$CADGER_GROUP' group yet, so the container could not reach the store.
   Fix it once: log out fully and back in (or reboot). 'newgrp' alone is not enough for a service."
 

@@ -70,7 +70,7 @@ print_agent_prompt() {
     if [ "$active" = "(nothing selected yet)" ]; then
         provider_tail="        # NOTHING IS SELECTED on this PC yet, so there is no model id to write here.
         # Pull one first - 'cadger pull <model>' on the PC, or POST ${api}/models/select -
-        # then run 'cadger agent-prompt' again and this block will carry the real id."
+        # then run 'cadger prompt' again and this block will carry the real id."
     elif [ -n "$ctx_tokens" ]; then
         provider_tail="        default_model: ${active_id}
         context_length: ${ctx_tokens}      # what models.conf asks for; the engine's own report (GET ${api}/props) is the authority
@@ -89,21 +89,12 @@ print_agent_prompt() {
     # run the question just set it; a dry run on an installed machine has to read what is
     # deployed, or it would announce the shipped default (300) to an agent whose PC
     # switches off after the value the human chose (60) - the agent would wait too long.
-    # The value the PC REALLY uses, in this order: what the caller set (the installer just
-    # asked the question), then the running controller - which is the truth, and the same
-    # place this prompt tells the agent to look - then the deployed settings.
-    # Priority: the answer the human just gave (IDLE_TIMEOUT_ARG, set by the question or by
-    # --idle-timeout) wins - the installer is about to make it true. Otherwise the DEPLOYED
-    # settings win, because they are what this machine currently does: announcing the shipped
-    # default on an installed machine would tell the agent to wait 300 s on a PC that sleeps
-    # after 42. Not the running controller's answer either - a prompt must not change what it
-    # says depending on whether something happens to be listening on a port; the prompt
-    # already tells the agent to read /config for the live value.
-    #
-    # Deliberately not the running controller's answer: a prompt printed at the end of an
-    # install, or on a machine whose service is stopped, must not change what it says
-    # depending on whether something answers on a port. The prompt already tells the agent
-    # to read /config for the live value; this line is the deployed one.
+    # Priority: IDLE_TIMEOUT_ARG (what the human just answered, which the installer is
+    # about to make true) wins, else the DEPLOYED settings.conf, else the shipped default.
+    # Deliberately NOT the running controller: a prompt printed at the end of an install, or
+    # on a machine whose service is stopped, must not change what it says depending on
+    # whether something answers on a port - and the prompt already tells the agent to read
+    # /config for the live value.
     if [ -n "${IDLE_TIMEOUT_ARG:-}" ]; then
         IDLE_TIMEOUT="$IDLE_TIMEOUT_ARG"
     else

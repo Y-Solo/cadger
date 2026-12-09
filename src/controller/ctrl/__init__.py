@@ -16,4 +16,3 @@ reasoned about - and tested - on its own:
   context   the collaborators the handler and the loop share
 """
 
-__version__ = "0.1.0"

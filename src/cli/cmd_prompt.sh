@@ -20,8 +20,9 @@ cadger prompt - print the setup prompt for the agent that will use this PC's LLM
   always-on machine. Everything it needs is in there: address, MAC for Wake-on-LAN,
   endpoints, the wake/timeout rules, and what this PC holds right now.
 
-  The values come from this machine: the catalogue and the idle timeout are read from
-  the RUNNING controller when it answers, so what is printed is what the PC does.
+  The values come from this machine's DEPLOYED files - settings.conf and the store - not
+  from the running controller, so the prompt says the same thing whether or not the service
+  happens to be answering.
 HELP
             return 0 ;;
     esac

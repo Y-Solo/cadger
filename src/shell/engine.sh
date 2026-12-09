@@ -7,10 +7,9 @@
 # in /usr. The CLI and the supervisor read the SAME descriptor format, which is
 # why a new engine works both in the background session and in 'cadger try'.
 #
-# Two readers exist on purpose: this file (bash, for the human) and the
-# supervisor's lib/engine.sh (POSIX sh, inside the container). They must agree on
-# the key names — that is the only coupling, and it is checked by
-# 'cadger doctor'.
+# Two readers exist on purpose: this file (bash, for the human and the CLI) and the
+# supervisor's own lib/conf.sh + lib/render.sh (POSIX sh, inside the container). They must
+# agree on the key names — that is the only coupling, and it is checked by 'cadger doctor'.
 # =============================================================================
 # shellcheck shell=bash
 
