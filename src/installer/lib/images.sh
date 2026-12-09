@@ -52,6 +52,16 @@ installer_resolve_engine_image() {
     engine_image "$ENGINE"
 }
 
+# Is this engine image pinned by digest? The rule a descriptor's IMAGE must satisfy: a
+# ':tag' can be republished by upstream, so a rebuild would silently change what runs.
+# An explicit --engine-image is EXEMPT and does not come through here (installer_build_images).
+installer_engine_image_pinned() {  # installer_engine_image_pinned IMAGE_REF
+    case "$1" in
+        *@sha256:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 installer_build_images() {
     log_step "Building the images (engine: $ENGINE)"
     ENGINE_REF="$(installer_resolve_engine_image)"
@@ -61,11 +71,16 @@ installer_build_images() {
 
     if [ -z "$ENGINE_REF" ]; then
         installer_build_engine_from_source
+    elif installer_engine_image_pinned "$ENGINE_REF"; then
+        :                                       # digest-pinned: a rebuild cannot move it
+    elif [ -n "${ENGINE_IMAGE_OVERRIDE:-}" ]; then
+        # The operator named this image with --engine-image, so the pinning rule below is
+        # the wrong question: it guards a REBUILD, which a descriptor's moving ':tag' would
+        # change under you, while an explicit override is the operator's own call. Refusing
+        # the tag they asked for sent them hunting a digest the descriptor need not have.
+        log_warn "engine image overridden by --engine-image and not digest-pinned: $ENGINE_REF"
     else
-        case "$ENGINE_REF" in
-            *@sha256:*) : ;;                                        # digest-pinned: best
-            *) cadger_die "engine '$ENGINE' does not pin a digest ($ENGINE_REF) — its descriptor needs an IMAGE with a DIGEST_<flavor>, or a rebuild would change what runs. Refusing." ;;
-        esac
+        cadger_die "engine '$ENGINE' does not pin a digest ($ENGINE_REF) — its descriptor needs an IMAGE with a DIGEST_<flavor>, or a rebuild would change what runs. Refusing."
     fi
 
     # The LLM image wraps the engine image with cadger's supervisor. The engine
