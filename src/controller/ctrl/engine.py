@@ -176,6 +176,7 @@ def surface(config, engine, models_cfg):
             stored = []
     user_env = read_kv(config.engine_env_path)
     tail, tail_truncated = log_tail(config, engine, models_cfg)
+    launch, launch_truncated = launch_tail(config, engine)
     return {
         "engine": engine,
         "descriptor": {k: desc[k] for k in _HEADLINE if k in desc},
@@ -214,6 +215,12 @@ def surface(config, engine, models_cfg):
         # for, which is the same family of fault as every other claim here.
         "log_tail": tail,
         "log_tail_truncated": tail_truncated,
+        # What CADGER saw while starting the engine - the other half of "why did it go that
+        # way". A start that dies before the engine writes its own log is exactly the case a
+        # caller needs and exactly the one log_tail cannot cover, because those words went
+        # to the supervisor's stderr. Read this one FIRST when the engine is down.
+        "launch_tail": launch,
+        "launch_tail_truncated": launch_truncated,
         "paths": {"descriptor": os.path.join(config.engines_dir, "%s.conf" % engine),
                   "env": config.engine_env_path},
     }
@@ -454,6 +461,10 @@ def descriptor_env(desc, models_cfg, user_env):
 #     with a backup: this route is the same idea reached from the LAN.
 
 USER_KEY = "user_args"
+
+# What the supervisor calls the capture it keeps of each launch, in the store (so the
+# controller can read it). Truncated at every start: it describes THIS launch.
+LAUNCH_LOG_NAME = ".cadger-launch.log"
 
 #: Options the engine's own launcher writes: the model, the pack, the address it serves
 #: on, the key that opens it. A caller moving one of those is not tuning the engine, it
@@ -737,12 +748,36 @@ def log_tail(config, engine, models_cfg, lines=40):
     log_path = str(cfg.get("log") or "")
     if not log_path:
         return "", False
-    log_path = host_path(config, engine, log_path)
-    if not os.path.exists(log_path):
+    return _tail_at(host_path(config, engine, log_path), lines,
+                    secrets=(config.upstream_key, str(cfg.get("api_key") or "")))
+
+
+def launch_tail(config, engine, lines=40):
+    """The output of the LAST launch, as the supervisor captured it.
+
+    The engine's own log above is the rich, long-lived one, and the engine's setup writes
+    it. This is the other half: what CADGER saw while starting it. A start that dies before
+    writing a line of its own log leaves a caller with nothing to read, and that is the
+    case worth reading most - an option the engine did not understand, a draft model that
+    is not where it was expected, a path that is not there. Those words went to the
+    supervisor's stderr, which the container's log holds and this API cannot reach; the
+    supervisor now also copies them into the store, truncated at every start, so they
+    describe THIS launch rather than an accumulating pile.
+    """
+    store = (descriptor(config, engine).get("STORE") or "").strip().rstrip("/")
+    if not store:
         return "", False
-    tail, truncated = _tail(log_path, lines)
+    return _tail_at(host_path(config, engine, store + "/" + LAUNCH_LOG_NAME), lines,
+                    secrets=(config.upstream_key,))
+
+
+def _tail_at(path, lines, secrets=()):
+    """The last `lines` of a file, with any secret taken out of it."""
+    if not os.path.exists(path):
+        return "", False
+    tail, truncated = _tail(path, lines)
     text = "\n".join(tail)
-    for secret in (config.upstream_key, str(cfg.get("api_key") or "")):
+    for secret in secrets:
         if secret:
             text = text.replace(secret, "***")
     return text, truncated

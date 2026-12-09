@@ -97,6 +97,16 @@ inbound.
   than that, so a short tail is never mistaken for the whole log: the error a start failed
   with is often older than the last few lines.
 
+  `launch_tail` is the other half, and the one to read FIRST when the engine is **down**:
+  the output of the last launch, as CADGER itself saw it, truncated at every start so it
+  describes this launch rather than a pile. The engine writes its own log (the `log_tail`
+  above), and a start that dies before writing a line of it leaves a caller with nothing to
+  read — which is exactly the case worth reading, because the words that explain the death
+  went to the supervisor's stderr, where no route could reach them. A machine that refused
+  every `--mtp` start showed a log holding nothing but the engine's `--help` and no reason
+  at all; that reason is here. Read from the store (`.cadger-launch.log`), with the engine's
+  key taken out like any other answer.
+
 - **`GET /engine/flags`** reads the options a person has set on the model in force — the
   same list `GET /engine` reports, under the route a caller would guess — **and what the
   engine says IT takes**: `accepted` is every option name the engine's own `--help` named,

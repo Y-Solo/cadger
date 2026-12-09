@@ -111,13 +111,24 @@ start_engine() {
     # What the engine says IT takes, captured before the real launch so the answer is
     # there for a caller who is writing while the engine is parked.
     capture_flags
+    # The launch is CAPTURED, not inherited.
+    #
+    # The engine writes its own log, and it is the rich one (GET /engine -> log_tail). But a
+    # start that dies before writing a line leaves a caller with nothing to read: the message
+    # that explains the death - an option it did not understand, a draft model that is not
+    # there - went to THIS shell's stderr, which the container's log holds and the API cannot
+    # reach. So the child's output goes to a file in the store, truncated at every start so
+    # it describes THIS launch, where the controller serves it as GET /engine -> launch_tail.
+    LAUNCH_LOG="${CADGER_STORE:-.}/.cadger-launch.log"
+    : > "$LAUNCH_LOG" 2>/dev/null || cadger_warn \
+        "cannot write $LAUNCH_LOG - a start that fails will not be readable"
     # ENVV is intentionally unquoted: it is a list of KEY=VALUE words for `env`.
     # engine.env keys are already exported, so `env` inherits them too. Globbing is
     # disabled for this one expansion: a value holding * or ? would otherwise be
     # expanded against the current directory before `env` ever saw it.
     set -f
     # shellcheck disable=SC2086
-    env $ENVV sh -c "$CMD" &
+    env $ENVV sh -c "$CMD" >>"$LAUNCH_LOG" 2>&1 &
     CHILD=$!
     set +f
     cadger_log "engine pid $CHILD"

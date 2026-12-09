@@ -338,6 +338,49 @@ class LogTailTests(FlagsTestCase):
         self.assertEqual(("", False), engine.log_tail(self.cfg, "polystrata", MODELS))
 
 
+class LaunchTailTests(FlagsTestCase):
+    """What CADGER saw while starting the engine.
+
+    The engine's own log is written by the engine's setup, so a start that dies before
+    writing a line left a caller with nothing to read at all: the words that explained the
+    death - an option it did not understand, a draft model that was not there - went to the
+    supervisor's stderr, where no route could reach them. The supervisor copies them into
+    the store at every start, truncated, and this is the route that hands them back.
+    """
+
+    def capture(self, text):
+        self.write_descriptor()
+        path = os.path.join(self.cfg.ctrl_dir, "data", engine.LAUNCH_LOG_NAME)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_the_last_launch_comes_back(self):
+        self.capture("strata-poly: --mtp needs a value, none was given\nerror: refusing to start\n")
+        tail, truncated = engine.launch_tail(self.cfg, "polystrata")
+        self.assertIn("needs a value", tail)
+        self.assertIn("refusing to start", tail)
+        self.assertFalse(truncated)
+
+    def test_an_old_launch_is_a_cut_and_says_so(self):
+        self.capture("\n".join("log %d" % n for n in range(60)) + "\n")
+        tail, truncated = engine.launch_tail(self.cfg, "polystrata", lines=3)
+        self.assertEqual(tail.splitlines(), ["log 57", "log 58", "log 59"])
+        self.assertTrue(truncated)
+
+    def test_the_key_is_taken_out_of_it(self):
+        self.write_descriptor()
+        key = self.cfg.upstream_key
+        if not key:
+            self.skipTest("no upstream key in this configuration")
+        self.capture("engine said: %s\n" % key)
+        self.assertNotIn(key, engine.launch_tail(self.cfg, "polystrata")[0])
+
+    def test_no_launch_yet_is_not_an_error(self):
+        self.write_descriptor()
+        self.assertEqual(("", False), engine.launch_tail(self.cfg, "polystrata"))
+
+
 class TuningForwardedTests(FlagsTestCase):
     def test_only_a_descriptor_that_carries_the_placeholder_passes_it_on(self):
         self.assertEqual(engine.tuning_forwarded({"TUNING_ENV": "CONTEXT={context} KV={kv}"}),

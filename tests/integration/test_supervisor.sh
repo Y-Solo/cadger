@@ -274,4 +274,41 @@ fi
 assert_not_contains "$(cat "$CTRL/demo.flags.txt" 2>/dev/null)" '--alpha' \
     "and NOT in the control directory, which this container mounts read-only"
 
+t_begin "a start that dies says why, in the store the API reads"
+# The engine's own log is written by ITS setup, so a start that dies before writing a line
+# leaves a caller with nothing to read: the words that explained the death went to this
+# shell's stderr, which the container's log holds and the API cannot reach. The supervisor
+# now copies each launch's output into the store, truncated at every start, where the
+# controller serves it as GET /engine -> launch_tail. Before this, a machine that refused
+# every --mtp start showed a log holding nothing but the engine's --help.
+#
+# Its own supervisor: every earlier one in this file has been killed by its own test, and a
+# capture that nothing writes is exactly the failure this asserts against.
+mkdir -p "$T/store"
+# A model to serve: the test before this one EMPTIED models.conf on purpose (a machine
+# with no model parks), and a supervisor with nothing to serve starts no engine - so a
+# capture nothing writes is what a test that skips this would report as a bug.
+printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\n' > "$CTRL/models.conf"
+cat > "$CTRL/engines/demo.conf" <<EOF
+NAME=demo
+CMD=sh -c 'echo "strata-poly: --mtp needs a value, none was given" >&2; echo "refusing to start"; exit 3'
+HELP_CMD=printf 'usage: demo [--alpha] [--beta N]\n  --gamma   the third one\n'
+STORE=$T/store
+EOF
+rm -f "$CTRL/stop" "$CTRL/restart" "$T/store/.cadger-launch.log"
+CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" CADGER_POLL=1 CADGER_STOP_GRACE=2 \
+    "$SUP" >/dev/null 2>&1 &
+SUP3_PID=$!
+i=0
+while [ "$i" -lt 100 ] && ! grep -q 'needs a value' "$T/store/.cadger-launch.log" 2>/dev/null; do
+    sleep 0.2; i=$((i + 1))
+done
+kill "$SUP3_PID" 2>/dev/null
+if grep -q 'needs a value' "$T/store/.cadger-launch.log" 2>/dev/null; then
+    t_ok "the failing launch is readable in the store"
+else
+    t_fail "the failing launch is readable in the store" \
+        "$(tail -3 "$T/store/.cadger-launch.log" 2>/dev/null)"
+fi
+
 t_summary
