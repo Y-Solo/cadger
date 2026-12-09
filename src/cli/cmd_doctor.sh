@@ -49,9 +49,16 @@ doctor_fix() {
                 # The RAW value, like the installer writes it (installer/lib/checks.sh):
                 # the readers compare it with nvidia-smi, so a kv_set call here stored
                 # '550.54.14=0644' and made every later check disagree with itself.
-                printf '%s\n' "$drv" | write_atomic "$CADGER_STATE_DIR/gpu.driver" 0664
-                chgrp "$CADGER_GROUP" "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null || true
-                log_ok "CDI specification regenerated for driver ${drv:-unknown} (in the service account's home)"
+                # Under DRY_RUN, run_as_llm above prints its intent and returns 0, so this
+                # branch used to log a regeneration nobody performed - and this write, the
+                # one line here not wrapped in `run`, really did change the host.
+                if [ "${DRY_RUN:-0}" = 1 ]; then
+                    log_info "[dry-run] would record the driver in $CADGER_STATE_DIR/gpu.driver"
+                else
+                    printf '%s\n' "$drv" | write_atomic "$CADGER_STATE_DIR/gpu.driver" 0664
+                    chgrp "$CADGER_GROUP" "$CADGER_STATE_DIR/gpu.driver" 2>/dev/null || true
+                    log_ok "CDI specification regenerated for driver ${drv:-unknown} (in the service account's home)"
+                fi
                 fixed=1
             else
                 log_warn "nvidia-ctk cdi generate failed — the GPU spec is unchanged"

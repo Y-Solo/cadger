@@ -210,8 +210,8 @@ Target machine ("the PC"):
                      ${api}/engine/settings {"set":{"key":value}} changes them: checked
                      against that list, backed up, and kept across starts. Read the GET
                      FIRST - a key invented from another program's vocabulary is a 400
-                     that names nothing. NOT GET /config: that path is CADGER's own three
-                     settings (idle_timeout, proxy_port, auth), and two things called
+                     that names nothing. NOT GET /config: that path is CADGER's own four
+                     settings (idle_timeout, engine, proxy_port, auth), and two things called
                      /config is where an agent before you went looking and came back
                      reporting that the engine could not be configured at all.
                      (Both need the engine awake: while a human is at the keyboard the

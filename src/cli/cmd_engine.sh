@@ -112,13 +112,43 @@ cmd_args() {
 # change how the shell and `env` itself behave) and CADGER_* (cadger's own - engine.env is
 # group-writable, so a line there could point the stop flag at a decoy). A test reads the
 # list out of both files and fails if they ever drift apart.
-arg_key_refused() {  # arg_key_refused KEY - prints why, returns 0 when it is refused
+# The subset that is unsafe EVERYWHERE, because it changes how the shell or `env` itself
+# behaves, or because it is cadger's own (engine.env is host-written and group-writable, so a
+# line there could point the stop flag at a decoy). `try` refuses exactly this much: a
+# throwaway container may be told to use another model, but not to lose its own PATH.
+arg_key_unsafe() {  # arg_key_unsafe KEY - prints why, returns 0 when it is unsafe
     case "$1" in
         PATH|HOME|PWD|IFS|ENV|SHELL|USER|LOGNAME|LD_*) printf '%s' "it would change how the shell or 'env' itself behaves" ;;
         CADGER_*) printf '%s' "it is cadger's own setting, not the engine's" ;;
         *) return 1 ;;
     esac
     return 0
+}
+
+arg_key_refused() {  # arg_key_refused KEY - prints why, returns 0 when it is refused
+    local why
+    if why="$(arg_key_unsafe "$1")"; then printf '%s' "$why"; return 0; fi
+    if arg_key_names_the_model "$1"; then
+        printf '%s' "it names the model - set that in models.conf (cadger pull)"
+        return 0
+    fi
+    return 1
+}
+
+# The THIRD group the supervisor drops, and the one this mirror first missed: the keys the
+# active descriptor uses to name the model (MODEL_ENV / MODEL_ENV_LOCAL - LLAMA_ARG_HF_REPO,
+# LLAMA_ARG_MODEL, FAMILY, MODEL, MODEL_PATH, per engines/*.conf). They come from
+# models.conf, so engine.env must not shadow them: the two would disagree and the model would
+# silently be the wrong one. The supervisor has asked the same question since it was written;
+# this is the CLI asking it before it writes.
+arg_key_names_the_model() {  # arg_key_names_the_model KEY
+    local conf pair
+    conf="$(engine_conf "$(active_engine)")"
+    [ -r "$conf" ] || return 1
+    for pair in $(sed -n 's/^MODEL_ENV[A-Z_]*=//p' "$conf"); do
+        case "$pair" in "$1"=*) return 0 ;; esac
+    done
+    return 1
 }
 
 cmd_arg() {

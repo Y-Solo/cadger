@@ -49,7 +49,7 @@ LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(l
 2. An accepted request **rearms the idle clock** (`IdleClock`). A refused request does
    not — a `413` for a body too large cannot keep the machine alive.
 3. `GET /health` is answered directly (no timer rearm), and so is the control API:
-   `GET|POST /config`, `GET|POST /models/select`, `GET /models`, `GET|POST /engine/flags`,
+   `GET|POST /config`, `POST /models/select`, `GET /models`, `GET|POST /engine/flags`,
    `POST /engine/env`, `GET /engine`, `GET /host`. `/engine/settings` is relayed on purpose
    (it is the engine's own view of itself). Everything else is relayed as well - a path this
    API does not know reaches the engine, which is why a 503 proves nothing about whether a

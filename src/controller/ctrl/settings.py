@@ -11,7 +11,7 @@ import threading
 
 # parse comes from models.py, where the writer that produces the same shape lives: the two
 # were byte-identical copies, and a rule stated twice is a rule that drifts.
-from .models import parse   # noqa: F401  (re-exported: settings.parse is the name callers use)
+from .models import parse
 
 
 class Settings:

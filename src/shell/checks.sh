@@ -489,7 +489,10 @@ doctor_check_journal() {
     doctor_section "13. recent errors"
     doctor_require_root "journals" || return 0
     local out
-    out="$(journalctl "_SYSTEMD_USER_UNIT=$CADGER_CONTROLLER_UNIT" -p warning -n 10 --no-pager 2>/dev/null | tail -n +1)"
+    # -q matters: without it journalctl prints "-- No entries --" on STDOUT and exits 0, so
+    # a machine with a perfectly clean journal was told it had warnings or errors. That is
+    # the crying-wolf failure this file's own header says ends with nobody reading it.
+    out="$(journalctl -q "_SYSTEMD_USER_UNIT=$CADGER_CONTROLLER_UNIT" -p warning -n 10 --no-pager 2>/dev/null)"
     if [ -n "$out" ]; then
         printf '%s\n' "$out" | sed 's/^/  /'
         doctor_warn "warnings or errors in the controller journal (above)"

@@ -20,6 +20,14 @@
 # source is not.
 engine_conf() { printf '%s/%s.conf' "${CADGER_DESCRIPTORS_DIR:-$CADGER_ENGINES_DIR}" "$1"; }
 
+# The engine in force, or the shipped default when settings.conf names none. This was
+# written out eight times across the CLI, several of them in a different spelling - and one
+# reading of the rule is what keeps `cadger status`, `cadger args` and the agent prompt from
+# ever disagreeing about which engine is active.
+active_engine() {
+    local e; e="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; printf '%s' "${e:-llamacpp}"
+}
+
 engine_exists() { [ -r "$(engine_conf "$1")" ]; }
 
 engine_required() {

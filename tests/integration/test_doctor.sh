@@ -35,6 +35,7 @@ export CADGER_ENV_DIR CADGER_UNIT_DIR CADGER_BIN CADGER_ADMIN_BIN
 # desktop's power settings, the NIC's ring and the GPU. Read-only, so no password window -
 # but a test that answers differently on a laptop, a desktop and a runner is not a test.
 # Stubbed as shell functions, which shadow the binaries without PATH games.
+mkdir -p "$T/bin"   # BEFORE the shim below, which lives in it
 nmcli()      { return 1; }
 gsettings()  { return 1; }
 ethtool()    { return 1; }

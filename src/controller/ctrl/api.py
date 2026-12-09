@@ -474,16 +474,22 @@ class Handler(BaseHTTPRequestHandler):
         # engine rewrites at every setup - so the supervisor cannot watch that file for a
         # restart (it would restart for ever). It watches a marker cadger owns instead, and
         # raising it turns "takes effect at the next start" into "in a few seconds".
-        if not self.ctx.state.request_restart():
+        asked = self.ctx.state.request_restart()
+        if not asked:
             log.warning("wrote the flags but could not ask for a restart: they take effect "
                         "at the next engine start")
         self.ctx.idle.touch()   # an accepted request rearms the timer
         log.info("engine flags -> set=%s clear=%s", set_entries, clear)
+        # The note reports what HAPPENED. It used to promise a restart unconditionally while
+        # the log two lines above said the ask had failed - the same sentence for two
+        # different outcomes, which is the one thing this API must never do.
         self._json(200, {"ok": True, "set": set_entries, "clear": clear,
                          "flags": engine.flags_of(back), "path": path,
-                         "note": "the engine is asked to restart now, so this takes effect "
-                                 "in a few seconds; GET /engine carries the tail of its log "
-                                 "if that start fails"})
+                         "note": ("the engine is asked to restart now, so this takes effect "
+                                  "in a few seconds; GET /engine carries the tail of its log "
+                                  "if that start fails") if asked else
+                                 ("written, but the restart could not be asked for: this takes "
+                                  "effect at the next engine start")})
 
     def _engine_settings(self):
         """The engine's OWN settings view, under a name that cannot collide.
@@ -656,7 +662,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and normalized == "/engine/flags":
             return self._set_engine_flags()
         # The engine answers /config for ITS settings; cadger answers /config for its own
-        # three. Two /configs is one too many, so the engine's is reached under /engine/.
+        # four (idle_timeout, engine, proxy_port, auth). Two /configs is one too many, so
+        # the engine's is reached under /engine/.
         if method in ("GET", "POST") and normalized == "/engine/settings":
             return self._engine_settings()
         if method == "POST" and normalized == "/models/select":

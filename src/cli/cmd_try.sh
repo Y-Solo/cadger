@@ -68,7 +68,7 @@ try_write_env() {  # try_write_env ENVFILE
             # The same set the supervisor drops on the way into the real engine. Injecting
             # them into the test container instead would make `try` the one place they took
             # effect, and `try` exists to reproduce the real thing.
-            if reason="$(arg_key_refused "$key")"; then
+            if reason="$(arg_key_unsafe "$key")"; then
                 cadger_warn "ignoring $key: $reason"
                 continue
             fi
@@ -85,7 +85,7 @@ try_write_env() {  # try_write_env ENVFILE
             # The same set the supervisor drops on the way into the real engine. Injecting
             # them into the test container instead would make `try` the one place they took
             # effect, and `try` exists to reproduce the real thing.
-            if reason="$(arg_key_refused "$key")"; then
+            if reason="$(arg_key_unsafe "$key")"; then
                 cadger_warn "ignoring $key: $reason"
                 continue
             fi

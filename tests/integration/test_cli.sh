@@ -79,7 +79,12 @@ for k in PATH HOME PWD IFS ENV SHELL USER LOGNAME LD_PRELOAD; do
 done
 "$CLI" arg CADGER_POLL=0 >/dev/null 2>&1
 assert_ne 0 $? "cadger arg refuses a CADGER_* key, cadger's own"
-"$CLI" arg -- -PATH >/dev/null 2>&1
+# The third group, and the one the first version of this mirror missed: a key the descriptor
+# uses to NAME the model (MODEL_ENV/MODEL_ENV_LOCAL). engine.env must not shadow it, or the
+# two disagree and the model is silently the wrong one.
+"$CLI" arg FAMILY=qwen4 >/dev/null 2>&1
+assert_ne 0 $? "cadger arg refuses a key that names the model"
+"$CLI" arg -PATH >/dev/null 2>&1
 assert_ne 0 $? "and refuses to remove one either"
 
 t_begin "arg adds, replaces and removes a setting"

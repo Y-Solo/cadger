@@ -94,7 +94,7 @@ while :; do
 
     CUR=$(conf_snapshot)
     if [ "$CUR" != "$LAST" ]; then
-        cadger_log "models.conf / engine.env changed -> restarting engine=$ENGINE"
+        cadger_log "models.conf / engine.env / restart changed -> restarting engine=$ENGINE"
         stop_engine
         start_engine
         LAST=$(conf_snapshot)
