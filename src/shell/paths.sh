@@ -95,5 +95,9 @@ CADGER_CONTROLLER_IMAGE=localhost/cadger-controller:latest
 : "${CADGER_LLM_PORT_DEFAULT:=8080}"
 : "${CADGER_TRY_PORT_DEFAULT:=8090}"
 : "${CADGER_IDLE_TIMEOUT_DEFAULT:=300}"
+# Where a 'cadger try' instance keeps its own workdir: a copy of the store (minus the model
+# folder, which is bound read-only), so a test engine owns everything it writes and the
+# service account's files are never touched. Per engine, so two tests cannot clobber another.
+: "${CADGER_TRY_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/cadger/try}"
 
 

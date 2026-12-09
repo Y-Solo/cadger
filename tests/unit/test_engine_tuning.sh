@@ -45,7 +45,7 @@ CONF="$D/polystrata-src/terminal/strata-qwen4-ud-iq4_xs.json"
 # A recorded config, in the shape the engine writes: the value on its own line.
 record_context() {
     {
-        printf '{\n  "exe": "x",\n  "args": [\n    "--model",\n    "m.gguf",\n'
+        printf '{\n  "exe": "x",\n  "args": [\n    "--model",\n    "/data/gguf/UD-IQ4_XS.gguf",\n'
         printf '    "--max-context",\n    "%s",\n    "--kv",\n    "q8_0"\n  ]\n}\n' "$1"
     } > "$CONF"
 }
@@ -158,5 +158,35 @@ assert_status 0 $? "the command runs"
 assert_file "$ENGINE_FILE" "the engine's own file is left alone (no derivation ever named it)"
 assert_contains "$(cat "$T/setup.args")" '--context 262144' "the window still reaches setup"
 assert_contains "$(cat "$T/setup.args")" '--kv q4_0' "and so does the cache format"
+
+# --- MTP: a choice the engine RECORDS, and keeps even when told otherwise ------------
+# Measured on the machine this was written on: its own setup keeps the recorded draft
+# choice ("kept from your earlier ...json: mtp off") and writes --no-draft back into the
+# args, so passing --mtp on on every run was not enough - the file it reads first said no.
+# The engine's start script is what actually launches it, and it is readable, so the two
+# are compared and the file is dropped when they disagree; the setup then writes one that
+# says what was asked.
+t_begin "MTP=on drops a recorded setup that says otherwise"
+record_context 262144
+cat > "$D/polystrata-src/terminal/run-qwen4-ud-iq4_xs.sh" <<'EOF'
+#!/bin/sh
+exec strata-poly --serve --model /data/gguf/UD-IQ4_XS.gguf --no-draft --kv q8_0
+EOF
+run_env 262144 q8_0 on ""
+assert_no_file "$CONF" "the recorded setup is dropped, so the draft layer is written in"
+assert_contains "$(cat "$T/setup.args")" '--mtp on' "and setup is told to draft"
+assert_contains "$(cat "$T/cmd.out")" 'records drafting off' "with the reason said out loud"
+
+t_begin "MTP=off on a setup that already says off drops nothing"
+record_context 262144
+run_env 262144 q8_0 off ""
+assert_file "$CONF" "the recorded setup is kept (the two choices agree)"
+assert_not_contains "$(cat "$T/cmd.out")" 'records drafting' "and nothing is said about it"
+
+t_begin "no MTP asked for leaves a recorded choice alone, whatever it says"
+record_context 262144
+run_env 262144 q8_0 "" ""
+assert_file "$CONF" "the recorded setup is kept"
+assert_not_contains "$(cat "$T/cmd.out")" 'records drafting' "nothing is compared"
 
 t_summary

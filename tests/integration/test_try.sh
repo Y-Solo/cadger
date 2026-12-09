@@ -94,6 +94,24 @@ t_begin "a fresh key per run (not a machine-wide constant)"
 key2="$(sed -n 's/^API_KEY=//p' "$ENVF")"
 assert_ne "$key" "$key2" "the second run minted a different key"
 
+t_begin "a test instance gets its own workdir, with the model folder read-only"
+# The store belongs to the SERVICE account: writing there as the human half works and then
+# fails on the chmod the engine's own setup does (chmod needs ownership), and once the human
+# has written a file the service cannot write it any more. Both directions were seen on a
+# real machine within one day. So a test instance copies the store - minus the model folder,
+# which it binds read-only - and never writes to the shared one.
+export XDG_DATA_HOME="$T/home/.local/share"
+"$CLI" try ggml-org/Qwen3-0.6B-GGUF:Q8_0 >/dev/null 2>&1
+unit_body="$(cat "$UNIT")"
+assert_contains "$unit_body" "Volume=$T/home/.local/share/cadger/try/llamacpp/data:/data" \
+    "the engine's /data is the caller's own copy"
+assert_not_contains "$unit_body" "Volume=$CADGER_STATE_DIR/data:/data" \
+    "and never the shared store"
+assert_contains "$unit_body" "$CADGER_STATE_DIR/data/gguf:/data/gguf:ro" \
+    "the model folder is bound read-only inside it"
+assert_file "$T/home/.local/share/cadger/try/llamacpp/data/.cadger-try-cmd.sh" \
+    "the command file lives in the copy, where the container mounts it"
+
 t_begin "an option with no value is refused with a plain message"
 out="$("$CLI" try --engine 2>&1)"; rc=$?
 assert_ne 0 "$rc" "non-zero exit (not a shell stack trace)"
