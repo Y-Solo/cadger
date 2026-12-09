@@ -57,27 +57,35 @@ validate_ref() {  # validate_ref REF - dies on anything looks_like_ref refuses
 }
 
 # Rewrite models.conf for a new reference, keeping the tuning that is already
-# there. The controller does the same thing through the API; both paths must
-# produce the same file, which is why the defaults live here and in
-# render_vars_for(), and not in three places.
+# there - and inventing none. The controller does the same thing through the API,
+# and both paths must produce the same file; the promise they share is stated in
+# four places (README, docs/AGENT.md, docs/Q8_KV.md, config/models.conf): an
+# install presets NOTHING - no window, no KV format, no vision - so the engine's
+# own default stands and the API reports the truth. The fallbacks that used to sit
+# below disagreed with all four: they silently forced 262144/q8_0/off onto every
+# model this command touched, including on a 12 GB card where that window is the
+# wall and the cache has 200 MiB left.
 write_models_conf() {  # write_models_conf REF
     local ref="$1" family model context kv vision
     case "$ref" in
         file:*) family="file"; model="${ref#file:}" ;;   # a .gguf already in the store
         *) family="${ref%%/*}"; model="${ref#*/}"; [ "$model" = "$ref" ] && model="" ;;
     esac
-    context="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"; context="${context:-262144}"
-    kv="$(kv_get "$CADGER_MODELS_CONF" KV)";           kv="${kv:-q8_0}"
-    vision="$(kv_get "$CADGER_MODELS_CONF" VISION)";   vision="${vision:-off}"
+    context="$(kv_get "$CADGER_MODELS_CONF" CONTEXT)"
+    kv="$(kv_get "$CADGER_MODELS_CONF" KV)"
+    vision="$(kv_get "$CADGER_MODELS_CONF" VISION)"
     {
         echo "# Managed by cadger — change with: cadger pull <model>"
         echo
         echo "REF=$ref"
         echo "FAMILY=$family"
         echo "MODEL=$model"
-        echo "CONTEXT=$context"
-        echo "KV=$kv"
-        echo "VISION=$vision"
+        # Only what is set is written. A key nobody chose stays ABSENT rather than
+        # becoming an empty line, so a reader can never confuse "nobody has chosen"
+        # with "chosen as nothing".
+        if [ -n "$context" ]; then echo "CONTEXT=$context"; fi
+        if [ -n "$kv" ]; then echo "KV=$kv"; fi
+        if [ -n "$vision" ]; then echo "VISION=$vision"; fi
     } | write_atomic "$CADGER_MODELS_CONF" 0664
     # The file must stay group-writable: it is edited by the human, read by the
     # controller and the supervisor, and owned by the service account.

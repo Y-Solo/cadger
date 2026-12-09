@@ -210,7 +210,7 @@ installer_fetch_model() {
                 log_ok "Model: $name is in the shared folder and is offered to clients; the machine keeps serving $(kv_get "$CADGER_MODELS_CONF" REF)"
             fi
         else
-            log_ok "Model: $name is in the shared folder and is offered to clients (switch with: cadger model $ref)"
+            log_ok "Model: $name is in the shared folder and is offered to clients (switch with: cadger pull $ref)"
         fi
     done
 }

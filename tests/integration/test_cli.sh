@@ -32,7 +32,9 @@ SHARED_GGUF=/data/gguf
 EOF
 printf 'ref=v1.2.3\ncommit=deadbeefcafe\n' > "$CADGER_STATE_DIR/engines/demo.built"
 printf 'ENGINE=demo\nIDLE_TIMEOUT=300\nPROXY_PORT=18081\n' > "$CADGER_STATE_DIR/settings.conf"
-printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\nCONTEXT=262144\n' > "$CADGER_STATE_DIR/models.conf"
+# A value that is NOT any fallback, so "kept" is provable: with 262144 here the
+# assertion below could not tell "carried over" from "re-invented".
+printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\nCONTEXT=65536\n' > "$CADGER_STATE_DIR/models.conf"
 printf '# extra settings\n' > "$CADGER_STATE_DIR/engine.env"
 mkdir -p "$CADGER_STATE_DIR/data/demo/QUANT-X" "$CADGER_STATE_DIR/data/gguf"
 printf 'x' > "$CADGER_STATE_DIR/data/demo/QUANT-X/weights.bin"
@@ -59,7 +61,7 @@ assert_status 0 $? "switching to a known engine"
 t_begin "args renders the descriptor for the active model"
 out="$("$CLI" args)"
 assert_contains "$out" 'FAMILY=demo MODEL=QUANT-X' "model environment"
-assert_contains "$out" 'CONTEXT=262144' "the tuning models.conf carries"
+assert_contains "$out" 'CONTEXT=65536' "the tuning models.conf carries"
 assert_contains "$out" 'KV= VISION=' "and the values nobody set render EMPTY, not invented"
 assert_contains "$out" 'PORT=8080' "default environment"
 
@@ -81,7 +83,7 @@ t_begin "pull writes models.conf and keeps the tuning"
 "$CLI" pull demo/OTHER >/dev/null
 assert_eq 'demo/OTHER' "$(sed -n 's/^REF=//p' "$CADGER_STATE_DIR/models.conf")" "REF"
 assert_eq 'OTHER' "$(sed -n 's/^MODEL=//p' "$CADGER_STATE_DIR/models.conf")" "MODEL"
-assert_eq '262144' "$(sed -n 's/^CONTEXT=//p' "$CADGER_STATE_DIR/models.conf")" "CONTEXT kept"
+assert_eq '65536' "$(sed -n 's/^CONTEXT=//p' "$CADGER_STATE_DIR/models.conf")" "CONTEXT kept"
 assert_eq 'demo/OTHER' "$(sed -n '$p' "$CADGER_STATE_DIR/known.list")" "added to known.list"
 assert_eq '664' "$(stat -c '%a' "$CADGER_STATE_DIR/models.conf")" "still group-writable"
 "$CLI" pull '../../../etc/passwd' >/dev/null 2>&1
@@ -139,6 +141,18 @@ else
 fi
 assert_not_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'nope/x' "the reference is gone"
 assert_contains "$(cat "$CADGER_STATE_DIR/known.list")" 'demo/QUANT-X' "the real one is untouched"
+
+t_begin "pull invents no tuning for a model nobody has tuned"
+# The promise the README, AGENT.md, Q8_KV.md and config/models.conf all make, and that
+# this command used to break by itself: nothing is preset. A model nobody has tuned must
+# come out with no window, no KV format and no vision line - absent, not empty, so that
+# "nobody chose" cannot be read as "chose nothing".
+printf 'REF=demo/QUANT-X\nFAMILY=demo\nMODEL=QUANT-X\n' > "$CADGER_STATE_DIR/models.conf"
+"$CLI" pull demo/FRESH >/dev/null
+assert_eq '' "$(sed -n 's/^CONTEXT=//p' "$CADGER_STATE_DIR/models.conf")" "no window is invented"
+assert_eq '' "$(sed -n 's/^KV=//p' "$CADGER_STATE_DIR/models.conf")" "no KV format is invented"
+assert_eq '' "$(sed -n 's/^VISION=//p' "$CADGER_STATE_DIR/models.conf")" "no vision setting is invented"
+assert_contains "$(cat "$CADGER_STATE_DIR/models.conf")" 'REF=demo/FRESH' "and the reference did change"
 
 t_begin "and nonsense is still refused"
 if "$CLI" rm 'a/../../etc/passwd' >/dev/null 2>&1; then
