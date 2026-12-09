@@ -171,7 +171,6 @@ def measure(units, seconds, sample_ms):
     dirs = {name: tree(root) for name, root in units.items()}
     start_cpu = {name: cpu_usec(d) for name, d in dirs.items()}
     seen = {name: set(pids_in(d)) for name, d in dirs.items()}
-    first = {name: set(seen[name]) for name in units}   # today's long-lived pids
     events = {name: [] for name in units}
     t0 = time.monotonic()
     step = sample_ms / 1000.0
