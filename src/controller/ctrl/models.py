@@ -23,9 +23,11 @@ _FILE_MODE = 0o664
 _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
 # (The rule that used to live here as a DEFAULT - q8_0, not q4_0, which upstream REFUSES
 # for these families and silently runs as fp16 - is documentation only now, in
-# docs/Q8_KV.md. cadger presets no KV format, and nothing refuses one a person types: the
-# trap is written down, not pre-empted. Anything else here would be a comment claiming a
-# guard that does not exist.)
+# docs/Q8_KV.md. cadger presets no KV format, and only ONE path refuses a value: a
+# selection rejects q4_0 outright (kv_error below), because upstream runs it as fp16 without
+# saying so. Where cadger does not check - `cadger arg KV=`, POST /engine/flags - the trap is
+# written down, not pre-empted. Anything else here would be a comment claiming a guard that
+# does not exist.)
 # NOTHING is preset, on purpose. A selection used to write a context window and a KV
 # quantisation as defaults; both are choices about how the model RUNS, and the engine's
 # own default is the right answer until somebody asks for another one - through POST
@@ -87,7 +89,9 @@ def valid_context(value):
     scale = 1
     if raw.endswith("k"):
         scale, raw = 1024, raw[:-1]
-    if not raw.isdigit():
+    # isascii() is not decoration: str.isdigit() is true for "²" and "①", and int() then
+    # raises - which killed the worker thread, so the caller got nothing back at all.
+    if not (raw.isascii() and raw.isdigit()):
         return None
     tokens = int(raw) * scale
     if tokens < _CONTEXT_MIN or tokens > _CONTEXT_MAX:
@@ -138,8 +142,12 @@ def set_key(path, key, value):
     try:
         with open(path, "r", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
-    except OSError:
-        lines = []
+    except FileNotFoundError:
+        lines = []          # nothing to keep: this write creates the file
+    except OSError as exc:
+        # Readable-but-anything-else means we would be rebuilding the file from nothing,
+        # which deletes every comment that explains a key. Refuse, and say why.
+        raise OSError("cannot read %s: %s" % (path, exc))
     want = "%s=%s" % (key, value)
     out, placed = [], False
     for line in lines:
@@ -336,7 +344,7 @@ class Models:
         human reading the file does.
         """
         cfg.pop("REF", None)   # rewritten here, in canonical position
-        lines = ["# Managed by cadger - change with: cadger model <model>", "",
+        lines = ["# Managed by cadger - change with: cadger pull <model>", "",
                  "REF=%s" % ref]
         for key in _PREFERRED:
             value = cfg.pop(key, "")

@@ -94,7 +94,15 @@ class Handler(BaseHTTPRequestHandler):
         previous = self.connection.gettimeout()
         self.connection.settimeout(min(previous, 15))
         try:
-            return self.rfile.read(length)
+            data = self.rfile.read(length)
+            # A clean EOF in the middle returns SHORT without raising, so the old version
+            # handed a truncated body on as if it were whole.
+            if len(data) != length:
+                log.warning("short body from %s: %d of %d bytes",
+                            self.client_address[0], len(data), length)
+                self.send_error(400, "body truncated")
+                return None
+            return data
         except (socket.timeout, OSError) as exc:
             log.warning("short body from %s: %s", self.client_address[0], exc)
             self.send_error(400, "body truncated")
@@ -145,11 +153,14 @@ class Handler(BaseHTTPRequestHandler):
 
         Two keys are refused, with the reason rather than a bare 400:
 
-          * `proxy_port` is fixed by the engine container's own configuration too, so
-            changing it here would move the API away from the address its clients hold;
-          * the client list IS the trust boundary. A caller able to widen it could open
-            this machine to anything that can reach it, so that decision stays at the
-            keyboard - it is one line of settings.conf.
+          * `proxy_port` and `auth` are fixed by the engine container's own configuration
+            too, so a value accepted here would be a promise this machine does not keep;
+          * there is deliberately no client list to widen. This port answers anything that
+            can reach it and keeps no credential at all - that IS the boundary, chosen with
+            open eyes (docs/ARCHITECTURE.md records the outage that removed the allowlist
+            cadger used to have). A caller who needs a narrower one puts a firewall rule or
+            a tunnel in front of the port; there is no setting here that could pretend to
+            do it.
 
         Validated all-or-nothing and written in one pass: a half-applied request leaves
         the caller unable to say which half landed.
@@ -171,14 +182,17 @@ class Handler(BaseHTTPRequestHandler):
         unknown = sorted(k for k in data if k not in ("idle_timeout", "engine"))
         if unknown:
             self.send_error(400, "unknown setting(s): %s - this endpoint sets idle_timeout "
-                                 "and engine; proxy_port belongs to the install and the "
-                                 "client list is the trust boundary, both changed at the "
-                                 "keyboard" % ", ".join(unknown))
+                                 "and engine; proxy_port and auth belong to the install, and "
+                                 "there is no client list to set: this port serves anything "
+                                 "that can reach it" % ", ".join(unknown))
             return
         planned = []
         if "idle_timeout" in data:
             seconds = str(data.get("idle_timeout", "")).strip()
-            if not seconds.isdigit():
+            # isascii() first, for the reason valid_context spells out: isdigit() says yes
+            # to "²", int() refuses it, and the reader would quietly keep its own default
+            # while this route reported the setting as changed.
+            if not (seconds.isascii() and seconds.isdigit()):
                 self.send_error(400, "idle_timeout is a whole number of seconds "
                                      "(0 = never power off)")
                 return
@@ -435,13 +449,26 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             back, problem = None, str(exc)
         if problem:
+            # Restored the way every other write to a file another container reads is
+            # made: a plain copyfile truncates and rewrites in place, so an engine starting
+            # at that moment could read a half-written JSON. And the message has to be
+            # EARNED - it used to promise the earlier file was back even when the copy had
+            # just failed, which is the one answer that leaves a caller worse than a plain
+            # error would.
+            restored = False
             try:
-                shutil.copyfile(path + ".bak", path)
+                tmp = path + ".restoring"
+                shutil.copyfile(path + ".bak", tmp)
+                os.replace(tmp, path)
+                restored = True
                 log.warning("restored %s: what was written did not read back (%s)", path, problem)
             except OSError as exc:
                 log.warning("cannot restore %s: %s", path, exc)
-            self.send_error(500, "the file written does not read back (%s) - the earlier "
-                                 "one is in place again" % problem)
+            self.send_error(500, "the file written does not read back (%s) - %s" % (
+                problem,
+                "the earlier one is in place again" if restored
+                else "and putting the earlier one back FAILED: the engine has no usable "
+                     "file - restore %s.bak by hand" % path))
             return
         self.ctx.idle.touch()   # an accepted request rearms the timer
         log.info("engine flags -> set=%s clear=%s", set_entries, clear)

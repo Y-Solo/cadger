@@ -142,16 +142,20 @@ class ConfigWriteTests(ServerTestCase):
         self.start()
         status, _, body = self.request("POST", "/config", body=b'{"proxy_port": 9999}')
         self.assertEqual(400, status)
-        self.assertIn("trust boundary", body.decode())
+        self.assertIn("belong to the install", body.decode())
 
     def test_a_client_list_cannot_be_widened_from_here(self):
-        # THE security boundary: a caller able to change it could open this machine to
-        # anything that can reach it. It stays one line of settings.conf, at the keyboard.
+        # There is no client list to widen: this port serves anything that can reach it and
+        # keeps no credential at all (docs/ARCHITECTURE.md records the outage that removed
+        # the allowlist cadger used to have). The refusal has to SAY that, and the old
+        # wording did not - it and this comment both described a boundary sitting at the
+        # keyboard in settings.conf, which no longer exists: tests/integration/test_cli.sh
+        # asserts that no installer or command ever writes an ALLOWED_CLIENTS line again.
         self.start()
         status, _, body = self.request(
             "POST", "/config", body=b'{"allowed_clients": "0.0.0.0/0"}')
         self.assertEqual(400, status)
-        self.assertIn("trust boundary", body.decode())
+        self.assertIn("no client list to set", body.decode())
 
     def test_a_bad_idle_timeout_is_refused_and_nothing_is_written(self):
         self.start(idle="60")

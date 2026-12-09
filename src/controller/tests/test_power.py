@@ -22,10 +22,15 @@ class _Result:
 
 class LogBackendTests(unittest.TestCase):
     def test_log_backend_executes_nothing(self):
-        # If it ever shells out, this blows up: proves 'log' is inert.
-        with mock.patch("subprocess.run", side_effect=AssertionError("ran a command")):
-            pm = PowerManager("log")
-            self.assertTrue(pm.perform())
+        # If it ever shells out, this blows up: proves 'log' is inert. The runner is
+        # INJECTED on purpose - patching subprocess.run cannot intercept it, because
+        # PowerManager binds runner=subprocess.run as a default argument at definition
+        # time, so the mock was never the object the code called and this test passed
+        # even with the branch shelling out.
+        def boom(*args, **kwargs):
+            raise AssertionError("ran a command")
+
+        self.assertTrue(PowerManager("log", runner=boom).perform())
 
     def test_log_backend_reports_success_and_does_not_retry(self):
         pm = PowerManager("log")
