@@ -90,8 +90,12 @@ inbound.
   controller re-reads it within seconds, so nothing restarts. `engine` must be an installed
   descriptor — a machine told to run one it does not have is a start that cannot work,
   which the caller would never see. Two keys are refused **with their reason**: the API port
-  (the engine's container fixes it too) and the client list, which *is* the trust boundary —
-  a caller able to widen it could open this machine to anything that can reach it.
+  and how it authenticates, because the engine's container fixes both — a value accepted here
+  would be a promise this machine does not keep. And there is deliberately **no client list
+  to widen**: this port answers everything that can reach it, and it keeps no credential at
+  all. That is the boundary, chosen with open eyes (docs/ARCHITECTURE.md records the outage
+  that removed the allowlist cadger used to have), and a caller who needs a narrower one puts
+  a firewall rule or a tunnel in front of the port rather than a setting inside it.
 
 - **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
   it accepts and what each one means, `POST {"set":{…}}` changes them (checked
