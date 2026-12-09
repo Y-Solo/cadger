@@ -199,7 +199,15 @@ installer_install_tools() {
 # gaming PC running all night for nothing.
 installer_install_polkit() {
     if [ "${POWEROFF_BACKEND:-auto}" = none ]; then
-        log_step "Idle power-off: disabled on request (no polkit rule installed)"
+        # "no polkit rule installed" has to mean no rule EXISTS. Re-running with =none
+        # after a normal install used to leave the privilege grant live in the file while
+        # telling the operator it was off.
+        if [ -e "$CADGER_POLKIT_FILE" ]; then
+            log_step "Idle power-off: disabled on request - removing the privilege grant"
+            rm -f "$CADGER_POLKIT_FILE" || log_warn "cannot remove $CADGER_POLKIT_FILE"
+        else
+            log_step "Idle power-off: disabled on request (no polkit rule installed)"
+        fi
         return 0
     fi
     log_step "Privilege grant (polkit)"

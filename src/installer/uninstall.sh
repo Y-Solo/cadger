@@ -29,10 +29,16 @@ _group="${CADGER_GROUP:-cadger}"
 _root="${CADGER_ROOT:-}"
 LLM_USER="$_llm_user"
 GROUP="$_group"
-# Overridable ONLY for the test suite, which runs the whole script against a temporary
-# tree. LLM_HOME deliberately is NOT settable on its own: it is the one this script
-# deletes, and a stray value there would delete somebody else's directory.
-LLM_HOME="${CADGER_LLM_HOME:-/home/$LLM_USER}"
+# The home this script DELETES. Taken from the environment ONLY inside a CADGER_ROOT tree,
+# which is how the test suite reaches a temporary one; a bare CADGER_LLM_HOME in a root
+# shell is ignored. The comment here used to say exactly that while the line below honoured
+# the override anywhere, so one stray export turned the rm -rf further down loose on an
+# arbitrary directory.
+if [ -n "$_root" ] && [ -n "${CADGER_LLM_HOME:-}" ]; then
+    LLM_HOME="$CADGER_LLM_HOME"
+else
+    LLM_HOME="/home/$LLM_USER"
+fi
 STATE_DIR="${CADGER_STATE_DIR:-${_root}/var/lib/cadger}"
 CALLER="${SUDO_USER:-root}"
 KEEP_DATA="${KEEP_DATA:-0}"
