@@ -147,8 +147,10 @@ no_model_words() {
 # files that change what the engine runs go in: models.conf (a model switch),
 # engine.env (the human's extra settings) and restart (the controller's marker,
 # raised when a caller edits the engine's flags - which live in a file the engine
-# rewrites, so it cannot be watched itself). settings.conf is NOT watched here: a
-# change of ENGINE is an install-time event that recreates the unit.
+# rewrites, so it cannot be watched itself). settings.conf is NOT watched here: the
+# CONTROLLER re-reads it within seconds, but swapping the engine this supervisor holds
+# takes a 'cadger restart' - a plain edit of ENGINE in settings.conf does not recreate
+# the unit, it waits for the next start (the CLI says so when it writes it).
 conf_snapshot() {
     { cat "$CADGER_MODELS_CONF" 2>/dev/null
       cat "$CADGER_ENGINE_ENV" 2>/dev/null
