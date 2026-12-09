@@ -160,5 +160,6 @@ must agree on the key names; that agreement is the only coupling.
 - **Atomic writes.** Anything a shell might read (the key/value control files) is
   written to a temp file in the same directory and renamed into place.
 - **Validate what comes from the network or the command line** before it becomes a
-  path or a line in a shell-read file (`valid_name`, `valid_slug`).
+  path or a line in a shell-read file (`valid_slug` for a name/slug, `validate_ref`
+  for a model reference).
 - No emoji.

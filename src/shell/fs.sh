@@ -84,26 +84,6 @@ require_state_dir() {
     fi
 }
 
-# path_under BASE PATH — refuse anything that would escape BASE when a name
-# coming from the network or from the command line is turned into a path.
-path_under() {
-    case "$2" in
-        "$1"/*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# A reference or a file name that lands in a shell-read file, or in a path:
-# no shell metacharacter, no option-looking leading dash, no '.', '..', no
-# empty component. Conservative on purpose — it rejects nothing legitimate.
-valid_name() {  # valid_name NAME [MAXLEN]
-    local n="$1" max="${2:-128}"
-    [ -n "$n" ] && [ "${#n}" -le "$max" ] || return 1
-    case "$n" in *[!A-Za-z0-9._+/-]*) return 1 ;; esac
-    case "$n" in .*|/*|-*|*..*|*//*|*/) return 1 ;; esac
-    return 0
-}
-
 # Same, but for a value that only ever becomes an environment variable or an
 # argument: no '/' and no ':'. Used for HF repo names and quant tags.
 valid_slug() {  # valid_slug NAME [MAXLEN]

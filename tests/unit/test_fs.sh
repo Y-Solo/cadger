@@ -53,21 +53,13 @@ leftover=0
 for f in "$T"/.cadger.tmp.*; do [ -e "$f" ] && leftover=1; done
 assert_eq '0' "$leftover" "no .cadger.tmp.* file left behind"
 
-t_begin "valid_name / valid_slug"
-# ':' is deliberately NOT in valid_name's alphabet (it is in validate_ref's):
-# this one guards file names, where a colon has no business.
-for ok in model.gguf family/size a-b_c.d+e; do
-    if valid_name "$ok"; then t_ok "valid_name accepts $ok"; else t_fail "valid_name accepts $ok"; fi
+t_begin "valid_slug"
+# A name that only ever becomes an environment variable or an argument: no '/', no ':'.
+for ok in model.gguf a-b_c.d+e demo llamacpp; do
+    if valid_slug "$ok"; then t_ok "valid_slug accepts $ok"; else t_fail "valid_slug accepts $ok"; fi
 done
-for bad in '' '../etc' '/abs' '-flag' 'a b' 'a/b/' 'x//y' "$(printf 'a\tb')"; do
-    if valid_name "$bad"; then t_fail "valid_name refuses [$bad]"; else t_ok "valid_name refuses [$bad]"; fi
-done
-for bad in 'a/b' '.' '-x' 'a b'; do
+for bad in '' 'a/b' '.' '-x' 'a b' '../etc' '/abs'; do
     if valid_slug "$bad"; then t_fail "valid_slug refuses [$bad]"; else t_ok "valid_slug refuses [$bad]"; fi
 done
-
-t_begin "path_under"
-if path_under /data/gguf /data/gguf/a.gguf; then t_ok "inside"; else t_fail "inside"; fi
-if path_under /data/gguf /data/gguf-other/a; then t_fail "outside refused"; else t_ok "outside refused"; fi
 
 t_summary
