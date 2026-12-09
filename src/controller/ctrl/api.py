@@ -470,12 +470,20 @@ class Handler(BaseHTTPRequestHandler):
                 else "and putting the earlier one back FAILED: the engine has no usable "
                      "file - restore %s.bak by hand" % path))
             return
+        # The launch line changed, and it changed in the engine's OWN run config, which the
+        # engine rewrites at every setup - so the supervisor cannot watch that file for a
+        # restart (it would restart for ever). It watches a marker cadger owns instead, and
+        # raising it turns "takes effect at the next start" into "in a few seconds".
+        if not self.ctx.state.request_restart():
+            log.warning("wrote the flags but could not ask for a restart: they take effect "
+                        "at the next engine start")
         self.ctx.idle.touch()   # an accepted request rearms the timer
         log.info("engine flags -> set=%s clear=%s", set_entries, clear)
         self._json(200, {"ok": True, "set": set_entries, "clear": clear,
                          "flags": engine.flags_of(back), "path": path,
-                         "note": "the engine takes this up at its next start; GET /engine "
-                                 "carries the tail of its log if that start fails"})
+                         "note": "the engine is asked to restart now, so this takes effect "
+                                 "in a few seconds; GET /engine carries the tail of its log "
+                                 "if that start fails"})
 
     def _engine_settings(self):
         """The engine's OWN settings view, under a name that cannot collide.

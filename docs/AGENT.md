@@ -79,7 +79,11 @@ inbound.
   **the person's own**. Its setup does not eat them, and it applies them over what it
   generated, at every start. Options its own launcher writes (`--model`, `--api-key`,
   `--host`, `--port`…) are refused, with that reason. A request carrying one bad
-  option writes nothing at all.
+  option writes nothing at all. Writing here also asks the supervisor to restart the engine,
+  so what you set takes effect in a few seconds rather than at some later start: those
+  options live in the engine's own run config, which IT rewrites every time it sets a model
+  up, so the request travels through a marker cadger owns (watching the engine's file would
+  restart for ever). `GET /engine` carries the tail of the log if that start fails.
 
 - **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or `{"unset":["KEY"]}` —
   the one file a caller may write for an engine, with no root. The supervisor watches

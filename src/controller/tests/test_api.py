@@ -800,6 +800,20 @@ class EngineFlagRouteTests(ServerTestCase):
         self.assertEqual(data["flags"], ["--vram-reserve-mib", "700"],
                          "and the person's own options stay a separate list")
 
+    def test_writing_flags_asks_for_a_restart(self):
+        # What a caller expects after writing a launch option: for it to apply. The request
+        # travels through a marker the supervisor watches, because the file the flags live
+        # in is rewritten by the ENGINE at every setup - watching that one restarts for ever.
+        self.useState()
+        marker = os.path.join(self.ctrl, "restart")
+        self.assertFalse(os.path.exists(marker), "nothing asked for a restart yet")
+        self.flags(set=["--vram-reserve-mib", "700"])
+        self.assertTrue(os.path.exists(marker), "the write raised the marker")
+        first = open(marker, encoding="utf-8").read()
+        self.flags(set=["--vram-reserve-mib", "701"])
+        self.assertNotEqual(first, open(marker, encoding="utf-8").read(),
+                            "and its content changes on every request")
+
     def test_the_route_also_reports_what_the_engine_says_it_takes(self):
         # The catalogue comes from the engine's own --help, captured by the supervisor at
         # start, so a caller can validate a name before writing it - the one thing a blind

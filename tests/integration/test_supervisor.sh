@@ -81,6 +81,25 @@ CADGER_CTRL="$CTRL" CADGER_STORE="$T/store" CADGER_POLL=1 CADGER_STOP_GRACE=2 \
 SUP_PID=$!
 trap 'sup_cleanup' EXIT
 
+t_begin "the restart marker restarts the engine"
+# The controller's lever for "the launch line changed". The engine's flags live in a file the
+# ENGINE rewrites at every setup, so the request travels through a marker cadger owns - and
+# the supervisor has to act on it, or a caller's flag write would sit unapplied until
+# something else happened to cause a start.
+before="$(engine_pid)"
+printf '%s\n' "$(date +%s%N)" > "$CTRL/restart"
+tries=0
+while [ "$tries" -lt 40 ]; do
+    [ "$(engine_pid)" != "$before" ] && break
+    sleep 0.5
+    tries=$((tries + 1))
+done
+if [ "$(engine_pid)" != "$before" ]; then
+    t_ok "the engine restarted (pid changed from $before)"
+else
+    t_fail "the marker did not restart the engine" "the pid stayed $before"
+fi
+
 # The way out, as a function rather than a one-liner in the trap: shellcheck reads a
 # single-quoted trap body as text and cannot see the assignment inside it, so 'p' was
 # reported as referenced-but-never-assigned (SC2154) - and the CI, which runs shellcheck,

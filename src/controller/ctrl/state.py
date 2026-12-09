@@ -7,6 +7,7 @@ GPU". Either flag makes the X-LLM-State header report "busy"; otherwise it is
 "free".
 """
 import os
+import time
 
 STATE_BUSY = "busy"
 STATE_FREE = "free"
@@ -30,6 +31,27 @@ class State:
         if os.path.exists(self._stop) or os.path.exists(self._try):
             return STATE_BUSY
         return STATE_FREE
+
+    def request_restart(self):
+        """Ask the supervisor to restart the engine, through a file it already watches.
+
+        A caller who edits the engine's flags expects them to take effect; they live in the
+        engine's own run config, which the ENGINE rewrites at every setup, so that file
+        cannot be watched for a restart - it would restart for ever. This marker is
+        cadger's own, its content changes on every request, and conf_snapshot() includes it.
+        Returns False when it could not be written, so the caller can say so.
+        """
+        path = os.path.join(os.path.dirname(self._stop), "restart")
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("%d\n" % time.time_ns())
+        except OSError:
+            return False
+        try:
+            os.chmod(path, 0o664)   # the human group reads it, like the other flags
+        except OSError:
+            pass
+        return True
 
     def ensure_stop(self):
         """Create the stop flag. Returns True only when it was created now."""

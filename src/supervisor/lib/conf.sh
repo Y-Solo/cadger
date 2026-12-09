@@ -39,6 +39,11 @@ CADGER_STOP_FLAG="$CADGER_CTRL/stop"
 # shellcheck disable=SC2034
 CADGER_TRY_FLAG="$CADGER_CTRL/try"
 CADGER_ENGINE_ENV="$CADGER_CTRL/engine.env"
+# Raised by the controller when a caller edits the engine's own flags. Those flags live in
+# the engine's run config, which the ENGINE rewrites at every setup - put THAT in the
+# fingerprint below and the loop restarts for ever. So the request travels through a file
+# cadger owns, and the engine never writes it.
+CADGER_RESTART_MARK="$CADGER_CTRL/restart"
 
 # --- the active engine, and its descriptor -----------------------------------
 # desc ENGINE KEY — the descriptor is a flat KEY=VALUE file; the LAST value wins,
@@ -130,9 +135,13 @@ no_model_words() {
 }
 
 # conf_snapshot — the fingerprint the main loop watches for a restart. Only the
-# files that change what the engine runs go in: models.conf (a model switch) and
-# engine.env (the human's extra settings). settings.conf is NOT watched here: a
+# files that change what the engine runs go in: models.conf (a model switch),
+# engine.env (the human's extra settings) and restart (the controller's marker,
+# raised when a caller edits the engine's flags - which live in a file the engine
+# rewrites, so it cannot be watched itself). settings.conf is NOT watched here: a
 # change of ENGINE is an install-time event that recreates the unit.
 conf_snapshot() {
-    { cat "$CADGER_MODELS_CONF" 2>/dev/null; cat "$CADGER_ENGINE_ENV" 2>/dev/null; } || true
+    { cat "$CADGER_MODELS_CONF" 2>/dev/null
+      cat "$CADGER_ENGINE_ENV" 2>/dev/null
+      cat "$CADGER_RESTART_MARK" 2>/dev/null; } || true
 }
