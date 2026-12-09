@@ -74,11 +74,10 @@ jobs:
         # Standard library only, so there is nothing to install and no version to
         # pin: the same command works on a runner and inside the image.
         run: |
-          if [ -d src/controller/tests ]; then
-            python3 -m unittest discover -s src/controller/tests -t src/controller -v
-          else
-            echo "no controller tests yet"
-          fi
+          # The directory is in-tree; a gate that passes when it is missing is a gate
+          # that can go green while running nothing at all.
+          test -d src/controller/tests
+          python3 -m unittest discover -s src/controller/tests -t src/controller -v
 
   image:
     name: controller image builds
