@@ -57,6 +57,14 @@ assert_contains "$("$CLI" current)" 'active: demo/QUANT-X' "active model"
 assert_ne 0 $? "an unknown engine is refused"
 "$CLI" engine demo >/dev/null
 assert_status 0 $? "switching to a known engine"
+# A name carrying '/' must be refused here too. POST /config refuses one, and a name
+# that escaped the engines directory ($ENGINES_DIR/../evil.conf reads as a descriptor)
+# would otherwise be written into settings.conf and reach the runtime.
+"$CLI" engine '../evil' >/dev/null 2>&1
+assert_ne 0 $? "an engine name with '/' is refused"
+"$CLI" set engine '../evil' >/dev/null 2>&1
+assert_ne 0 $? "and so is 'cadger set engine' with one"
+assert_not_contains "$(cat "$CADGER_STATE_DIR/settings.conf")" '../evil' "which never reaches settings.conf"
 
 t_begin "args renders the descriptor for the active model"
 out="$("$CLI" args)"

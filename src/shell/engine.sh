@@ -30,6 +30,14 @@ active_engine() {
 engine_exists() { [ -r "$(engine_conf "$1")" ]; }
 
 engine_required() {
+    # The NAME is checked before the descriptor is looked for. engine_exists only asks
+    # whether a FILE is readable, so a name carrying '/' escaped the engines directory
+    # ($ENGINES_DIR/../evil.conf read as a descriptor) and then landed in settings.conf.
+    # POST /config already refuses any engine name with a '/': the CLI, the installer and
+    # 'cadger try' now refuse the same set, through this one function, so a name that
+    # reaches the runtime is always one the API can serve.
+    valid_slug "$1" || cadger_die \
+        "invalid engine name: $1 (letters, digits, . _ + - only; no '/')"
     engine_exists "$1" || cadger_die \
         "unknown engine: $1 (no descriptor $(engine_conf "$1")).
   Installed engines: $(engine_names | tr '\n' ' ')
