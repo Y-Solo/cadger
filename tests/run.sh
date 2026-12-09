@@ -21,20 +21,33 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 MODE="${1:-unit}"
 FAILED=""
+EMPTY=""
 RUN=0
 
 run_dir() {  # run_dir PATH
-    [ -d "$1" ] || return 0
+    # A mode that matches NO test file is a FAILURE, not a green run. This used to
+    # return 0 with "0 file(s) run, all green" when tests/unit (or tests/integration)
+    # was missing or empty - the same silence the CI's controller job guards against
+    # in one line ("a gate that can go green while running nothing at all"), which the
+    # shell runner it calls through 'make test' had left open.
     command -v bash >/dev/null 2>&1 || { echo "bash is required to run the tests" >&2; exit 2; }
-    for f in "$1"/*.sh; do
-        [ -e "$f" ] || continue
-        RUN=$((RUN + 1))
-        printf '\n== %s\n' "$f"
-        # bash, not sh: the test files source the shell libraries under test, and
-        # those are bash (arrays). /bin/sh is dash on Debian and Ubuntu, and a test
-        # that failed there would be reporting the wrong thing.
-        if ! bash "$f"; then FAILED="$FAILED $f"; fi
-    done
+    DIR_RAN=0
+    if [ -d "$1" ]; then
+        for f in "$1"/*.sh; do
+            [ -e "$f" ] || continue
+            DIR_RAN=$((DIR_RAN + 1))
+            RUN=$((RUN + 1))
+            printf '\n== %s\n' "$f"
+            # bash, not sh: the test files source the shell libraries under test, and
+            # those are bash (arrays). /bin/sh is dash on Debian and Ubuntu, and a test
+            # that failed there would be reporting the wrong thing.
+            if ! bash "$f"; then FAILED="$FAILED $f"; fi
+        done
+    fi
+    if [ "$DIR_RAN" = 0 ]; then
+        printf '\n!! no test file in %s — refusing to report a green run\n' "$1" >&2
+        EMPTY="$EMPTY $1"
+    fi
 }
 
 # The tests run against the ASSEMBLED artifacts: that is what gets installed, so a
@@ -54,8 +67,9 @@ case "$MODE" in
 esac
 
 printf '\n== summary ==\n'
-if [ -n "$FAILED" ]; then
+if [ -n "$FAILED" ] || [ -n "$EMPTY" ]; then
     printf '%d file(s) run, failures in:%s\n' "$RUN" "$FAILED"
+    [ -n "$EMPTY" ] && printf 'no test file in:%s\n' "$EMPTY"
     exit 1
 fi
 printf '%d file(s) run, all green\n' "$RUN"
