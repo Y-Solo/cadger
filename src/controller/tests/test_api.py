@@ -257,6 +257,26 @@ class ConfigRouteTests(ServerTestCase):
 
 
 class ModelsRouteTests(ServerTestCase):
+    def test_the_catalogue_includes_a_split_model_the_machine_holds(self):
+        # The route an agent reads to learn what this machine has. A two-part set ON DISK
+        # used to be invisible here - a part is not a model of its own - so a machine
+        # actively serving that model answered with an EMPTY catalogue, and the setup
+        # prompt's list and this one disagreed about whether the model existed at all.
+        self.start()
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "llamacpp.conf"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("NAME=llamacpp\nMODEL_COUNT=1\n"
+                     "MODEL_1_REF=file:Big-00001-of-00002.gguf\n"
+                     "MODEL_1_PART_1=Big-00001-of-00002.gguf|10|aa\n"
+                     "MODEL_1_PART_2=Big-00002-of-00002.gguf|10|bb\n")
+        gguf = os.path.join(self.ctrl, "data", "gguf")
+        os.makedirs(gguf, exist_ok=True)
+        for name in ("Big-00001-of-00002.gguf", "Big-00002-of-00002.gguf"):
+            open(os.path.join(gguf, name), "w", encoding="utf-8").close()
+        _, _, body = self.request("GET", "/models")
+        self.assertEqual(["file:Big-00001-of-00002.gguf"], json.loads(body)["available"])
+
     def test_models_lists_before_any_select(self):
         self.start()
         status, _, body = self.request("GET", "/models")

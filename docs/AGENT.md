@@ -33,7 +33,12 @@ inbound.
     asked for and the cache format (both empty if nobody has asked, which is the honest
     answer: that value is the engine's choice, not cadger's);
   - `available` — everything the store **holds**, in a shape you can select right
-    now: an inventory of the folder, so a file fetched a minute ago is already in it;
+    now: an inventory of the folder, so a file fetched a minute ago is already in it.
+    A model made of several files is here as ONE entry, under the reference the engine's
+    own descriptor gives it (`MODEL_n_REF` — for these engines the first shard, which is
+    exactly what a client selects for the set), and only when every one of its files is
+    present. Its parts are never listed separately, and a set missing a shard is not
+    offered at all: half a model is a choice that cannot start;
   - `known` — everything ever asked for, including what the disk no longer has.
 
   **Offer `active` plus `available`.** Never offer `known`; never offer a picture

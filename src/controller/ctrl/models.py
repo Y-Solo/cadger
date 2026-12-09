@@ -228,6 +228,43 @@ def is_model_file(name):
     return not _SPLIT_RE.search(name)
 
 
+def declared_offers(descriptor, folder):
+    """The engine's declared offers whose every file is in the store, in order.
+
+    One offer per MODEL_n_* block: MODEL_n_REF is the reference a client selects - the
+    engine's own name for the set - and MODEL_n_PART_k names one file, with its size,
+    hash and url after a '|'. An offer that declares no PART is present when the single
+    file its REF names is.
+
+    This is the descriptor's own vocabulary, read as data: nothing is invented here, and
+    an engine that declares no offer (or no MODEL_COUNT at all) contributes nothing. It
+    is what makes a model added to a descriptor visible without touching this file, and
+    what the setup prompt already lists - the same rule, in the two places a client reads
+    it, so they cannot disagree about whether a model is here.
+    """
+    try:
+        count = int((descriptor.get("MODEL_COUNT") or "").strip())
+    except ValueError:
+        count = 0
+    out = []
+    for n in range(1, count + 1):
+        ref = (descriptor.get("MODEL_%d_REF" % n) or "").strip()
+        if not ref:
+            continue
+        names, k = [], 1
+        while True:
+            raw = (descriptor.get("MODEL_%d_PART_%d" % (n, k)) or "").strip()
+            if not raw:
+                break
+            names.append(raw.split("|", 1)[0])
+            k += 1
+        if not names and ref.startswith("file:"):
+            names = [ref[len("file:"):]]
+        if names and all(os.path.exists(os.path.join(folder, nm)) for nm in names):
+            out.append(ref)
+    return out
+
+
 class Models:
     def __init__(self, models_path, known_path):
         self._models = models_path
@@ -246,21 +283,34 @@ class Models:
         restart that cannot work, and the remote agent would see neither."""
         return os.path.join(os.path.dirname(self._models), "data", "gguf", name)
 
-    def available(self):
+    def available(self, descriptor=None):
         """The references a client could select for what the store HOLDS.
 
         Not the same thing as `known`, which is the HISTORY of what has been asked
         for - any well-formed pair, posted by any client, may sit there and no longer
-        resolve. This is an inventory of the folder, restricted to the shapes that
-        name a model, so a file fetched a minute ago is offered without anyone having
-        had to select it first.
+        resolve. This is an inventory of the folder, so a file fetched a minute ago is
+        offered without anyone having had to select it first.
+
+        A SPLIT model is why this takes the descriptor. Its parts are not models of
+        their own (is_model_file below says so, and it is right), so the folder scan
+        alone skips every one of them and a 32 GB model the machine DOES hold reads as
+        nothing at all - which is how a client was shown an empty store while the
+        machine's own active model sat in it, and how the setup prompt told an agent to
+        offer a file the API never mentioned. The engine's own reference for the set
+        (MODEL_n_REF, the one the installer selects) is what a client should be given
+        instead, and it is offered only when every file the offer names is present: a
+        set missing a shard does not load, so offering it would be a choice that fails.
         """
         folder = os.path.join(os.path.dirname(self._models), "data", "gguf")
+        refs = declared_offers(descriptor or {}, folder)
         try:
             names = os.listdir(folder)
         except OSError:
-            return []
-        return ["file:%s" % n for n in sorted(names) if is_model_file(n)]
+            names = []
+        for name in sorted(names):
+            if is_model_file(name) and "file:%s" % name not in refs:
+                refs.append("file:%s" % name)
+        return refs
 
     def known(self):
         try:

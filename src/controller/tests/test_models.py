@@ -81,6 +81,58 @@ class ModelsTests(unittest.TestCase):
             open(os.path.join(folder, name), "w", encoding="utf-8").close()
         self.assertEqual(["file:Model-UD-IQ4_XS.gguf"], self.store.available())
 
+    def test_a_split_model_the_store_holds_is_offered_under_its_own_reference(self):
+        # The bug this answers: a 32 GB two-part set ON DISK was invisible, because a part
+        # is not a model of its own - the folder scan skipped both, so a client was told
+        # the store held nothing while the machine's own active model sat in it. The
+        # reference offered is the descriptor's (what the installer selects), not a guess.
+        folder = os.path.join(os.path.dirname(self.models_path), "data", "gguf")
+        os.makedirs(folder, exist_ok=True)
+        for name in ("Big-00001-of-00002.gguf", "Big-00002-of-00002.gguf"):
+            open(os.path.join(folder, name), "w", encoding="utf-8").close()
+        descriptor = {
+            "MODEL_COUNT": "2",
+            "MODEL_1_REF": "file:Big-00001-of-00002.gguf",
+            "MODEL_1_PART_1": "Big-00001-of-00002.gguf|10|aa",
+            "MODEL_1_PART_2": "Big-00002-of-00002.gguf|10|bb",
+            "MODEL_2_REF": "qwen4/UD-IQ4_XS",       # declared, but nothing of it is here
+            "MODEL_2_PART_1": "Absent.gguf|10|cc",
+        }
+        self.assertEqual(["file:Big-00001-of-00002.gguf"], self.store.available(descriptor))
+
+    def test_an_offer_missing_a_shard_is_not_offered(self):
+        # Half a split model does not load, so offering it is a switch that fails - the
+        # same mistake as offering a picture reader as a model.
+        folder = os.path.join(os.path.dirname(self.models_path), "data", "gguf")
+        os.makedirs(folder, exist_ok=True)
+        open(os.path.join(folder, "Big-00001-of-00002.gguf"), "w", encoding="utf-8").close()
+        descriptor = {
+            "MODEL_COUNT": "1",
+            "MODEL_1_REF": "file:Big-00001-of-00002.gguf",
+            "MODEL_1_PART_1": "Big-00001-of-00002.gguf|10|aa",
+            "MODEL_1_PART_2": "Big-00002-of-00002.gguf|10|bb",
+        }
+        self.assertEqual([], self.store.available(descriptor))
+
+    def test_an_offer_with_no_part_is_offered_once_its_file_is_there(self):
+        folder = os.path.join(os.path.dirname(self.models_path), "data", "gguf")
+        os.makedirs(folder, exist_ok=True)
+        open(os.path.join(folder, "Solo.gguf"), "w", encoding="utf-8").close()
+        descriptor = {"MODEL_COUNT": "1", "MODEL_1_REF": "file:Solo.gguf"}
+        # ONCE, not twice: the folder scan names the same file, and a list carrying one
+        # model twice reads as two models - which is what a client's picker would show.
+        self.assertEqual(["file:Solo.gguf"], self.store.available(descriptor))
+
+    def test_an_engine_declaring_nothing_contributes_nothing(self):
+        # No MODEL_COUNT, no offers, and a MODEL_COUNT that is not a number: the descriptor
+        # is data, and bad data must not invent a model. Legacy descriptors (a bare
+        # SUGGEST_FILE) are covered by the folder scan alone, which is why this stays.
+        folder = os.path.join(os.path.dirname(self.models_path), "data", "gguf")
+        os.makedirs(folder, exist_ok=True)
+        open(os.path.join(folder, "Solo.gguf"), "w", encoding="utf-8").close()
+        for descriptor in ({}, {"MODEL_COUNT": ""}, {"MODEL_COUNT": "lots"}):
+            self.assertEqual(["file:Solo.gguf"], self.store.available(descriptor), descriptor)
+
     def test_read_missing_is_empty(self):
         self.assertEqual(self.store.read(), {})
         self.assertEqual(self.store.known(), [])

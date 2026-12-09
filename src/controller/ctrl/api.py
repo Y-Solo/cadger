@@ -336,7 +336,12 @@ class Handler(BaseHTTPRequestHandler):
                        "context": cfg.get("CONTEXT", ""), "kv": cfg.get("KV", "")},
             "model_selected": chosen,
             "known": self.ctx.models.known(),
-            "available": self.ctx.models.available(),
+            # The descriptor goes in because a split model's parts are not models of
+            # their own: without it, a machine holding one 32 GB set offered an EMPTY
+            # catalogue, and the agent reading this endpoint had no way to see the model
+            # the machine was actually serving.
+            "available": self.ctx.models.available(
+                engine.descriptor(self.ctx.config, self.ctx.engine())),
             "state": state,
         })
 
