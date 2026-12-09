@@ -57,4 +57,21 @@ out="$(installer_ensure_group 2>&1)"
 assert_contains "$out" "could not add tester to 'systemd-journal'" "the failure is warned"
 assert_not_contains "$out" "added to" "and nothing is claimed as added"
 
+t_begin "the record names the caller, so uninstall knows whose memberships to revoke"
+CADGER_STATE_DIR="$T/state"; CADGER_LLM_USER="llm"
+export CADGER_STATE_DIR CADGER_LLM_USER
+mkdir -p "$CADGER_STATE_DIR"
+CREATED_GROUP=1; ADDED_JOURNAL=1; ADDED_MEMBERSHIP=1; CALLER="tester"
+installer_record_created
+body="$(cat "$CADGER_STATE_DIR/created")"
+assert_contains "$body" 'group' "the group marker is written"
+assert_contains "$body" 'journal' "the journal marker is written"
+assert_contains "$body" 'membership' "the membership marker is written"
+assert_contains "$body" 'caller=tester' "and WHO it was granted to"
+
+t_begin "a re-install with no caller does not erase the earlier record"
+CREATED_GROUP=0; ADDED_JOURNAL=0; ADDED_MEMBERSHIP=0; CALLER=""
+installer_record_created
+assert_contains "$(cat "$CADGER_STATE_DIR/created")" 'caller=tester' "the earlier caller survives"
+
 t_summary

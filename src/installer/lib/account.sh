@@ -102,6 +102,39 @@ installer_ensure_group() {
     fi
 }
 
+# What this install CREATED (as opposed to adopted): the group, a systemd-journal
+# membership cadger granted, and WHO it granted them to. The uninstaller reads this file
+# before it removes the state directory, and revokes only what is listed here.
+#
+# The caller is recorded because the uninstaller cannot always see it: `sudo cadger
+# uninstall` re-execs through sudo, which resets SUDO_USER to root, and the per-user step
+# then had no idea whose memberships to revoke - it skipped them and left the human in
+# 'systemd-journal'. The name is kept across re-installs, so a later run without a caller
+# does not erase the earlier record.
+installer_record_created() {
+    # ACCUMULATE, never reset. On a re-install the group and the journal membership
+    # already exist, so this run creates neither and the bare markers would not be
+    # re-emitted - and truncating here threw the earlier install's record away. An
+    # uninstall then read an empty file and left a cadger-made group behind for ever,
+    # which is the one thing the reversibility contract promises not to do.
+    local _created _kept_group _kept_journal _kept_membership _kept_caller _record_caller
+    _created="$CADGER_STATE_DIR/created"
+    _kept_group=0; _kept_journal=0; _kept_membership=0; _kept_caller=""
+    if grep -qx 'group' "$_created" 2>/dev/null; then _kept_group=1; fi
+    if grep -qx 'journal' "$_created" 2>/dev/null; then _kept_journal=1; fi
+    if grep -qx 'membership' "$_created" 2>/dev/null; then _kept_membership=1; fi
+    _kept_caller="$(sed -n 's/^caller=//p' "$_created" 2>/dev/null | tail -1)"
+    : > "$_created"
+    if [ "${CREATED_GROUP:-0}" = 1 ] || [ "$_kept_group" = 1 ]; then printf 'group\n' >> "$_created"; fi
+    if [ "${ADDED_JOURNAL:-0}" = 1 ] || [ "$_kept_journal" = 1 ]; then printf 'journal\n' >> "$_created"; fi
+    if [ "${ADDED_MEMBERSHIP:-0}" = 1 ] || [ "${_kept_membership:-0}" = 1 ]; then printf 'membership\n' >> "$_created"; fi
+    _record_caller="${CALLER:-}"
+    [ -n "$_record_caller" ] && [ "$_record_caller" != root ] || _record_caller="$_kept_caller"
+    [ -n "$_record_caller" ] && printf 'caller=%s\n' "$_record_caller" >> "$_created"
+    chown "$CADGER_LLM_USER:$CADGER_GROUP" "$_created" 2>/dev/null || true
+    chmod 0664 "$_created" 2>/dev/null || true
+}
+
 # The shared state directory and its files. Every file is created with the mode
 # and the group the runtime needs, and NEVER overwritten if it already exists:
 # re-running the installer must not throw away models, settings or extra engine
@@ -152,22 +185,7 @@ installer_ensure_state() {
     # systemd-journal membership cadger added. Uninstall reads this file before it
     # removes the state directory, and deletes only what is listed here.
     if [ "${DRY_RUN:-0}" = 0 ]; then
-        # ACCUMULATE, never reset. On a re-install the group and the journal membership
-        # already exist, so this run creates neither and the markers would not be
-        # re-emitted - and truncating here threw the earlier install's record away. An
-        # uninstall then read an empty file and left a cadger-made group behind for ever,
-        # which is the one thing the reversibility contract promises not to do.
-        _created="$CADGER_STATE_DIR/created"
-        _kept_group=0; _kept_journal=0
-        if grep -qx 'group' "$_created" 2>/dev/null; then _kept_group=1; fi
-        if grep -qx 'journal' "$_created" 2>/dev/null; then _kept_journal=1; fi
-        if grep -qx 'membership' "$_created" 2>/dev/null; then _kept_membership=1; fi
-        : > "$_created"
-        if [ "${CREATED_GROUP:-0}" = 1 ] || [ "$_kept_group" = 1 ]; then printf 'group\n' >> "$_created"; fi
-        if [ "${ADDED_JOURNAL:-0}" = 1 ] || [ "$_kept_journal" = 1 ]; then printf 'journal\n' >> "$_created"; fi
-        if [ "${ADDED_MEMBERSHIP:-0}" = 1 ] || [ "${_kept_membership:-0}" = 1 ]; then printf 'membership\n' >> "$_created"; fi
-        chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_STATE_DIR/created" 2>/dev/null || true
-        chmod 0664 "$CADGER_STATE_DIR/created" 2>/dev/null || true
+        installer_record_created
         # kv_set wrote models.conf as root; restore the owner 'install -o llm' gives.
         chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_MODELS_CONF" 2>/dev/null || true
     fi

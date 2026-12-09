@@ -185,4 +185,32 @@ else
     t_fail "a systemd-journal membership cadger added is revoked" "gpasswd was not called"
 fi
 
+# --- 5. the membership is revoked for the caller the INSTALLER recorded -------------
+# `sudo cadger uninstall` re-execs through sudo, which resets SUDO_USER to root: the
+# uninstaller then could not tell whose memberships to revoke, skipped the per-user step
+# and left the human in 'systemd-journal' for ever. The installer records WHO it added and
+# the uninstaller reads it back, so the revocation no longer depends on the caller's
+# environment. run_uninstall sets `env -u SUDO_USER`, which is exactly that case.
+t_begin "the recorded caller is revoked even with no SUDO_USER (the double-sudo case)"
+build_tree
+printf 'journal\nmembership\ncaller=%s\n' "$CALLER" > "$STATE/created"
+: > "$CALLS"
+run_uninstall
+if grep -q "^gpasswd -d $CALLER systemd-journal" "$CALLS"; then
+    t_ok "the recorded caller's journal membership is revoked"
+else
+    t_fail "the recorded caller's journal membership is revoked" "gpasswd was not called"
+fi
+
+t_begin "and an OLD record with no caller revokes nothing, as before"
+build_tree
+printf 'journal\nmembership\n' > "$STATE/created"
+: > "$CALLS"
+run_uninstall
+if grep -q "^gpasswd -d" "$CALLS"; then
+    t_fail "an old record revokes nothing" "gpasswd was called with no name to revoke"
+else
+    t_ok "an old record with no caller revokes nothing (no regression)"
+fi
+
 t_summary

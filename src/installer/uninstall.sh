@@ -43,7 +43,7 @@ else
     LLM_HOME="/home/$LLM_USER"
 fi
 STATE_DIR="${CADGER_STATE_DIR:-${_root}/var/lib/cadger}"
-CALLER="${SUDO_USER:-root}"
+CALLER="${SUDO_USER:-}"
 KEEP_DATA="${KEEP_DATA:-0}"
 POLKIT_FILE="${CADGER_POLKIT_FILE:-${_root}/etc/polkit-1/rules.d/50-cadger.rules}"
 WOL_FALLBACK="${CADGER_WOL_FALLBACK:-${_root}/etc/systemd/network/50-cadger-wol.link}"
@@ -61,11 +61,20 @@ LLM_UNIT=cadger-llm.service
 CREATED_GROUP=0
 ADDED_JOURNAL=0
 ADDED_MEMBERSHIP=0
+CREATED_CALLER=""
 if [ -f "$STATE_DIR/created" ]; then
     if grep -qx 'group' "$STATE_DIR/created" 2>/dev/null; then CREATED_GROUP=1; fi
     if grep -qx 'journal' "$STATE_DIR/created" 2>/dev/null; then ADDED_JOURNAL=1; fi
     if grep -qx 'membership' "$STATE_DIR/created" 2>/dev/null; then ADDED_MEMBERSHIP=1; fi
+    CREATED_CALLER="$(sed -n 's/^caller=//p' "$STATE_DIR/created" 2>/dev/null | tail -1)"
 fi
+# The human whose memberships the installer granted. SUDO_USER is the usual answer, but
+# it is EMPTY (or 'root') when the caller reached us through `sudo cadger uninstall`: the
+# CLI re-execs through sudo, which resets SUDO_USER. Without this fallback the per-user
+# step below never ran and the human stayed in 'systemd-journal' after an uninstall. The
+# installer now records WHO it added, so the revocation no longer depends on the caller's
+# environment. An old install has no 'caller=' line: then SUDO_USER is all we have, as before.
+if [ -z "$CALLER" ] || [ "$CALLER" = root ]; then CALLER="${CREATED_CALLER:-root}"; fi
 
 step() { printf '\n[uninstall] %s\n' "$*"; }
 die() { printf '\n[uninstall] %s\n' "$*" >&2; exit 1; }
