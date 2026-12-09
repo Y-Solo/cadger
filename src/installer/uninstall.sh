@@ -4,8 +4,11 @@
 #
 # Removes everything the installer created: the service account and its
 # containers, the images, the state directory (models included), the polkit rule,
-# the three programs in /usr/local, the Wake-on-LAN setting and the human's group
-# memberships. This checkout is left alone.
+# the three programs in /usr/local, the Wake-on-LAN fallback link, and the group
+# memberships cadger itself added. The Wake-on-LAN setting on a NetworkManager
+# profile is NOT reverted (it is the machine's own, and the command to revert it is
+# printed instead), and a grant the human already had is left alone. This checkout
+# is left alone.
 #
 #   KEEP_DATA=1 sudo ./uninstall.sh   back the model store up first, to
 #                                     /home/<caller>/cadger-models.bak
@@ -57,9 +60,11 @@ LLM_UNIT=cadger-llm.service
 # else's grant.
 CREATED_GROUP=0
 ADDED_JOURNAL=0
+ADDED_MEMBERSHIP=0
 if [ -f "$STATE_DIR/created" ]; then
     if grep -qx 'group' "$STATE_DIR/created" 2>/dev/null; then CREATED_GROUP=1; fi
     if grep -qx 'journal' "$STATE_DIR/created" 2>/dev/null; then ADDED_JOURNAL=1; fi
+    if grep -qx 'membership' "$STATE_DIR/created" 2>/dev/null; then ADDED_MEMBERSHIP=1; fi
 fi
 
 step() { printf '\n[uninstall] %s\n' "$*"; }
@@ -119,6 +124,14 @@ if [ -f "$STATE_DIR/account-created" ]; then
     fi
 else
     note "the '$LLM_USER' account was not created by cadger: leaving it and its home alone"
+    # Its HOME stays, but cadger's own files in it do not: they are ours, and a Quadlet
+    # left behind starts the containers again on the next login - with the state
+    # directory just deleted, so it fails where nobody is watching.
+    rm -f "$LLM_HOME/.config/containers/systemd/cadger-llm.container" \
+          "$LLM_HOME/.config/containers/systemd/cadger-controller.container" \
+          "$LLM_HOME/.config/cadger/cadger.env" 2>/dev/null || true
+    rmdir "$LLM_HOME/.config/cadger" "$LLM_HOME/.config/containers/systemd" 2>/dev/null || true
+    note "removed cadger's own unit and environment files from that home"
 fi
 
 step "4/5 removing what the installer wrote"
@@ -150,7 +163,12 @@ if [ "$CALLER" != root ]; then
         systemctl --user -M "${CALLER}@.host" daemon-reload 2>/dev/null || true
         note "removed the test unit and its environment file from $home"
     fi
-    gpasswd -d "$CALLER" "$GROUP" >/dev/null 2>&1 || true
+    # Same rule as the journal below, and it used to be the one place that skipped it:
+    # revoke the membership cadger GRANTED, not one the human already had.
+    if [ "$ADDED_MEMBERSHIP" = 1 ] && id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx "$GROUP"; then
+        gpasswd -d "$CALLER" "$GROUP" >/dev/null 2>&1 || true
+        note "removed $CALLER from '$GROUP' (a membership cadger added)"
+    fi
     # The installer also added the caller to 'systemd-journal' (so 'cadger logs' needs
     # no sudo) - but ONLY when they were not already in it, and it records that. Undo
     # it only in that case: a membership the user already had is not ours to revoke.

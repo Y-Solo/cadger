@@ -59,6 +59,24 @@ installer_print_closing() {
     else
         model_line="none yet — 'cadger pull <model>'"
     fi
+    # What the closing paragraph may CLAIM. The installer adds the human to 'cadger' and to
+    # 'systemd-journal' - but only the memberships it actually added, and only when there was
+    # a human to add (SUDO_USER). The sentence below used to be printed unconditionally, so a
+    # root install with no caller, or a user who was already in both, was told about a change
+    # that never happened.
+    local _added=""
+    if [ "${CALLER:-root}" != root ]; then
+        if [ "${ADDED_MEMBERSHIP:-0}" = 1 ]; then _added="$CADGER_GROUP"; fi
+        if [ "${ADDED_JOURNAL:-0}" = 1 ]; then _added="${_added:+$_added, }systemd-journal"; fi
+    fi
+    if [ -n "$_added" ]; then
+        GROUPS_PARAGRAPH="  You were added to: $_added.
+  Both must be active in your shell AND in your systemd session before
+  'cadger try' can use the GPU — a plain 'newgrp' is not enough for a service,
+  so a full re-login (or a reboot) is the reliable way."
+    else
+        GROUPS_PARAGRAPH="  Nothing was added to your groups: yours already are what cadger needs."
+    fi
     cat <<EOF
 
 ${C_OK}  +-------------------------------------------------------------+${C_OFF}
@@ -79,10 +97,7 @@ ${C_OK}  +-------------------------------------------------------------+${C_OFF}
     cadger uninstall              remove cadger from this PC
 
   ${C_STEP}One-time finish:${C_OFF} log out and back in (or reboot).
-  You were added to the '$CADGER_GROUP' group, and to 'systemd-journal' for the logs.
-  Both must be active in your shell AND in your systemd session before
-  'cadger try' can use the GPU — a plain 'newgrp' is not enough for a service,
-  so a full re-login (or a reboot) is the reliable way.
+$GROUPS_PARAGRAPH
 
   Wake-on-LAN : ${PC_MAC} on ${PC_IFACE} (the way to wake this machine)
   Logs        : cadger logs

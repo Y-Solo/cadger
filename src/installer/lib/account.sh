@@ -64,7 +64,7 @@ installer_ensure_group() {
         log_ok "group '$CADGER_GROUP' created"
     fi
     if [ -z "${CALLER:-}" ] || [ "$CALLER" = root ]; then
-        log_warn "no SUDO_USER: skipping the per-user steps (CLI in ~/.local/bin, group membership)"
+        log_warn "no SUDO_USER: skipping the per-user steps (group membership)"
         return 0
     fi
     # Membership of 'cadger' is what lets the human manage models and settings;
@@ -72,7 +72,15 @@ installer_ensure_group() {
     # journal without sudo. Both are additive and reversible - but only the
     # memberships cadger actually ADDED are recorded, so uninstall never revokes
     # one the user already had.
-    run usermod -aG "$CADGER_GROUP" "$CALLER"
+    # Recorded the same way the journal membership is, and for the same reason: uninstall
+    # revokes what cadger granted, not what the human already had. It used to add the
+    # membership without looking and remove it without looking either.
+    if id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx "$CADGER_GROUP"; then
+        log_ok "$CALLER is already in '$CADGER_GROUP' (uninstall will leave it alone)"
+    else
+        run usermod -aG "$CADGER_GROUP" "$CALLER"
+        ADDED_MEMBERSHIP=1
+    fi
     if ! id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal; then
         if run usermod -aG systemd-journal "$CALLER"; then
             ADDED_JOURNAL=1
@@ -142,9 +150,11 @@ installer_ensure_state() {
         _kept_group=0; _kept_journal=0
         if grep -qx 'group' "$_created" 2>/dev/null; then _kept_group=1; fi
         if grep -qx 'journal' "$_created" 2>/dev/null; then _kept_journal=1; fi
+        if grep -qx 'membership' "$_created" 2>/dev/null; then _kept_membership=1; fi
         : > "$_created"
         if [ "${CREATED_GROUP:-0}" = 1 ] || [ "$_kept_group" = 1 ]; then printf 'group\n' >> "$_created"; fi
         if [ "${ADDED_JOURNAL:-0}" = 1 ] || [ "$_kept_journal" = 1 ]; then printf 'journal\n' >> "$_created"; fi
+        if [ "${ADDED_MEMBERSHIP:-0}" = 1 ] || [ "${_kept_membership:-0}" = 1 ]; then printf 'membership\n' >> "$_created"; fi
         chown "$CADGER_LLM_USER:$CADGER_GROUP" "$CADGER_STATE_DIR/created" 2>/dev/null || true
         chmod 0664 "$CADGER_STATE_DIR/created" 2>/dev/null || true
         # kv_set wrote models.conf as root; restore the owner 'install -o llm' gives.
