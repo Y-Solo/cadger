@@ -148,9 +148,10 @@ cmd_pull() {
     add_known "$ref"
     local engine; engine="$(active_engine)"
     echo "Requested: $ref  (engine: $engine)"
-    echo "The engine downloads it at its next start (or now, in your session: cadger try $ref)."
+    echo "The engine downloads it at its next start. To serve it now, while you are"
+    echo "logged in: cadger try"
     if [ -z "$(engine_image "$engine")" ]; then
-        echo "A large model is fetched faster in parallel: cadger fetch $ref   then   cadger try file:<name.gguf>"
+        echo "A large model is fetched faster in parallel: cadger fetch $ref   then   cadger pull file:<name.gguf> && cadger try"
     fi
     echo "Watch:  cadger logs"
 }

@@ -153,22 +153,19 @@ wait_for "$CTRL/engine.pid" 80
 second="$(engine_pid)"
 assert_ne "$first" "$second" "a NEW engine process is running (not the old one)"
 
-t_begin "a 'try' flag stops the engine too (a test instance holds the GPU)"
-# held() treats stop and try identically, but only 'stop' was ever exercised: a
-# supervisor that ignored 'try' would pass the suite while a 'cadger try' instance
-# and the background engine competed for the same GPU.
+t_begin "a hold does NOT stop the engine (the flag is a request, not a stop)"
+# 'cadger try' raises this flag through the API to say a caller ASKED for the engine, and
+# the supervisor parks on the stop flag ALONE. A machine that stopped here would cancel the
+# very request it is meant to serve - and could never serve one at all.
 third="$(engine_pid)"
 touch "$CTRL/try"
-if wait_gone "$third" 100; then
-    t_ok "engine stopped when 'try' appeared"
-else
-    t_fail "engine stopped when 'try' appeared" "pid $third still running after 10s"
+if wait_gone "$third" 3; then
+    t_fail "the engine kept running while a hold is set" "pid $third stopped on a hold"
     sed 's/^/         | /' "$T/sup.log" | tail -20
+else
+    t_ok "the engine kept running while a hold is set"
 fi
-rm -f "$CTRL/try" "$CTRL/engine.pid"
-wait_for "$CTRL/engine.pid" 80
-fourth="$(engine_pid)"
-assert_ne "$third" "$fourth" "and it comes back once the flag is gone (cadger try --stop)"
+rm -f "$CTRL/try"
 
 t_begin "a setting added to engine.env reaches the engine"
 printf 'DEMO_SETTING=hello\n' > "$CTRL/engine.env"

@@ -28,8 +28,8 @@ what gets written on the host and by whom.
   containers as `/ctrl` (read-only for the engine, read-write for the controller).
 - **systemd units** — the Quadlets in `systemd/cadger-*.container.in` become the
   service account's user units `cadger-controller.service` and `cadger-llm.service`.
-  A third, **per-user** unit `cadger-try.service` is generated in the human's own
-  session by `cadger try`.
+  There is **no per-user unit**: `cadger try` asks the controller, through the API, so
+  the engine it serves is this one.
 - **CLI** — `src/cli/` assembled into the single file `/usr/local/bin/cadger`, plus
   the root-only helper `/usr/local/libexec/cadger-admin`.
 
@@ -67,9 +67,10 @@ LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(l
    (204, 304) is sent with no body and no `Transfer-Encoding`. If the engine is
    unreachable, the client gets `503`.
 5. **Every** response — including the framework's own parse errors and the streaming
-   relay — carries an `X-LLM-State` header: `free` (engine may serve) or `busy` (a
-   human is logged in, or a `cadger try` holds the GPU). A client can always tell
-   busy from free.
+   relay — carries an `X-LLM-State` header: `free` (engine may serve) or `busy` (the
+   stop flag is set — a human is logged in). A `cadger try` hold is the **opposite** of
+   busy: the engine is serving the caller who asked, so the state stays `free`. A client
+   can always tell busy from free.
 
 The relay path is exercised by the controller's own Python suite
 (`src/controller/tests/`, which mounts the real server against a fake upstream);
@@ -134,12 +135,16 @@ and the power-off decisions read that one answer, so they cannot disagree.
   machine off under its owner. The supervisor sees the flag and stops the engine (TERM,
   then KILL after `CADGER_STOP_GRACE` seconds so a wedged engine cannot hold the GPU).
   `X-LLM-State` becomes `busy`.
-- **A `cadger try` instance -> the same cut.** The generated try unit writes
-  `<state>/try` on start (`ExecStartPre`) and removes it on stop (`ExecStopPost`), so
-  a test instance in the human's session keeps the background engine off the GPU.
+- **A `cadger try` hold -> the engine serves instead.** `POST /engine/hold` (with
+  `{"on":true}`) raises `<state>/try`, the same file the human's request has always
+  raised. The supervisor parks on `<state>/stop` **alone**, so this flag never stops the
+  engine: the watch loop clears a stop it finds and the engine comes up, which is what
+  lets a caller ask a machine whose human is sitting at the keyboard. There is no second
+  engine, nothing is copied, and `{"on":false}` (or `cadger try --stop`) releases it.
 - **The human logs out -> the LLM returns.** After `CADGER_HUMAN_CLEAR_POLLS` polls
   with no session, the controller removes `stop`; the supervisor starts the engine
-  again. No reboot. A logout is the only thing that hands the GPU back.
+  again. No reboot. A logout is the only thing that hands the GPU back — and it drops the
+  hold with it, because a flag with nobody behind it would hold the engine up for nobody.
 - **No session at all, idle and empty -> the host powers off.** With **no session** and
   no request for `IDLE_TIMEOUT` seconds, the controller asks the host to power off
   (D-Bus `PowerOff`, `systemctl` as fallback, with bounded backoff on failure). `0`
@@ -162,7 +167,7 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 | `/var/lib/cadger/engine.env` | `llm:cadger` `0664` | CLI (`arg`) | extra per-engine settings |
 | `/var/lib/cadger/known.list` | `llm:cadger` `0664` | controller, CLI | models already asked for |
 | `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human session exists — active, idle, locked or suspended |
-| `/var/lib/cadger/try` | `llm:cadger` `0664` | **the human's try unit** | a `cadger try` holds the GPU |
+| `/var/lib/cadger/try` | `llm:cadger` `0664` | **controller** (`POST /engine/hold`) | a caller asked for the engine: it serves even while a human is here |
 | `/var/lib/cadger/data/` | `llm:cadger` | the engine (as `llm`) | model store, mounted `/data`; deleted by CLI `rm` |
 | `/var/lib/cadger/engines/*.conf` | `llm:cadger` `0664` | installer | engine descriptors, refreshed each install |
 | `/var/lib/cadger/engines/<name>.built` | `llm:cadger` `0664` | installer | ref + commit of a source-built engine |
@@ -176,11 +181,11 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 | `/usr/local/bin/cadger` | `root` `0755` | installer | the CLI |
 | `/usr/local/libexec/cadger-admin` | `root` `0755` | installer | the privileged helper (not on `PATH`) |
 | `/usr/local/libexec/cadger/uninstall.sh` | `root` `0755` | installer | the uninstaller |
-| `~/.config/containers/systemd/cadger-try.container` | the human | `cadger try` | per-user test unit |
-| `~/.config/cadger/try.env` | the human `0600` | `cadger try` | per-run container environment |
+| `~/.config/containers/systemd/cadger-try.container`, `~/.config/cadger/try.env`, `~/.local/share/cadger/try/` | the human | **an older `cadger try`** | leftovers: `cadger try` and the uninstaller remove them |
 | the NetworkManager profile's `wake-on-lan` | system config | installer (`nmcli`) | **no new file**; left as-is on uninstall |
 
 The uninstaller removes every row above except the NetworkManager setting (which is
 the machine's own, and reverting it could be the opposite of what the user wants).
-A `cadger try` instance's images live in the **human's** podman storage, not the
-service account's, and the uninstaller leaves them alone.
+`cadger try` starts nothing now, so it needs no image of its own; an older version ran a
+container in the human's session, and any image that carried over lives in the **human's**
+podman storage, which the uninstaller leaves alone.

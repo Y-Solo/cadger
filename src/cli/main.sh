@@ -31,13 +31,13 @@ Models:
 
 Slow downloads (a single connection is often capped):
   cadger fetch <repo>[:quant]   pull a .gguf into the shared folder, in parallel
-                                then: cadger try --engine llamacpp file:<name.gguf>
+                                then: cadger pull file:<name.gguf>  &&  cadger try
 
-Testing (no root, in YOUR session, on the GPU):
-  cadger try [<model>]          run the active engine on a model, in your session
-  cadger try --engine <name>    run another engine (compare them one after another)
-  cadger try --env KEY=VALUE    any engine setting, repeatable (sweep the configs)
-  cadger try --stop             stop the test instance
+Testing (no root: it asks THIS machine's own engine to serve — no second engine):
+  cadger try                    ask the engine to run, even while you are logged in
+  cadger try --engine <name>    run another engine this machine has installed
+  cadger try --env KEY=VALUE    change a setting first, repeatable (sweep the configs)
+  cadger try --stop             let it park again when a human is here
 
 Runtime:
   cadger status                 controller health + models (JSON)

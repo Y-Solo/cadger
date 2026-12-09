@@ -5,7 +5,7 @@
 # KEY=VALUE lines. Nothing about an engine is hard-coded in the code, so adding
 # an engine means dropping a file — no code change, no new system file, nothing
 # in /usr. The CLI and the supervisor read the SAME descriptor format, which is
-# why a new engine works both in the background session and in 'cadger try'.
+# why a new engine works in the background session, and 'cadger try' serves that same one.
 #
 # Two readers exist on purpose: this file (bash, for the human and the CLI) and the
 # supervisor's own lib/conf.sh + lib/render.sh (POSIX sh, inside the container). They must

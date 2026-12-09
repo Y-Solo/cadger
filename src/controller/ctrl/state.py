@@ -1,10 +1,14 @@
-"""The stop / try flags: the controller's only lever on the LLM.
+"""The stop / hold flags: the controller's only lever on the LLM.
 
-The cut is a plain file in the shared control directory - the smallest possible
-surface, and one a shell can read too. /ctrl/stop means "a human is at the
-keyboard, give the GPU back"; /ctrl/try means "a 'cadger try' instance holds the
-GPU". Either flag makes the X-LLM-State header report "busy"; otherwise it is
-"free".
+Both are plain files in the shared control directory - the smallest possible surface, and
+one a shell can read too.
+
+/ctrl/stop means "a human is at the keyboard, give the GPU back": the supervisor parks the
+engine while it exists. /ctrl/hold means the opposite - a caller ASKED for the engine
+('cadger try' raises it, and it is the flag a test instance used to plant) - so the engine
+keeps serving even with a human here, and the supervisor is told to park on the stop flag
+alone. Only the stop flag makes X-LLM-State report "busy", because only it means the LLM
+will not answer: a hold is the LLM being used.
 """
 import os
 import time
@@ -28,7 +32,9 @@ class State:
         self._try = try_path
 
     def llm_state(self):
-        if os.path.exists(self._stop) or os.path.exists(self._try):
+        # "busy" means the LLM will NOT answer - the stop flag, and nothing else. A hold is
+        # the engine being used on request, which is the opposite of busy.
+        if os.path.exists(self._stop):
             return STATE_BUSY
         return STATE_FREE
 
@@ -68,8 +74,27 @@ class State:
         except FileNotFoundError:
             return False
 
+    def hold_requested(self):
+        """True while a caller has asked for the engine ('cadger try')."""
+        return os.path.exists(self._try)
+
+    def ensure_hold(self):
+        """Raise the hold. Returns True only when it was created now."""
+        if os.path.exists(self._try):
+            return False
+        _create(self._try)
+        return True
+
+    def clear_hold(self):
+        """Drop the hold. Returns True only when one was removed."""
+        try:
+            os.remove(self._try)
+            return True
+        except FileNotFoundError:
+            return False
+
     def clear_all(self):
-        """Clear both flags at boot: a stale /ctrl/try would hold the GPU forever."""
+        """Clear both flags at boot: a stale hold would keep the engine up for nobody."""
         for path in (self._stop, self._try):
             try:
                 os.remove(path)

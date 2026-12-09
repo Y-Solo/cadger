@@ -71,9 +71,9 @@ installer_print_closing() {
     fi
     if [ -n "$_added" ]; then
         GROUPS_PARAGRAPH="  You were added to: $_added.
-  Both must be active in your shell AND in your systemd session before
-  'cadger try' can use the GPU — a plain 'newgrp' is not enough for a service,
-  so a full re-login (or a reboot) is the reliable way."
+  The shell membership is what lets cadger manage models with no root; a
+  'newgrp' is enough for a shell, but a service needs a FULL re-login (or a
+  reboot) to pick it up — so re-login once and the machine is settled."
     else
         GROUPS_PARAGRAPH="  Nothing was added to your groups: yours already are what cadger needs."
     fi

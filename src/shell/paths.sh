@@ -38,7 +38,10 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 : "${CADGER_KNOWN_LIST:=$CADGER_STATE_DIR/known.list}"       # models already asked for
 : "${CADGER_ENGINE_ENV:=$CADGER_STATE_DIR/engine.env}"       # extra per-engine settings
 : "${CADGER_STOP_FLAG:=$CADGER_STATE_DIR/stop}"              # human at the keyboard
-: "${CADGER_TRY_FLAG:=$CADGER_STATE_DIR/try}"                # a 'cadger try' holds the GPU
+: "${CADGER_TRY_FLAG:=$CADGER_STATE_DIR/try}"                # a 'cadger try' holds the engine up
+# CADGER_TRY_UNIT / CADGER_TRY_CONTAINER / CADGER_TRY_HOME are what an OLDER 'cadger try'
+# wrote in the caller's places. Nothing reads them now; 'cadger try' removes them (see
+# try_cleanup_legacy) and so does the uninstaller.
 
 # --- what runs (owned by the service account) --------------------------------
 : "${CADGER_ENV_DIR:=$CADGER_LLM_HOME/.config/cadger}"              # cadger.env (0600)
@@ -93,11 +96,10 @@ CADGER_CONTROLLER_IMAGE=localhost/cadger-controller:latest
 # --- defaults for values that live in the config files ----------------------
 : "${CADGER_PROXY_PORT_DEFAULT:=8081}"
 : "${CADGER_LLM_PORT_DEFAULT:=8080}"
-: "${CADGER_TRY_PORT_DEFAULT:=8090}"
 : "${CADGER_IDLE_TIMEOUT_DEFAULT:=300}"
-# Where a 'cadger try' instance keeps its own workdir: a copy of the store (minus the model
-# folder, which is bound read-only), so a test engine owns everything it writes and the
-# service account's files are never touched. Per engine, so two tests cannot clobber another.
+# Where an OLDER 'cadger try' kept its own workdir - a copy of the store, with the model
+# folder read-only inside it. Nothing reads it now: 'cadger try' removes it (see
+# try_cleanup_legacy), and so does the uninstaller.
 : "${CADGER_TRY_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/cadger/try}"
 
 

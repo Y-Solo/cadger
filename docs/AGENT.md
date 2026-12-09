@@ -170,7 +170,7 @@ inbound.
   flags route's own shape: `ok`, `state`, `note`, and the `accepted` / `accepted_from` /
   `accepted_at` trio.
 
-  **While the engine is parked** (a human, or `cadger try`, holds the GPU) this is a
+  **While the engine is parked** (the stop flag is set — a human at the keyboard) this is a
   **no-op that says so**: the supervisor never starts the engine while a hold is set, and
   this does **not** clear the hold — a restart that fought the park would take the GPU back
   from the person using it. The request is recorded, `state` is `busy`, `note` says the
@@ -184,6 +184,28 @@ inbound.
   **not** a per-restart clock (the capture is skipped while it is newer than the
   descriptor); for what a *specific* start actually ran, read `GET /engine` →
   `engine_args`.
+
+- **`POST /engine/hold`** — **CHANGES STATE.** Ask **this machine's own engine** to serve
+  (`{"on":true}`) or let it park again (`{"on":false}`) — what `cadger try` calls. This is
+  the one thing the other routes cannot arrange: whether the engine may run while a human is
+  at the keyboard. It raises or drops the `hold` flag the supervisor watches, and the
+  supervisor parks on the **stop** flag *alone*, so a hold is the opposite of a stop — a
+  stale stop left over from a moment ago is cleared, and that is what lets the engine start.
+
+  There is **no second engine** behind it. The engine, the store, the model and the settings
+  are the machine's own; what a caller wants changed, it changes with the route that owns it
+  (`POST /engine/env`, `POST /engine/flags`, `POST /models/select`, `POST /config`) and then
+  asks for this. `cadger try` is a thin client over exactly those calls, and that is the
+  point: a test that reimplemented the command line, the workdir or the image would be a
+  second source of truth — reproducing the service, then competing with it for one GPU.
+
+  `hold` is `true`/`false`, `changed` says whether **this** call made the difference, and
+  `state` is `busy` only for a **stop**: a hold means the LLM is being *used*, so `/health`
+  and `/v1/models` keep answering — reporting `busy` here would 503 the caller who just
+  asked. The hold ends with `{"on":false}`, with a restart, or with the human session; a flag
+  left behind after a logout is dropped by the watch loop, so a stale hold can never keep the
+  engine up for nobody. Answered **while parked**, like the other controls: it needs the
+  store, not the engine.
 
 - **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
   it accepts and what each one means, `POST {"set":{…}}` changes them (checked
@@ -213,6 +235,7 @@ surface. Measured with the engine down:
 | `GET /engine/flags`, `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
 | `POST /engine/env` | **answers** | the environment the engine container receives |
 | `POST /engine/restart` | **answers** | **CHANGES STATE** — restart the engine; a no-op that says so while parked |
+| `POST /engine/hold` | **answers** | **CHANGES STATE** — ask this machine's engine to serve (`{"on":true}`) or park again (`{"on":false}`): no second engine, nothing copied |
 | `POST /config` | **answers** | `idle_timeout`, `engine` |
 | `GET /engine/settings`, `/props`, `/metrics`, `/v1/*` | `503` | the engine's own settings and its answers: these need it **up** |
 | `POST /engine/settings` | `503` | sampling (`temperature`, `top_p`, …) is the engine's to hold |

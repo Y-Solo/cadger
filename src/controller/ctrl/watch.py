@@ -60,17 +60,31 @@ def _tick(ctx, power, no_human, said_busy=False):
     # two decisions can never disagree. During a sleep the machine is frozen anyway,
     # so cadger decides nothing there - and on both sides of the sleep this holds.
     if human_session_present(ctx.config):
+        # A human is here, so the GPU is normally theirs. But if one ASKED for the engine -
+        # `cadger try` raises that flag, and the supervisor parks on the stop flag alone -
+        # then the engine is what they asked for: it keeps serving, and any stop left over
+        # from an earlier moment is cleared so that it starts.
+        if ctx.state.hold_requested():
+            if ctx.state.clear_stop():
+                log.info("a hold is set -> cleared %s: the LLM serves on request",
+                         ctx.config.stop_path)
+            return 0, False, True
         if ctx.state.ensure_stop():
             log.info("human session present -> wrote %s: cutting the LLM",
                      ctx.config.stop_path)
         return 0, False, True
 
     # Nobody at the keyboard: let the LLM serve again, but only after a couple
-    # of polls so a fast logout/login does not flap the GPU.
+    # of polls so a fast logout/login does not flap the GPU. A hold has no meaning
+    # with nobody here - the engine serves anyway - so it goes with the stop flag,
+    # and a human who comes back has to ask again.
     no_human += 1
-    if no_human >= ctx.config.human_clear_polls and ctx.state.clear_stop():
-        log.info("no human session -> cleared %s: the LLM may serve again",
-                 ctx.config.stop_path)
+    if no_human >= ctx.config.human_clear_polls:
+        if ctx.state.clear_stop():
+            log.info("no human session -> cleared %s: the LLM may serve again",
+                     ctx.config.stop_path)
+        if ctx.state.clear_hold():
+            log.info("no human session -> cleared the hold as well")
 
     idle = ctx.idle.idle_seconds()
     limit = ctx.idle_limit()

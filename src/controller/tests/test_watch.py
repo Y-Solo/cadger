@@ -193,6 +193,46 @@ class TickOrderTests(unittest.TestCase):
         self.assertEqual(order, ["park", "power"])
 
 
+class HoldTests(unittest.TestCase):
+    """A caller's request wins over the human check - and ends with the session.
+
+    'cadger try' raises the hold through the API, and the supervisor parks on the stop flag
+    alone, so this flag must never be read as a stop: it is the opposite of one.
+    """
+
+    def test_a_hold_keeps_the_engine_up_while_a_human_is_here(self):
+        # A stale stop from a moment ago is CLEARED, which is what lets the engine start.
+        ctx = _ctx()
+        ctx.state.ensure_hold()
+        ctx.state.ensure_stop()
+        power = mock.Mock()
+        with mock.patch.object(watch, "human_session_present", return_value=True):
+            watch._tick(ctx, power, 0)
+        self.assertFalse(os.path.exists(ctx.config.stop_path),
+                         "the stop flag was cleared so the engine can run")
+        self.assertTrue(ctx.state.hold_requested(), "the hold itself is left alone")
+        power.perform.assert_not_called()
+
+    def test_a_human_with_no_hold_still_parks(self):
+        # The original promise, unchanged: nobody asked, so the GPU goes back.
+        ctx = _ctx()
+        power = mock.Mock()
+        with mock.patch.object(watch, "human_session_present", return_value=True):
+            watch._tick(ctx, power, 0)
+        self.assertTrue(os.path.exists(ctx.config.stop_path), "the engine was parked")
+
+    def test_the_hold_ends_with_the_human_session(self):
+        # With nobody here the engine serves anyway, so a hold has no meaning left - and a
+        # flag that outlived its session would hold the engine up for nobody.
+        ctx = _ctx()
+        ctx.state.ensure_hold()
+        power = mock.Mock()
+        power.due.return_value = False
+        with mock.patch.object(watch, "human_session_present", return_value=False):
+            watch._tick(ctx, power, ctx.config.human_clear_polls)
+        self.assertFalse(ctx.state.hold_requested(), "a hold with nobody to hold it for is dropped")
+
+
 class ParkedCadenceTests(unittest.TestCase):
     """The loop's period, and the one place it is stretched.
 

@@ -113,12 +113,6 @@ doctor_check_groups() {
     id -nG "$caller" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal \
         && doctor_ok "$caller is in 'systemd-journal' (cadger logs)" \
         || doctor_warn "$caller is not in 'systemd-journal': 'cadger logs' will fail"
-    if user_manager_has_group "$caller"; then
-        doctor_ok "the systemd session carries '$CADGER_GROUP' ('cadger try' can reach the store)"
-    else
-        doctor_fail "the systemd session does NOT carry '$CADGER_GROUP' — 'cadger try' would fail.
-    Log out fully and back in (or reboot); 'newgrp' is not enough for a service."
-    fi
 }
 
 # --- 3. deployed files -------------------------------------------------------
@@ -177,18 +171,6 @@ default_iface() {
 }
 
 # Is CADGER_GROUP present in a user manager's OWN process? That process is what starts the
-# container, and keep-groups forwards ITS group list - so a membership in the login session
-# is not the same thing. Written once because it existed twice (here and in the CLI's `try`),
-# and two readings of /proc drift apart while both look right.
-user_manager_has_group() {  # user_manager_has_group [USER]
-    local user="${1:-$(id -u)}" gid pid
-    gid="$(getent group "$CADGER_GROUP" | cut -d: -f3 || true)"
-    [ -n "$gid" ] || return 1
-    pid="$(ps -u "$user" -o pid=,args= 2>/dev/null | awk '/systemd --user/ && !/awk/ {print $1; exit}')"
-    [ -n "$pid" ] || return 1
-    awk -v g="$gid" '/^Groups:/{for (i = 2; i <= NF; i++) if ($i == g) f = 1} END{exit(f ? 0 : 1)}' "/proc/$pid/status"
-}
-
 # The active NetworkManager connection name of the default-route interface.
 nm_active_connection() {
     local iface
@@ -435,7 +417,7 @@ doctor_check_flags() {
         doctor_info "no stop flag: the engine is allowed to serve"
     fi
     if [ -e "$CADGER_TRY_FLAG" ]; then
-        doctor_info "$CADGER_TRY_FLAG present: a 'cadger try' instance holds the GPU"
+        doctor_info "$CADGER_TRY_FLAG present: a caller asked for the engine, so it serves (this is normal while 'cadger try' is on)"
     fi
 }
 

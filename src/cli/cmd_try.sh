@@ -1,331 +1,129 @@
 # =============================================================================
-# src/cli/cmd_try.sh — run ANY engine in YOUR session, to test or compare.
+# src/cli/cmd_try.sh — ask THIS machine's own engine to serve, now.
 #
-# The background LLM lives in the service account and cannot touch your desktop's
-# GPU while you are using it. 'cadger try' does the opposite: it runs an engine
-# as YOU, in YOUR systemd session, bound to the graphical session, so it stops
-# and frees the GPU the moment you log out. That is the whole point: comparing two
-# engines, or sweeping a setting, must not need root and must not outlive you.
+# 'cadger try' used to start a SECOND engine container in your session: its own
+# copy of the descriptor's command line, its own environment file, its own
+# systemd unit, and its own view of the store - code and files duplicated to
+# reproduce what the service already does, with two engines competing for one GPU.
+# That is gone. What is left is a REQUEST.
 #
-# Two consequences worth knowing:
-#   * the store is reached through the 'cadger' group, passed into the container
-#     with keep-groups. The group must be present in your systemd SESSION, which
-#     happens on a fresh login — not with 'newgrp' — so that case is detected and
-#     explained instead of failing deep inside podman.
-#   * the unit is generated here, from the engine descriptor, every time: another
-#     engine, another model, other --env settings, same command.
+# The engine, the store, the model and the settings are the machine's own. The one
+# thing a caller cannot arrange through the routes that already exist is whether
+# the engine may run while a human is at the keyboard - so that is what this asks
+# for, through the API, like every other change: POST /engine/hold (the flag the
+# supervisor watches; it parks on /ctrl/stop alone, so a request wins).
+#
+# Settings and model choices go through the routes that own them (/engine/env,
+# /config, /models/select) instead of being smuggled into a command line here: a
+# CLI that reimplemented any of it would be a second source of truth, and the
+# first one to drift.
 # =============================================================================
 # shellcheck shell=bash
 
 try_usage() {
     cat <<'EOF'
-cadger try - run an engine in YOUR session, on the GPU, to test or compare.
+cadger try - ask the engine on THIS machine to serve now, and keep serving.
 
-  cadger try [<model>]                  the active engine, the active model
-  cadger try --engine llamacpp <model>  another engine
-  cadger try --env CONTEXT=64k ...      any setting, repeatable - sweep the config
-  cadger try --engine llamacpp \
-            --env LLAMA_ARG_CTX_SIZE=8192  ggml-org/Qwen3-0.6B-GGUF:Q8_0
-  cadger try --stop                     stop the test instance
+  cadger try                     ask it to run, even while you are logged in
+  cadger try --stop              let it park again when a human is here
+  cadger try --env CONTEXT=64k   change a setting first (it stays: POST /engine/env)
+  cadger try --engine llamacpp   run another engine this machine has installed
 
-It holds the GPU while it runs and stops when you log out. The endpoint is
-http://127.0.0.1:8090/v1 (OpenAI-compatible), the API key is local and printed.
+The engine served is the machine's own, on the API port - there is no second
+engine, and nothing is copied anywhere. A setting changed with --env stays until
+it is changed back, because it is written where the background service reads.
 EOF
 }
 
-# Write the environment file for the test container.
-# Every descriptor key is a LIST of KEY=VALUE pairs, and every pair must land on
-# its OWN line: with one line holding several pairs, the container receives a
-# single variable whose value is all the others, and the engine reads nonsense
-# like "--context '256k KV=q4_0 VISION=off'". Priority is last-wins: descriptor,
-# then your saved extra settings, then --env, so an override always overrides.
-# An associative array is used instead of sorting the file afterwards: a value may
-# contain a '=' and (for engine.env and --env) spaces; it must be carried verbatim.
-# The descriptor's own KEY=VALUE list, by contrast, is SPACE-SEPARATED - a value in
-# a descriptor may therefore not contain a space. For a setting whose value has one,
-# use engine.env ('cadger arg') or --env: both are read line by line and kept whole.
-try_write_env() {  # try_write_env ENVFILE
-    local file="$1" key value pair k
-    local -a order=()
-    local -A vals=()
-    local model_key=MODEL_ENV
-    [ -n "$R_NAME" ] && model_key=MODEL_ENV_LOCAL     # a fetched local .gguf
-
-    for k in "$model_key" TUNING_ENV DEFAULT_ENV ENV_STORE; do
-        value="$(render "$(engine_get "$E_ENGINE" "$k")")"
-        [ -n "$value" ] || continue
-        for pair in $value; do
-            case "$pair" in
-                *=*) key="${pair%%=*}" ;;
-                *)   continue ;;
-            esac
-            case "$key" in [A-Za-z_]*) ;; *) continue ;; esac
-            case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
-            # The same set the supervisor drops on the way into the real engine. Injecting
-            # them into the test container instead would make `try` the one place they took
-            # effect, and `try` exists to reproduce the real thing.
-            if reason="$(arg_key_unsafe "$key")"; then
-                log_warn "ignoring $key: $reason"
-                continue
-            fi
-            [ -n "${vals[$key]+set}" ] || order+=("$key")
-            vals[$key]="${pair#*=}"
-        done
-    done
-    if [ -r "$CADGER_ENGINE_ENV" ]; then
-        while IFS= read -r pair || [ -n "$pair" ]; do
-            case "$pair" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
-            key="${pair%%=*}"
-            case "$key" in [A-Za-z_]*) ;; *) continue ;; esac
-            case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
-            # The full refusal, not only the unsafe set: the supervisor drops a key that
-            # NAMES THE MODEL from engine.env too (env.sh is_model_key), and the engine
-            # being run here is $E_ENGINE, not the active one - so the model keys of the
-            # engine under test are the ones to drop. Injecting one would make `try` the
-            # one place it took effect, and `try` exists to reproduce the real engine.
-            if reason="$(arg_key_refused "$key" "$E_ENGINE")"; then
-                log_warn "ignoring $key: $reason"
-                continue
-            fi
-            [ -n "${vals[$key]+set}" ] || order+=("$key")
-            vals[$key]="${pair#*=}"
-        done < "$CADGER_ENGINE_ENV"
-    fi
-    for pair in ${TRY_ENV_OVERRIDES[@]+"${TRY_ENV_OVERRIDES[@]}"}; do
-        case "$pair" in *=*) ;; *) cadger_die "--env expects KEY=VALUE, got: $pair" ;; esac
-        key="${pair%%=*}"
-        case "$key" in [A-Za-z_]*) ;; *) cadger_die "not a setting name: $key" ;; esac
-        if reason="$(arg_key_refused "$key")"; then
-            cadger_die "'$key' cannot be set here: $reason"
-        fi
-        case "$key" in *[!A-Za-z0-9_]*) cadger_die "not a setting name: $key" ;; esac
-        # A newline would inject a second KEY=VALUE line into the generated
-        # EnvironmentFile. 'cadger arg' already refuses this; the two must agree.
-        case "${pair#*=}" in *$'\n'*|*$'\r'*) cadger_die "a value may not contain a newline" ;; esac
-        [ -n "${vals[$key]+set}" ] || order+=("$key")
-        vals[$key]="${pair#*=}"
-    done
-
-    {
-        echo "# Written by 'cadger try' - engine: $E_ENGINE, model: $R_REF"
-        echo "# Regenerated on every run; edit the descriptor or use --env instead."
-        for key in "${order[@]}"; do
-            printf '%s=%s\n' "$key" "${vals[$key]}"
-        done
-        # The container's own key: random per run, local-only endpoint. It exists
-        # so that the same client code works against a test instance and against
-        # the background service.
-        printf 'API_KEY=%s\n' "$TRY_KEY"
-    } | write_atomic "$file" 0600
+json_escape() {  # json_escape STRING - one JSON string body, quotes and backslashes escaped
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
-# A test instance must OWN everything the engine writes.
-#
-# The installer builds a source-built engine's tree in the SERVICE account, and the workdir
-# is the shared store itself. Writing there as the human half works and then fails: the
-# account's files take a group write, but the engine's own setup chmods its run script, and
-# chmod needs OWNERSHIP - "Operation not permitted". The mirror of that is worse: once the
-# human has written the file, the service account cannot write it any more. Both directions
-# were seen on a real machine, in one day. It is not a permissions bug to paper over: a test
-# instance is a SECOND engine, so it gets its own workdir.
-#
-# The store is therefore copied - minus the model folder, which is tens of gigabytes and is
-# only ever read - and the model folder is bound READ-ONLY inside the copy. Everything the
-# engine writes lands in the copy, owned by the human who runs it, and the shared store is
-# never written to by a test. The host-only .venv goes too: inside a container the engine
-# uses the image's own Python, and 700 MB of it has no business in a copy.
-try_prepare_workdir() {  # try_prepare_workdir (uses $E_ENGINE) - sets TRY_DATA
-    local shared entry
-    TRY_DATA="$CADGER_TRY_HOME/$E_ENGINE/data"
-    # The model folder, as the ENGINE sees it (the descriptor may say, and /data/gguf is the
-    # convention every GGUF descriptor uses): bound in read-only, never copied.
-    shared="$(engine_get "$E_ENGINE" SHARED_GGUF)"
-    TRY_MODEL_DIR="${shared:-/data/gguf}"
-    [ -n "$CADGER_GGUF_DIR" ] && TRY_MODEL_HOST="$CADGER_GGUF_DIR" || TRY_MODEL_HOST="$CADGER_DATA_DIR/gguf"
-    rm -rf "$TRY_DATA"
-    mkdir -p "$TRY_DATA"
-    for entry in "$CADGER_DATA_DIR"/*; do
-        [ -e "$entry" ] || continue
-        [ "$entry" = "$TRY_MODEL_HOST" ] && continue
-        cp -r "$entry" "$TRY_DATA/" || return 1
+try_report() {  # try_report BODY - where to reach the engine, and how to let it go
+    local is_held
+    is_held="$(printf '%s' "$1" | sed -n 's/.*"hold": *\(true\|false\).*/\1/p')"
+    echo "Endpoint: $(api_base)/v1   (OpenAI-compatible; this LAN needs no key)"
+    echo "Hold    : ${is_held:-unknown}"
+    echo "Stop    : cadger try --stop   (it parks again while a human is here)"
+}
+
+try_cleanup_legacy() {
+    # A 'cadger try' from before this change left a user unit, an environment file and a
+    # copy of the store, all in the caller's own places - so all removable without root.
+    # Nothing reads them now, and leaving them would be a stale second engine waiting to be
+    # started by hand, which is exactly what this command no longer does.
+    local found=0 leftover
+    for leftover in "$HOME/.config/containers/systemd/$CADGER_TRY_CONTAINER.container" \
+                    "$HOME/.config/cadger/try.env"; do
+        [ -e "$leftover" ] || continue
+        rm -f "$leftover" && found=1
     done
-    # A host venv is an artifact of running setup OUTSIDE a container; the test instance
-    # never does, and copying it would add ~700 MB to every run.
-    find "$TRY_DATA" -name .venv -type d -prune -exec rm -rf {} + 2>/dev/null || true
-    # A 'try' from before this change wrote its command file into the SHARED store. That
-    # file is the human's own, so removing it succeeds; a stray one would not break
-    # anything, it would just be a lie about where a test instance keeps its things.
-    rm -f "$CADGER_DATA_DIR/.cadger-try-cmd.sh" 2>/dev/null || true
+    if [ -d "$CADGER_TRY_HOME" ]; then
+        rm -rf "$CADGER_TRY_HOME" && found=1
+    fi
+    [ "$found" = 1 ] && \
+        log_info "removed what an older 'cadger try' left behind (a unit, an env file, a store copy)"
     return 0
 }
 
-# The user-session Quadlet, generated from the descriptor. Exec= is NOT a shell:
-# systemd would expand $VARs in it before podman ever saw them, so the descriptor's
-# CMD (which IS a shell line) is written to a file in the store and run by /bin/sh.
-# That is exactly what the background supervisor does, so both paths execute the
-# same command, and the engine image's own entrypoint is bypassed on purpose.
-try_write_unit() {  # try_write_unit (uses $E_ENGINE $E_IMAGE $E_CMD $E_GPU $E_PORT)
-    local unit_dir="$TRY_UNITFILE_HOME/containers/systemd"
-    mkdir -p "$unit_dir"
-    printf '%s\n' "$E_CMD" | write_atomic "$TRY_DATA/.cadger-try-cmd.sh" 0755
-    {
-        echo "# Generated by 'cadger try' — do not edit (rewritten on every run)."
-        echo "# It is bound to the graphical session so the GPU is released at logout."
-        echo "[Unit]"
-        echo "Description=cadger — test a model in your session ($E_ENGINE)"
-        echo "PartOf=graphical-session.target"
-        echo "After=graphical-session.target"
-        echo
-        echo "[Container]"
-        echo "ContainerName=$CADGER_TRY_CONTAINER"
-        echo "Image=$E_IMAGE"
-        echo "EnvironmentFile=$TRY_ENVFILE"
-        printf '%s\n' "$E_GPU"
-        echo "GroupAdd=keep-groups"
-        echo "PublishPort=127.0.0.1:$TRY_PORT:$E_PORT"
-        # The engine's own workdir, private to this run (see try_prepare_workdir), and the
-        # model folder bound read-only inside it. Order matters: the read-only bind must
-        # come after the tree it lives in, or the copy would hide it.
-        echo "Volume=$TRY_DATA:/data"
-        echo "Volume=$TRY_MODEL_HOST:$TRY_MODEL_DIR:ro"
-        echo "Exec=/bin/sh /data/.cadger-try-cmd.sh"
-        echo "PodmanArgs=--shm-size 2g --ulimit memlock=-1:-1 --umask=0002"
-        echo "SecurityLabelDisable=true"
-        echo
-        echo "[Service]"
-        echo "TimeoutStopSec=120"
-        # The camera-style flag pair: the background supervisor must NOT start its
-        # engine while a test instance holds the GPU. ExecStartPre writes it,
-        # ExecStopPost clears it — so a crashed start cannot wedge the GPU.
-        echo "ExecStartPre=/bin/sh -c 'touch $CADGER_TRY_FLAG'"
-        echo "ExecStopPost=/bin/sh -c 'rm -f $CADGER_TRY_FLAG'"
-    } | write_atomic "$TRY_UNITFILE" 0644
-}
-
 cmd_try() {
-    command -v systemctl >/dev/null 2>&1 || cadger_die "systemctl not found"
-    local engine="" ref="" stop=0
-    TRY_ENV_OVERRIDES=()
+    local stop=0 engine="" pair key value json="" body
+    local -a settings=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --stop|-s)   stop=1; shift ;;
-            --engine)    [ $# -ge 2 ] || cadger_die "--engine needs a value"; engine="$2"; shift 2 ;;
+            --engine)    [ $# -ge 2 ] || cadger_die "--engine needs a name"; engine="$2"; shift 2 ;;
             --engine=*)  engine="${1#*=}"; shift ;;
-            --env)       [ $# -ge 2 ] || cadger_die "--env needs a value"; TRY_ENV_OVERRIDES+=("$2"); shift 2 ;;
-            --env=*)     TRY_ENV_OVERRIDES+=("${1#*=}"); shift ;;
+            --env)       [ $# -ge 2 ] || cadger_die "--env needs KEY=VALUE"; settings+=("$2"); shift 2 ;;
+            --env=*)     settings+=("${1#*=}"); shift ;;
             -h|--help)   try_usage; return 0 ;;
             --)          shift; break ;;
             -*)          cadger_die "unknown option: $1 (see: cadger try --help)" ;;
-            *)           ref="$1"; shift ;;
+            *)           break ;;
         esac
     done
-    [ $# -eq 0 ] || ref="$1"
+
+    require_state_dir
+    api_health 3 || cadger_die \
+        "the controller is not answering on $(api_base).
+  'cadger try' asks THIS machine's engine to serve, so it needs cadger running
+  here. Check it with: cadger doctor"
 
     if [ "$stop" = 1 ]; then
-        if systemctl --user is-active --quiet "$CADGER_TRY_UNIT" 2>/dev/null; then
-            systemctl --user stop "$CADGER_TRY_UNIT" && echo "stopped $CADGER_TRY_CONTAINER."
-        else
-            echo "nothing to stop ($CADGER_TRY_CONTAINER is not running)."
-        fi
+        api_curl POST /engine/hold '{"on":false}' 10 >/dev/null \
+            || cadger_die "the controller refused to drop the hold"
+        echo "the engine parks again while a human is here."
         return 0
     fi
 
-    require_state_dir
-    user_manager_has_group || cadger_die \
-        "your systemd session does not carry the '$CADGER_GROUP' group yet, so the container could not reach the store.
-  Fix it once: log out fully and back in (or reboot). 'newgrp' alone is not enough for a service."
-
-    [ -n "$engine" ] || engine="$(active_engine)"
-    engine_required "$engine"
-    [ -n "$ref" ] || ref="$(active_ref)"
-    [ -n "$ref" ] && [ "$ref" != / ] || cadger_die "no model (give one, or: cadger pull <model>)"
-    validate_ref "$ref"
-
-    # Render the descriptor for this engine + model. R_PORT is set BEFORE the CMD
-    # is rendered: rendering first left {port} empty for any descriptor that uses
-    # it (the placeholder was simply substituted with nothing).
-    E_ENGINE="$engine"
-    render_vars_for "$engine" "$ref"
-    E_PORT="$(engine_get "$engine" PORT)"; E_PORT="${E_PORT:-$CADGER_LLM_PORT_DEFAULT}"
-    # Read by render() just below: the interface, not a dead assignment.
-    # shellcheck disable=SC2034
-    R_PORT="$E_PORT"
-
-    E_IMAGE="$(engine_image "$engine")"
-    if [ -z "$E_IMAGE" ]; then
-        # A source-built engine: the installer compiled it into the SERVICE
-        # account's storage, but a test instance runs in YOURS, so it needs its own
-        # copy under the name the installer gives it.
-        E_IMAGE="localhost/engine-$engine:latest"
-        if ! { command -v podman >/dev/null 2>&1 && podman image exists "$E_IMAGE" 2>/dev/null; }; then
-            # Saying "reinstall" here was worse than saying nothing: the installer builds
-            # this image for the SERVICE account, so re-running it re-creates the one image
-            # a test instance cannot reach - it cost a reader twenty minutes and gave
-            # nothing. A rootless store is per-user, so the copy has to be carried over,
-            # and that is one root command naming the account cadger created. When there
-            # is no such account, nothing was built at all, and installing really is the
-            # answer.
-            _try_user="${CADGER_LLM_USER:-llm}"
-            _try_uid="$(id -u "$_try_user" 2>/dev/null)"
-            if [ -n "$_try_uid" ]; then
-                cadger_die "engine '$engine' has no prebuilt image, and '$E_IMAGE' is not in your own podman storage.
-  A test instance runs as you, and rootless image stores are per-user, so the copy the
-  install built for the service account '$_try_user' cannot be reached from here. Carry
-  it over - it is the same image, and nothing is compiled again:
-
-      cd /tmp && sudo -u $_try_user env HOME=/home/$_try_user XDG_RUNTIME_DIR=/run/user/$_try_uid podman save -o engine-import.tar '$E_IMAGE' && podman load -i engine-import.tar
-
-  Run it from /tmp: a home directory is 0700 on Fedora and Bluefin, so the account cannot
-  even enter yours, and the failure reads 'cannot chdir to ...: Permission denied' - which
-  says nothing about the reason."
-            fi
-            cadger_die "engine '$engine' has no prebuilt image here, and no service account ('$_try_user') is installed to have built one.
-  Install the engine first, then try again:
-      sudo ./install.sh --engine $engine"
-        fi
+    # A setting first, the engine choice second, the hold last: each through the
+    # route that owns it, and the hold only when there is something to hold.
+    if [ ${#settings[@]} -gt 0 ]; then
+        for pair in "${settings[@]}"; do
+            key="${pair%%=*}"; value="${pair#*=}"
+            [ "$key" != "$pair" ] || cadger_die "--env expects KEY=VALUE, got: $pair"
+            case "$key" in [A-Za-z_]*) ;; *) cadger_die "not a setting name: $key" ;; esac
+            case "$key" in *[!A-Za-z0-9_]*) cadger_die "not a setting name: $key" ;; esac
+            # A newline would break the JSON body; 'cadger arg' refuses one too.
+            case "$value" in *$'\n'*|*$'\r'*) cadger_die "a value may not contain a newline" ;; esac
+            [ -n "$json" ] && json="$json,"
+            json="$json\"$(json_escape "$key")\":\"$(json_escape "$value")\""
+        done
+        api_curl POST /engine/env "{\"set\":{$json}}" 20 >/dev/null \
+            || cadger_die "the controller refused the setting (GET /engine shows what it holds)"
     fi
-    E_CMD="$(render "$(engine_get "$engine" CMD)")"
-    [ -n "$E_CMD" ] || cadger_die "engine '$engine' has no CMD in its descriptor"
-    E_GPU="$(engine_get "$engine" GPU_QUADLET)"
-    [ -n "$E_GPU" ] || E_GPU='AddDevice=nvidia.com/gpu=all'
-    TRY_PORT="${CADGER_TRY_PORT:-$CADGER_TRY_PORT_DEFAULT}"
-    # A fresh key per run, as the comment on try_write_env promises: a constant would
-    # be a shared secret between every test instance ever started on the machine.
-    TRY_KEY="cadger-try-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    if [ -n "$engine" ]; then
+        api_curl POST /config "{\"engine\":\"$(json_escape "$engine")\"}" 15 >/dev/null \
+            || cadger_die "the controller refused engine '$engine' (cadger engines lists the installed ones)"
+    fi
 
-    local home; home="$HOME"
-    TRY_UNITFILE_HOME="$home/.config"
-    # The file is named <CONTAINER>.container, and it generates <CONTAINER>.service -
-    # which is what $CADGER_TRY_UNIT names. Naming it "$CADGER_TRY_UNIT.container"
-    # ("cadger-try.service.container") made the generator emit "cadger-try.service.service",
-    # so "systemctl --user start cadger-try.service" found nothing: the unit was written
-    # and could never start.
-    TRY_UNITFILE="$TRY_UNITFILE_HOME/containers/systemd/$CADGER_TRY_CONTAINER.container"
-    TRY_ENVFILE="$TRY_UNITFILE_HOME/cadger/try.env"
-
-    # Nothing else creates ~/.config/cadger for the human — the installer only makes the
-    # SERVICE account's copy — so 'write_atomic' failed with "cannot write in
-    # .../.config/cadger" on the very first 'cadger try'.
-    mkdir -p "$(dirname "$TRY_ENVFILE")"
-    try_prepare_workdir || cadger_die \
-        "cannot prepare a private workdir for the test instance (under $CADGER_TRY_HOME)"
-    try_write_env "$TRY_ENVFILE"
-    try_write_unit
-    systemctl --user daemon-reload 2>/dev/null || true
-    systemctl --user start "$CADGER_TRY_UNIT" || cadger_die \
-        "could not start $CADGER_TRY_UNIT (see: journalctl --user -u $CADGER_TRY_UNIT)"
-
-    echo "Engine  : $engine ($(engine_get "$engine" TITLE))"
-    echo "Model   : $R_REF"
-    echo "Image   : $E_IMAGE"
-    echo "Command : $E_CMD"
-    echo "Started : $CADGER_TRY_CONTAINER (your session, GPU)"
-    echo "Endpoint: http://127.0.0.1:${TRY_PORT}/v1   (OpenAI-compatible)"
-    echo "Key     : $TRY_KEY"
-    echo "Env     : $(grep -v '^#' "$TRY_ENVFILE" | tr '\n' ' ')"
-    echo "Logs    : journalctl --user -u $CADGER_TRY_UNIT -f"
-    echo "Stop    : cadger try --stop"
-    echo
-    echo "It holds the GPU while it runs and stops when you log out. The first start"
-    echo "downloads the model if it is not in the library yet."
+    body="$(api_curl POST /engine/hold '{"on":true}' 15)" \
+        || cadger_die "the controller refused to hold the engine up"
+    try_cleanup_legacy
+    if printf '%s' "$body" | grep -q '"changed": *false'; then
+        echo "the engine was already asked for."
+    else
+        echo "asking the engine to serve."
+    fi
+    try_report "$body"
 }

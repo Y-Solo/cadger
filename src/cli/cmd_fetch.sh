@@ -37,7 +37,8 @@ cadger fetch - download a .gguf into the shared folder, in parallel.
 A single connection to a distant CDN is often capped; several are not. The file
 lands in the folder shared by every GGUF engine and is then loaded locally:
 
-  cadger try --engine llamacpp file:<file.gguf>
+  cadger pull file:<file.gguf>   # select it
+  cadger try                     # ask the engine to serve it now
 
 An interrupted fetch keeps what it already has: run the same command again and it
 resumes where it stopped. The file is verified against the hash published by the
@@ -161,7 +162,7 @@ fetch_run_hint() {  # fetch_run_hint BASE
                     part="$(engine_get "$engine" "MODEL_${n}_PART_${m}" 2>/dev/null || true)"
                     [ -n "$part" ] || break
                     if [ "${part%%|*}" = "$base" ]; then
-                        printf 'run it:  cadger try --engine %s %s\n' "$engine" "$ref"
+                        printf 'run it:  cadger pull %s   then   cadger try\n' "$ref"
                         return 0
                     fi
                     m=$((m + 1))
@@ -169,7 +170,7 @@ fetch_run_hint() {  # fetch_run_hint BASE
                 n=$((n + 1))
             done ;;
     esac
-    printf 'run it:  cadger try --engine %s file:%s\n' "$engine" "$base"
+    printf 'run it:  cadger pull file:%s   then   cadger try\n' "$base"
 }
 
 cmd_fetch() {

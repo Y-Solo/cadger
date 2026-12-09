@@ -57,6 +57,7 @@ _ROUTES = {
     "/engine/env":      {"POST": "_set_engine_env"},
     "/engine/flags":    {"GET": "_engine_flags", "POST": "_set_engine_flags"},
     "/engine/restart":  {"POST": "_restart_engine"},
+    "/engine/hold":     {"GET": "_engine_hold", "POST": "_set_engine_hold"},
     "/engine/settings": {"GET": "_engine_settings", "POST": "_engine_settings"},
     "/models/select":   {"POST": "_select_model"},
 }
@@ -635,6 +636,49 @@ class Handler(BaseHTTPRequestHandler):
                          "not_cleared": missed,
                          "flags": engine.flags_of(back), "path": path,
                          "note": note})
+
+    def _engine_hold(self):
+        """Is a caller holding the engine up? (see POST /engine/hold)"""
+        held = self.ctx.state.hold_requested()
+        self._json(200, {"ok": True, "hold": held, "state": self.ctx.state.llm_state(),
+                         "note": ("a caller asked for the engine: it serves even while a "
+                                  "human is logged in" if held else
+                                  "the engine parks as usual while a human is logged in")})
+
+    def _set_engine_hold(self):
+        """Ask THIS machine's engine to serve (or let it park again).
+
+        `cadger try` calls this. The engine, the store, the model and the settings are the
+        machine's own - what changes here is only whether it may run while a human is at the
+        keyboard, which is the one thing a caller cannot arrange with the other routes. So
+        there is no second engine, no copied workdir and no duplicated command line: what a
+        caller wants to change, it changes with the route that already owns it
+        (/engine/env, /engine/flags, /models/select, /config) and then asks for this.
+        """
+        data = self._body_object()
+        if data is None:
+            return
+        want = data.get("on")
+        if not isinstance(want, bool):
+            self.send_error(400, 'send {"on": true} to hold the engine up, '
+                                 '{"on": false} to let it park again')
+            return
+        changed = self.ctx.state.ensure_hold() if want else self.ctx.state.clear_hold()
+        # Take effect now rather than at the supervisor's next pass: the same marker
+        # POST /engine/flags raises, so a parked engine comes up in seconds.
+        asked = self.ctx.state.request_restart()
+        self.ctx.idle.touch()
+        log.info("engine hold -> %s%s", "on" if want else "off",
+                 "" if changed else " (it was already so)")
+        self._json(200, {"ok": True, "hold": self.ctx.state.hold_requested(),
+                         "changed": changed, "state": self.ctx.state.llm_state(),
+                         "note": ("the engine is asked to serve now: it keeps running while "
+                                  "a human is logged in, until \"cadger try --stop\"")
+                                 if want else
+                                 ("the engine parks again as soon as a human is logged in")
+                                 + ("" if asked else
+                                    " (and the restart could not be asked for, so this "
+                                    "takes effect at the next engine start)")})
 
     def _engine_settings(self):
         """The engine's OWN settings view, under a name that cannot collide.

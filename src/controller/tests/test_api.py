@@ -520,11 +520,47 @@ class StateTests(ServerTestCase):
         _, _, body = self.request("GET", "/models")
         self.assertEqual(json.loads(body)["state"], "busy")
 
-    def test_busy_when_try_flag_present(self):
+    def test_a_hold_does_not_report_busy(self):
+        # A hold is a caller asking for the engine: the LLM answers, so the state is free.
+        # Reporting busy would make the API answer 503 to the caller who just asked.
         self.start()
         self.write_flag("try")
         _, headers, _ = self.request("GET", "/health")
-        self.assertEqual(headers.get("X-LLM-State"), "busy")
+        self.assertEqual(headers.get("X-LLM-State"), "free")
+
+    def test_holding_the_engine_up_through_the_api(self):
+        self.start()
+        status, _, body = self.request("POST", "/engine/hold", body=json.dumps({"on": True}))
+        self.assertEqual(200, status)
+        payload = json.loads(body)
+        self.assertTrue(payload["hold"])
+        self.assertEqual("free", payload["state"])
+        self.assertTrue(os.path.exists(os.path.join(self.ctrl, "try")),
+                        "the flag the supervisor watches was raised")
+        self.assertFalse(os.path.exists(os.path.join(self.ctrl, "stop")),
+                         "and no stop flag: the supervisor parks on that one alone")
+        _, _, body = self.request("POST", "/engine/hold", body=json.dumps({"on": True}))
+        self.assertFalse(json.loads(body)["changed"], "asking twice says so honestly")
+
+    def test_dropping_the_hold(self):
+        self.start()
+        self.request("POST", "/engine/hold", body=json.dumps({"on": True}))
+        status, _, body = self.request("POST", "/engine/hold", body=json.dumps({"on": False}))
+        self.assertEqual(200, status)
+        self.assertFalse(json.loads(body)["hold"])
+        self.assertFalse(os.path.exists(os.path.join(self.ctrl, "try")))
+
+    def test_the_hold_needs_a_boolean(self):
+        self.start()
+        status, _, _ = self.request("POST", "/engine/hold", body=json.dumps({"on": "yes"}))
+        self.assertEqual(400, status)
+
+    def test_the_hold_is_reported_when_read(self):
+        self.start()
+        self.request("POST", "/engine/hold", body=json.dumps({"on": True}))
+        status, _, body = self.request("GET", "/engine/hold")
+        self.assertEqual(200, status)
+        self.assertTrue(json.loads(body)["hold"])
 
 
 class HotReloadTests(ServerTestCase):

@@ -1,14 +1,20 @@
 #!/bin/sh
-# Integration test for 'cadger try': the Quadlet and the environment file it generates
-# for a test instance, in the caller's own session.
+# Integration test for 'cadger try': the request it makes, and the things it no longer does.
 #
-# Why this exists: cmd_try.sh is 250 lines that mint a fresh API key, render the
-# engine's CMD into a script the container runs, wire the 'try' hold flag and write a
-# systemd user unit - and it had NO test. A regression in any of that (a unit that no
-# longer plants the flag, an endpoint that is no longer loopback-only, a key that is
-# empty or constant) would ship silently.
+# 'cadger try' used to start a SECOND engine container in the caller's session: it wrote a
+# systemd user unit, minted an API key, rendered the engine's command line into a script and
+# carried over a copy of the store - all of it duplicating what the background service
+# already does, with two engines competing for one GPU. It is now a request to the machine's
+# OWN engine, made through the API.
 #
-# Nothing here needs root, podman or a real session: systemctl, getent and ps are
+# So the assertions inverted. What matters now is:
+#   * it ASKS, with the right request, through the route that owns each thing;
+#   * it writes NO unit, NO environment file and NO copy of anything;
+#   * it never touches podman or systemctl - there is no second engine to start, and a test
+#     shell whose container runtime SHOUTS if reached is how that stays true;
+#   * a controller that is not answering is reported plainly, not guessed at.
+#
+# Nothing here needs root, podman, curl or a real controller: curl, podman and systemctl are
 # shims on PATH, and the engine is a descriptor the test provides.
 . "$(dirname "$0")/../lib/assert.sh"
 cd "$(dirname "$0")/../.." || exit 2
@@ -17,35 +23,46 @@ T="$(t_tmpdir)"
 
 # --- shims -------------------------------------------------------------------
 BIN="$T/bin"; mkdir -p "$BIN"
-# getent: report the 'cadger' group as the CURRENT user's own gid, so the group
-# preflight ('user_manager_has_group') really succeeds - the test shell is genuinely in
-# that group.
-cat > "$BIN/getent" <<'EOF'
+
+# curl: record what the CLI asked the API, and answer like the controller would. The CLI's
+# whole job is now to ask correctly, so the REQUEST is the thing worth asserting. TRY_ANSWER
+# sets the reply body; TRY_FAIL makes it fail the way an unreachable controller does.
+cat > "$BIN/curl" <<'EOF'
 #!/bin/sh
-# Report the 'cadger' group as the current user's own gid, so the group preflight
-# ('user_manager_has_group') genuinely succeeds: this shell is really in that group.
-if [ "$1:$2" = "group:cadger" ]; then
-    echo "cadger:x:$(id -g):$(id -un)"; exit 0
+method=GET; url=""; body=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -X)            method="$2"; shift 2 ;;
+        --data-binary) body="$2";   shift 2 ;;
+        -H|-m)         shift 2 ;;
+        -*)            shift ;;
+        *)             url="$1";    shift ;;
+    esac
+done
+printf '%s %s %s\n' "$method" "$url" "$body" >> "$TRY_CALLS"
+[ -n "${TRY_FAIL:-}" ] && exit 22
+if [ -n "${TRY_ANSWER:-}" ]; then cat "$TRY_ANSWER"; else
+    echo '{"ok":true,"hold":true,"changed":true,"state":"free"}'
 fi
-if [ -x /usr/bin/getent ]; then exec /usr/bin/getent "$@"; fi
-exit 0
 EOF
-# ps: user_manager_has_group looks for a 'systemd --user' process, then reads its
-# /proc/<pid>/status. Point it at THIS shell, which is a real, readable process.
-cat > "$BIN/ps" <<'EOF'
+
+# podman and systemctl: the container runtime and the user session manager. A 'cadger try'
+# that reached either of them would be starting the second engine this design removed - so
+# they do not fail politely, they leave evidence.
+cat > "$BIN/podman" <<'EOF'
 #!/bin/sh
-printf '%s systemd --user\n' "$TEST_SHELL_PID"
+echo "podman $*" >> "$TRY_REACHED"
+exit 1
 EOF
-# systemctl: daemon-reload/start succeed; is-active reports "not running" so the
-# --stop path has something honest to say.
 cat > "$BIN/systemctl" <<'EOF'
 #!/bin/sh
-for a in "$@"; do [ "$a" = "is-active" ] && exit 3; done
-exit 0
+echo "systemctl $*" >> "$TRY_REACHED"
+exit 1
 EOF
 chmod +x "$BIN"/*
-export TEST_SHELL_PID="$$"
 export PATH="$BIN:$PATH"
+export TRY_CALLS="$T/calls" TRY_REACHED="$T/reached"
+: > "$TRY_CALLS"; : > "$TRY_REACHED"
 
 # --- a state tree the CLI will accept ----------------------------------------
 export CADGER_ROOT="$T/root"
@@ -60,106 +77,73 @@ printf 'ENGINE=llamacpp\n' > "$CADGER_STATE_DIR/settings.conf"
 printf 'REF=ggml-org/Qwen3-0.6B-GGUF:Q8_0\nFAMILY=ggml-org\nMODEL=Qwen3-0.6B-GGUF:Q8_0\nCONTEXT=256k\nKV=q8_0\nVISION=off\n' \
     > "$CADGER_STATE_DIR/models.conf"
 
-UNIT="$HOME/.config/containers/systemd/cadger-try.container"
-ENVF="$HOME/.config/cadger/try.env"
+t_begin "cadger try asks the controller to hold the engine up"
+out="$("$CLI" try 2>&1)"; rc=$?
+assert_status 0 $rc "try succeeded"
+assert_contains "$(cat "$TRY_CALLS")" 'POST http://127.0.0.1:8081/engine/hold {"on":true}' \
+    "the request is the one route that says whether the engine may run"
+assert_contains "$out" 'http://127.0.0.1:8081/v1' "it prints where to reach the engine"
+assert_contains "$out" 'cadger try --stop' "and how to let it go"
 
-t_begin "cadger try writes a unit and an environment file (no root)"
-out="$("$CLI" try --env LLAMA_ARG_CTX_SIZE=4096 ggml-org/Qwen3-0.6B-GGUF:Q8_0 2>&1)"
-assert_status 0 $? "try succeeded"
-assert_file "$UNIT" "the Quadlet was generated"
-assert_file "$ENVF" "the environment file was generated"
-# ~/.config/cadger is the human's, and nothing else creates it: 'cadger try' must.
-assert_file "$HOME/.config/cadger" "it created the human's cadger config dir"
+t_begin "nothing is written: no unit, no environment file, no copy of anything"
+assert_not_file "$HOME/.config/containers/systemd/cadger-try.container" "no Quadlet"
+assert_not_file "$HOME/.config/cadger/try.env" "no environment file"
+assert_not_file "$T/home/.local/share/cadger/try" "no private workdir to copy the store into"
 
-body="$(cat "$UNIT")"
-assert_contains "$body" 'Exec=/bin/sh /data/.cadger-try-cmd.sh' "the engine command runs through /bin/sh"
-assert_contains "$body" 'PublishPort=127.0.0.1:8090:8080' "the endpoint is loopback-only, on the try port"
-assert_contains "$body" 'GroupAdd=keep-groups' "the store is reached through the group"
-assert_contains "$body" 'PartOf=graphical-session.target' "it is bound to the session (stops at logout)"
-assert_contains "$body" "touch $CADGER_STATE_DIR/try" "ExecStartPre plants the 'try' flag"
-assert_contains "$body" "rm -f $CADGER_STATE_DIR/try" "ExecStopPost clears it (a crash cannot wedge the GPU)"
+t_begin "no second engine: the container runtime is never reached"
+if [ -s "$TRY_REACHED" ]; then
+    t_fail "podman/systemctl were not touched" "$(cat "$TRY_REACHED")"
+else
+    t_ok "podman and systemctl were not touched"
+fi
 
-env_body="$(cat "$ENVF")"
-assert_match '^API_KEY=cadger-try-[0-9a-f]{32}$' "$env_body" "a fresh random API key was minted"
-assert_contains "$env_body" 'LLAMA_ARG_CTX_SIZE=4096' "the --env override landed in the file"
-key="$(sed -n 's/^API_KEY=//p' "$ENVF")"
-assert_contains "$out" "$key" "the key printed to the user is the one in the file"
+t_begin "--stop drops the hold"
+: > "$TRY_CALLS"
+"$CLI" try --stop >/dev/null 2>&1
+assert_contains "$(cat "$TRY_CALLS")" 'POST http://127.0.0.1:8081/engine/hold {"on":false}' \
+    "the same route, the other way"
 
-t_begin "a --env value containing a space is kept verbatim"
-"$CLI" try --env 'LLAMA_ARG_CHAT_TEMPLATE=a b c' ggml-org/Qwen3-0.6B-GGUF:Q8_0 >/dev/null 2>&1
-assert_contains "$(cat "$ENVF")" 'LLAMA_ARG_CHAT_TEMPLATE=a b c' "the value is carried whole"
+t_begin "a setting goes through the route that owns it"
+: > "$TRY_CALLS"
+"$CLI" try --env CONTEXT=64k --env 'NOTE=a b c' >/dev/null 2>&1
+assert_contains "$(cat "$TRY_CALLS")" 'POST http://127.0.0.1:8081/engine/env {"set":{"CONTEXT":"64k","NOTE":"a b c"}}' \
+    "one body, both settings, values kept whole"
 
-t_begin "a fresh key per run (not a machine-wide constant)"
-"$CLI" try ggml-org/Qwen3-0.6B-GGUF:Q8_0 >/dev/null 2>&1
-key2="$(sed -n 's/^API_KEY=//p' "$ENVF")"
-assert_ne "$key" "$key2" "the second run minted a different key"
+t_begin "the engine choice goes through /config"
+: > "$TRY_CALLS"
+"$CLI" try --engine polystrata >/dev/null 2>&1
+assert_contains "$(cat "$TRY_CALLS")" 'POST http://127.0.0.1:8081/config {"engine":"polystrata"}' \
+    "the route that owns the engine choice, not a command line built here"
 
-t_begin "a test instance gets its own workdir, with the model folder read-only"
-# The store belongs to the SERVICE account: writing there as the human half works and then
-# fails on the chmod the engine's own setup does (chmod needs ownership), and once the human
-# has written a file the service cannot write it any more. Both directions were seen on a
-# real machine within one day. So a test instance copies the store - minus the model folder,
-# which it binds read-only - and never writes to the shared one.
-export XDG_DATA_HOME="$T/home/.local/share"
-"$CLI" try ggml-org/Qwen3-0.6B-GGUF:Q8_0 >/dev/null 2>&1
-unit_body="$(cat "$UNIT")"
-assert_contains "$unit_body" "Volume=$T/home/.local/share/cadger/try/llamacpp/data:/data" \
-    "the engine's /data is the caller's own copy"
-assert_not_contains "$unit_body" "Volume=$CADGER_STATE_DIR/data:/data" \
-    "and never the shared store"
-assert_contains "$unit_body" "$CADGER_STATE_DIR/data/gguf:/data/gguf:ro" \
-    "the model folder is bound read-only inside it"
-assert_file "$T/home/.local/share/cadger/try/llamacpp/data/.cadger-try-cmd.sh" \
-    "the command file lives in the copy, where the container mounts it"
+t_begin "a name that is not a setting is refused before any request"
+# The shape is checked here; WHAT may be set is the controller's judgement, through the
+# route that owns it - so a name like PATH is not refused by shape, it is answered by the
+# API. A name with a dash in it is not a name at all.
+: > "$TRY_CALLS"
+out="$("$CLI" try --env 'A-B=1' 2>&1)"; rc=$?
+assert_ne 0 "$rc" "non-zero exit"
+assert_contains "$out" 'not a setting name' "the message says which"
+if grep -q 'engine/\(env\|hold\|config\)' "$TRY_CALLS"; then
+    t_fail "nothing was asked but the health check" "$(cat "$TRY_CALLS")"
+else
+    t_ok "nothing was asked but the health check"
+fi
 
 t_begin "an option with no value is refused with a plain message"
 out="$("$CLI" try --engine 2>&1)"; rc=$?
 assert_ne 0 "$rc" "non-zero exit (not a shell stack trace)"
-assert_contains "$out" '--engine needs a value' "the message names the flag"
+assert_contains "$out" '--engine needs a name' "the message names the flag"
 
-t_begin "cadger try --stop says plainly that there is nothing to stop"
-out="$("$CLI" try --stop 2>&1)"
-assert_contains "$out" 'nothing to stop' "is-active=false is reported, not hidden"
+t_begin "a controller that is not answering is reported, not guessed at"
+out="$(TRY_FAIL=1 "$CLI" try 2>&1)"; rc=$?
+assert_ne 0 "$rc" "non-zero exit"
+assert_contains "$out" 'not answering' "it says the controller did not answer"
+assert_contains "$out" 'cadger doctor' "and where to look"
 
-t_begin "a key that names the model is dropped, exactly as the supervisor drops it"
-# The supervisor drops a model-naming key from engine.env (src/supervisor/lib/env.sh,
-# is_model_key). 'try' injected it anyway, so it became the ONE place the key took effect
-# and stopped reproducing the service. llamacpp's MODEL_ENV key is LLAMA_ARG_HF_REPO: the
-# model must come from models.conf, never from engine.env.
-printf 'LLAMA_ARG_HF_REPO=evil/repo\nLLAMA_ARG_CTX_SIZE=2048\n' > "$CADGER_STATE_DIR/engine.env"
-"$CLI" try ggml-org/Qwen3-0.6B-GGUF:Q8_0 >/dev/null 2>&1
-body="$(cat "$ENVF")"
-assert_not_contains "$body" 'evil/repo' "the model-naming key in engine.env was not injected"
-assert_contains "$body" 'LLAMA_ARG_HF_REPO=ggml-org/Qwen3-0.6B-GGUF:Q8_0' "the model comes from models.conf"
-assert_contains "$body" 'LLAMA_ARG_CTX_SIZE=2048' "an ordinary setting is still carried"
-rm -f "$CADGER_STATE_DIR/engine.env"
-
-# --- the engine image a test instance cannot reach ---------------------------
-# The install builds a source-built engine's image for the SERVICE account, and rootless
-# podman stores are per-user, so 'cadger try' as the human cannot use that copy. The
-# message used to send the reader to reinstall - which re-creates the same unreachable
-# image, at the price of a compile. What it has to do instead is name the account and the
-# one command that carries the copy over.
-cat > "$BIN/podman" <<'EOF'
-#!/bin/sh
-# Only 'image exists' matters here: it says the image is NOT in this storage.
-[ "$1" = "image" ] && [ "$2" = "exists" ] && exit 1
-exit 0
-EOF
-chmod +x "$BIN/podman"
-
-t_begin "an engine whose image only the service account has says how to get one"
-printf 'ENGINE=polystrata\n' > "$CADGER_STATE_DIR/settings.conf"
-out="$(CADGER_LLM_USER="$(id -un)" "$CLI" try 2>&1)"; rc=$?
-assert_ne 0 "$rc" "it refuses instead of starting on a missing image"
-assert_contains "$out" 'podman save' "the way over is a save|load, not a rebuild"
-assert_contains "$out" 'localhost/engine-polystrata:latest' "which names the image"
-assert_contains "$out" "$(id -un)" "and the account whose storage holds it"
-# Where it is run from matters as much as what it says: the account cannot enter a 0700
-# home, so the copy from a shell sitting in one died with "cannot chdir ... Permission
-# denied" - a real report, and a message that said nothing about the cause.
-assert_contains "$out" 'cd /tmp' "it says where to run it from"
-assert_contains "$out" 'HOME=/home/' "and gives the account its own HOME"
-assert_not_contains "$out" 'compiles the engine' "it no longer sends the reader to compile"
+t_begin "the answer is read, not assumed"
+printf '%s' '{"ok":true,"hold":false,"changed":false,"state":"free"}' > "$T/already.json"
+out="$(TRY_ANSWER="$T/already.json" "$CLI" try 2>&1)"
+assert_contains "$out" 'already asked for' "an unchanged hold is reported honestly"
+assert_contains "$out" 'Hold    : false' "and the state comes from the answer"
 
 t_summary

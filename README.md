@@ -151,7 +151,8 @@ ignored an appended `--help` would start the engine instead of describing it. Th
 kept in the engine's **store** (`STORE`), which is the one folder both containers write —
 the engine's container mounts the control directory read-only, a property worth keeping. Nothing about engines is hard-coded, so adding
 one — Ollama, say — is dropping a file. The CLI and the supervisor read the same
-descriptor, so an engine works both in the background session and in `cadger try`.
+descriptor, so an engine works in the background session, and `cadger try` serves that same
+engine on request.
 
 Two ship:
 
@@ -254,21 +255,36 @@ cadger fetch --url https://modelscope.cn/models/unsloth/Qwen3.6-35B-A3B-GGUF/res
 
 ### Trying things before you commit
 
-`cadger try` runs an engine **in your own session, on the GPU, as you** — no root, and it
-holds the GPU only while you are at the keyboard. The unit is bound to your graphical
-session, so it **stops when you log out**, handing the card straight back:
+`cadger try` asks **this machine's own engine** to serve — the one the background service
+runs, on the store it already has, with the model and settings it already holds. There is no
+second engine and nothing is copied: a test instance that duplicated the command line, the
+workdir and the image only ever reproduced what the service does, and then competed with it
+for the same GPU.
+
+What `try` adds is the one thing the other routes cannot arrange: whether the engine may run
+while you are at the keyboard. It asks **through the API**, and the supervisor — which parks
+the engine when a human is here — parks on the `stop` flag alone, so a request wins:
 
 ```bash
-cadger try [<model>]                     # the active engine, the active model
-cadger try --engine llamacpp <model>     # another engine
-cadger try --env KEY=VALUE               # any setting, repeatable — sweep the config
-cadger try --stop                        # stop the test instance
+cadger try                       # ask it to serve now, even while you are logged in
+cadger try --stop                # let it park again when a human is here
+cadger try --env CONTEXT=64k     # change a setting first (through POST /engine/env)
+cadger try --engine llamacpp     # another engine this machine has installed
 ```
 
-It prints an OpenAI-compatible endpoint at `http://127.0.0.1:8090/v1` and a local key. It
-reaches the shared store through the `cadger` group, which must be present in your
-**systemd session** — that takes a full re-login, not `newgrp`, and `cadger try` says so
-plainly if it is missing.
+It prints the endpoint to use — `http://127.0.0.1:8081/v1`, OpenAI-compatible, and a LAN
+needs no key. A setting given with `--env` **stays** until it is changed back, because it is
+written where the service reads it: this is the machine's engine, not a copy of it. To try a
+model you fetched, select it as you always would and ask again:
+
+```bash
+cadger pull file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf
+cadger try
+```
+
+The request ends when you stop it, when the engine is restarted, or when the session you
+asked from is gone — a hold with nobody behind it is dropped, so a flag left over can never
+hold the engine up for nobody.
 
 ## The commands you will actually use
 
