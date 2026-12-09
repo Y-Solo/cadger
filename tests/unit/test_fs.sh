@@ -53,6 +53,26 @@ leftover=0
 for f in "$T"/.cadger.tmp.*; do [ -e "$f" ] && leftover=1; done
 assert_eq '0' "$leftover" "no .cadger.tmp.* file left behind"
 
+t_begin "write_atomic keeps the group of the file it replaces"
+# A rewrite must not silently re-group a shared file to the caller's primary group. The
+# state directory is setgid (2770), which hides this there; a file written outside one is
+# where it bites - so the check is made in a plain directory the test creates itself.
+mkdir -p "$T/g"
+gid_primary="$(id -g)"
+gid_other=""
+for g in $(id -G); do [ "$g" = "$gid_primary" ] || { gid_other="$g"; break; }; done
+if [ -n "$gid_other" ]; then
+    printf 'before\n' > "$T/g/settled"
+    chgrp "$gid_other" "$T/g/settled" 2>/dev/null || gid_other=""
+fi
+if [ -n "$gid_other" ]; then
+    printf 'after\n' | write_atomic "$T/g/settled" 0644
+    assert_eq "$gid_other" "$(stat -c '%g' "$T/g/settled")" "the group survived the rewrite"
+    assert_eq 'after' "$(cat "$T/g/settled")" "and the content was replaced"
+else
+    t_ok "this user belongs to one group only: nothing to assert about the group"
+fi
+
 t_begin "valid_slug"
 # A name that only ever becomes an environment variable or an argument: no '/', no ':'.
 for ok in model.gguf a-b_c.d+e demo llamacpp; do

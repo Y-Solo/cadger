@@ -66,6 +66,11 @@ write_atomic() {
     tmp="$(mktemp "$dir/.cadger.tmp.XXXXXX")" || cadger_die "cannot write in $dir"
     cat > "$tmp"
     chmod "$mode" "$tmp" 2>/dev/null || :
+    # Keep the GROUP of the file being replaced, exactly as kv_set/kv_unset do. A plain
+    # rewrite used to re-group the file to the caller's primary group; the setgid state
+    # directory (2770) hides that, but a file written outside one would lose the 'cadger'
+    # group and the human could no longer edit it without root.
+    [ -e "$file" ] && chgrp --reference="$file" "$tmp" 2>/dev/null || :
     mv -f "$tmp" "$file"
 }
 
