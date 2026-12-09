@@ -6,7 +6,6 @@
 # placeholders are absolute paths and the resolved image ref, so nothing here
 # assumes where the account lives or which engine image was chosen:
 #
-#   @@LLM_HOME@@        the service account's home directory (e.g. /home/llm)
 #   @@STATE_DIR@@       the host state directory, mounted at /ctrl
 #   @@DATA_DIR@@        the model store inside it, mounted at /data
 #   @@ENV_FILE@@        engine.env, the settings this unit hands the container

@@ -800,6 +800,16 @@ class EngineFlagRouteTests(ServerTestCase):
         self.assertEqual(data["flags"], ["--vram-reserve-mib", "700"],
                          "and the person's own options stay a separate list")
 
+    def test_a_body_that_is_not_an_object_is_refused(self):
+        # Every JSON route asks for a dict and then calls .get on it. This refusal is what
+        # stands between a list body and a 500 from three routes - and nothing exercised it,
+        # so removing it would have broken them silently (the whole suite stayed green).
+        self.start()
+        for bad in (b"[]", b"5", b"null", b'"a string"'):
+            for route in ("/config", "/engine/env", "/engine/flags", "/models/select"):
+                status, _, _ = self.request("POST", route, body=bad)
+                self.assertEqual(400, status, "%s with %r" % (route, bad))
+
     def test_writing_flags_asks_for_a_restart(self):
         # What a caller expects after writing a launch option: for it to apply. The request
         # travels through a marker the supervisor watches, because the file the flags live

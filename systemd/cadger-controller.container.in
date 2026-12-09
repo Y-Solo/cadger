@@ -5,7 +5,6 @@
 # result into the service account's ~/.config/containers/systemd/. The same
 # placeholders as cadger-llm.container.in, minus the data volume:
 #
-#   @@LLM_HOME@@         the service account's home directory (e.g. /home/llm)
 #   @@STATE_DIR@@        the host state directory, mounted at /ctrl
 #   @@ENV_FILE@@         the settings this unit passes through to the engine
 #   @@CONTROLLER_IMAGE@@ the controller image (API entry, built from source)

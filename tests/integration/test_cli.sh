@@ -71,11 +71,15 @@ t_begin "no artefact calls a function its own assembly does not define"
 # command-not-found that only appears when the branch runs - which is how `cadger try`'s
 # safety branch came to abort under `set -e` instead of skipping an unsafe key, with every
 # test still green. This scans the BUILT artefacts, so it sees what actually ships.
-names="$(grep -rhoE '^[a-z_][a-z0-9_]*\(\)' src/ | tr -d '()' | sort -u)"
+# *.sh only: grepping src/ wholesale also reads the .pyc files and pulls Python names
+# (serve_forever) into a list of SHELL functions.
+names="$(grep -rhoE --include='*.sh' '^[a-z_][a-z0-9_]*\(\)' src/ | tr -d '()' | sort -u)"
 [ -n "$names" ] || t_fail "could not read a function name from src/" "the scan is broken"
 bad=0
+seen=0
 for art in dist/cadger dist/supervise.sh dist/cadger-admin; do
     [ -e "$art" ] || continue
+    seen=$((seen + 1))
     for n in $names; do
         grep -qE "^${n}\(\)" "$art" && continue          # its own definition: fine
         # A CALL, not a word in a sentence or a comment: the name must start a command,
@@ -86,13 +90,19 @@ for art in dist/cadger dist/supervise.sh dist/cadger-admin; do
         # character), a separator, or the end of the line. "It must be cached (step 3)" and
         # "step the work is invisible to whoever" are the false positives that taught this
         # test the difference, and both are why the pattern asks about what FOLLOWS the name.
-        pat="(^[[:space:]]*|[;|&({]|then |do |else )${n}([[:space:]]*[^A-Za-z0-9_[:space:];]|[[:space:]]*;|[[:space:]]*\$)"
+        pat="(^[[:space:]]*|[;|&({][[:space:]]*|then |do |else |if |elif |while |until )${n}([[:space:]]*[^A-Za-z0-9_[:space:];]|[[:space:]]*;|[[:space:]]*\$)"
         grep -vE '^[[:space:]]*#' "$art" | grep -qE "$pat" || continue
         t_fail "$art calls $n, which its assembly does not define" "the branch fails at run time"
         bad=1
     done
 done
-[ "$bad" = 0 ] && t_ok "every call resolves inside its own artefact"
+# A pass that examined nothing is not a pass: the first version of this printed t_ok with
+# dist/ absent, which is the same silence it exists to prevent.
+if [ "$seen" = 0 ]; then
+    t_fail "the cross-assembly scan found no artefact to examine" "run 'make build' first"
+elif [ "$bad" = 0 ]; then
+    t_ok "every call resolves inside its own artefact ($seen examined)"
+fi
 
 t_begin "the CLI refuses every key the supervisor would drop"
 # The authority is src/supervisor/lib/env.sh: it is what drops a key on the way into the

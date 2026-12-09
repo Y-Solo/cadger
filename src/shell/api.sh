@@ -27,8 +27,8 @@ api_base() { printf 'http://%s:%s' "$(api_host)" "$(api_port)"; }
 
 # api_curl METHOD PATH [BODY] [TIMEOUT] -> the body on stdout. The HTTP status is not
 # printed at all: curl's own exit status is what callers branch on, and a failure has
-# to be distinguishable from an empty answer. A caller that wants the status asks curl
-# for it with --write-out, which is what the routes that need one do.
+# to be distinguishable from an empty answer. A caller that wants the status has to ask
+# curl for it itself.
 api_curl() {
     local method="$1" path="$2" body="${3:-}" timeout="${4:-10}"
     local -a args=(-fsS -m "$timeout" -X "$method" "$(api_base)$path")
