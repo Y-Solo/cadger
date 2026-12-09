@@ -19,6 +19,19 @@ log = logging.getLogger("ctrl.watch")
 PARK_TIMEOUT = 25.0
 PARK_POLL = 0.5
 
+# How many times the base poll to wait once a human is already parked. The watch
+# loop's cost is entirely the two forks it makes per pass - one busctl and one
+# loginctl - and while a human sits at the machine the engine is already stopped, so
+# the only thing left to notice is them LEAVING. Stretching the period then removes
+# the forks that are the whole of cadger's footprint on a machine that is otherwise
+# theirs (measured: ~2.6 ms of CPU a second at the 3 s base, in the installed
+# container). It is not applied anywhere else: while the GPU may still be taken back
+# or given up, the loop keeps its full rate, so a human appearing still cuts the
+# engine within one poll and an idle machine still powers off within one poll of its
+# delay. The engine still returns by itself; it returns in tens of seconds rather
+# than ones, which is nothing beside the minute it spends loading a model.
+PARKED_POLLS = 5
+
 
 
 def watch_loop(ctx, power, stop_event):
@@ -26,19 +39,26 @@ def watch_loop(ctx, power, stop_event):
     said_busy = False
     while not stop_event.is_set():
         try:
-            no_human, said_busy = _tick(ctx, power, no_human, said_busy)
+            no_human, said_busy, human = _tick(ctx, power, no_human, said_busy)
         except Exception as exc:  # noqa: BLE001 - keep watching through anything
             log.warning("watch loop: %s", exc)
-        stop_event.wait(ctx.config.poll_secs)
+            human = False
+        # Once a human is PARKED, the only thing left to watch for is them
+        # leaving, so the loop is strung out - see PARKED_POLLS. Everywhere else
+        # it keeps its full rate: a human appearing must cut the engine within a
+        # poll, and an idle machine must power off within a poll of its delay.
+        stop_event.wait(ctx.config.poll_secs * PARKED_POLLS if human
+                        else ctx.config.poll_secs)
 
 
 def _tick(ctx, power, no_human, said_busy=False):
-    """One pass. Returns (no_human, said_busy) so the caller keeps both counters."""
+    """One pass. Returns (no_human, said_busy, human) so the caller keeps both
+    counters and knows whether to slow down."""
     if human_session_present(ctx.config):
         if ctx.state.ensure_stop():
             log.info("unlocked human session detected -> wrote %s: cutting the LLM",
                      ctx.config.stop_path)
-        return 0, False
+        return 0, False, True
 
     # Nobody at the keyboard: let the LLM serve again, but only after a couple
     # of polls so a fast logout/login does not flap the GPU.
@@ -50,7 +70,7 @@ def _tick(ctx, power, no_human, said_busy=False):
     idle = ctx.idle.idle_seconds()
     limit = ctx.idle_limit()
     if limit <= 0 or idle <= limit or not power.due():
-        return no_human, said_busy
+        return no_human, said_busy, False
 
     # The delay has run out and nobody is at the keyboard. One thing still holds the
     # power-off: a request being SERVED right now. Its answer can outlast the delay, and
@@ -62,12 +82,12 @@ def _tick(ctx, power, no_human, said_busy=False):
         if not said_busy:
             log.info("power-off is due, held: %d request(s) being served", inflight)
             said_busy = True
-        return no_human, said_busy
+        return no_human, said_busy, False
 
     log.info("nobody logged in and idle for %.0fs -> power off", idle)
     park_engine(ctx)
     power.perform()
-    return no_human, False
+    return no_human, False, False
 
 
 def park_engine(ctx, timeout=PARK_TIMEOUT, sleep=time.sleep, listening=None):

@@ -145,5 +145,37 @@ class TickOrderTests(unittest.TestCase):
         power.perform.assert_not_called()
 
 
+class ParkedCadenceTests(unittest.TestCase):
+    """The loop's period, and the one place it is stretched.
+
+    The watch loop's whole cost is the two forks it makes per pass (one busctl, one
+    loginctl), and while a human is parked the engine is already stopped - the only
+    event left is them leaving. So the pass is strung out while parked, and ONLY
+    then: keeping the full rate everywhere else is what lets a human appearing still
+    cut the engine within a poll, and an idle machine still power off within a poll
+    of its delay. These tests pin both halves.
+    """
+
+    def _loop_waits(self, human):
+        ctx = _ctx()
+        waits = []
+        event = mock.Mock()
+        event.is_set.side_effect = [False, True]   # one pass, then stop
+        event.wait.side_effect = waits.append
+        with mock.patch.object(watch, "human_session_present", return_value=human):
+            watch.watch_loop(ctx, mock.Mock(), event)
+        return ctx.config.poll_secs, waits
+
+    def test_a_parked_human_stretches_the_period(self):
+        base, waits = self._loop_waits(human=True)
+        self.assertEqual(waits, [base * watch.PARKED_POLLS])
+
+    def test_the_full_rate_is_kept_when_nobody_is_parked(self):
+        # The power-off path lives here: an idle machine must still be checked every
+        # base poll, or the idle timeout would stretch with it.
+        base, waits = self._loop_waits(human=False)
+        self.assertEqual(waits, [base])
+
+
 if __name__ == "__main__":
     unittest.main()
