@@ -45,10 +45,15 @@ class _Upstream(BaseHTTPRequestHandler):
             self.close_connection = True
             self.wfile.write(b"")   # drop without a response
         else:
-            self._json(200, {"object": "list", "path": self.path})
+            self._json(200, {"object": "list", "path": self.path,
+                             # What the engine RECEIVED, which is the only place a proxy's
+                             # forwarding can be observed: its own response says nothing
+                             # about it.
+                             "headers": dict(self.headers)})
 
     def do_POST(self):
-        self._json(200, {"object": "list", "path": self.path})
+        self._json(200, {"object": "list", "path": self.path,
+                         "headers": dict(self.headers)})
 
     def _stream(self):
         # Three chunks, spaced out: a client that only sees them at the end is

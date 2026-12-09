@@ -72,6 +72,13 @@ try_write_env() {  # try_write_env ENVFILE
             esac
             case "$key" in [A-Za-z_]*) ;; *) continue ;; esac
             case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
+            # The same set the supervisor drops on the way into the real engine. Injecting
+            # them into the test container instead would make `try` the one place they took
+            # effect, and `try` exists to reproduce the real thing.
+            if reason="$(arg_key_refused "$key")"; then
+                cadger_warn "ignoring $key: $reason"
+                continue
+            fi
             [ -n "${vals[$key]+set}" ] || order+=("$key")
             vals[$key]="${pair#*=}"
         done
@@ -82,6 +89,13 @@ try_write_env() {  # try_write_env ENVFILE
             key="${pair%%=*}"
             case "$key" in [A-Za-z_]*) ;; *) continue ;; esac
             case "$key" in *[!A-Za-z0-9_]*) continue ;; esac
+            # The same set the supervisor drops on the way into the real engine. Injecting
+            # them into the test container instead would make `try` the one place they took
+            # effect, and `try` exists to reproduce the real thing.
+            if reason="$(arg_key_refused "$key")"; then
+                cadger_warn "ignoring $key: $reason"
+                continue
+            fi
             [ -n "${vals[$key]+set}" ] || order+=("$key")
             vals[$key]="${pair#*=}"
         done < "$CADGER_ENGINE_ENV"
@@ -90,6 +104,9 @@ try_write_env() {  # try_write_env ENVFILE
         case "$pair" in *=*) ;; *) cadger_die "--env expects KEY=VALUE, got: $pair" ;; esac
         key="${pair%%=*}"
         case "$key" in [A-Za-z_]*) ;; *) cadger_die "not a setting name: $key" ;; esac
+        if reason="$(arg_key_refused "$key")"; then
+            cadger_die "'$key' cannot be set here: $reason"
+        fi
         case "$key" in *[!A-Za-z0-9_]*) cadger_die "not a setting name: $key" ;; esac
         # A newline would inject a second KEY=VALUE line into the generated
         # EnvironmentFile. 'cadger arg' already refuses this; the two must agree.

@@ -106,6 +106,21 @@ cmd_args() {
 # engine's own. Keys are validated here because the file is parsed by a shell
 # script inside the container: a key with a space or a slash would never be a
 # variable name.
+# Keys the SUPERVISOR refuses, mirrored here so this command cannot report success for a
+# setting that will be silently dropped a few seconds later. src/supervisor/lib/env.sh is
+# the authority: it warns and skips PATH/HOME/PWD/IFS/ENV/SHELL/USER/LOGNAME/LD_* (they
+# change how the shell and `env` itself behave) and CADGER_* (cadger's own - engine.env is
+# group-writable, so a line there could point the stop flag at a decoy). A test reads the
+# list out of both files and fails if they ever drift apart.
+arg_key_refused() {  # arg_key_refused KEY - prints why, returns 0 when it is refused
+    case "$1" in
+        PATH|HOME|PWD|IFS|ENV|SHELL|USER|LOGNAME|LD_*) printf '%s' "it would change how the shell or 'env' itself behaves" ;;
+        CADGER_*) printf '%s' "it is cadger's own setting, not the engine's" ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
 cmd_arg() {
     local a="${1:-}" key val
     [ -n "$a" ] || cadger_die "usage: cadger arg KEY=VALUE   (or: cadger arg -KEY   to remove)"
@@ -113,7 +128,12 @@ cmd_arg() {
     case "$a" in
         -*)
             key="${a#-}"
-            case "$key" in ''|*[!A-Za-z0-9_]*) cadger_die "not a setting name: $a" ;; esac
+            # the set branch anchors on a leading letter; this one used not to, so '-3x'
+            # was a name here and not there
+            case "$key" in ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) cadger_die "not a setting name: $a" ;; esac
+            if reason="$(arg_key_refused "$key")"; then
+                cadger_die "'$key' cannot be set here: $reason"
+            fi
             kv_unset "$CADGER_ENGINE_ENV" "$key"
             log_ok "removed $key"
             ;;
@@ -124,6 +144,9 @@ cmd_arg() {
             # A newline would let a value inject a second KEY=VALUE line, which is
             # how a "setting" becomes an arbitrary variable in the engine.
             case "$val" in *$'\n'*|*$'\r'*) cadger_die "a value may not contain a newline" ;; esac
+            if reason="$(arg_key_refused "$key")"; then
+                cadger_die "'$key' cannot be set here: $reason"
+            fi
             kv_set "$CADGER_ENGINE_ENV" "$key" "$val"
             log_ok "$key set"
             ;;

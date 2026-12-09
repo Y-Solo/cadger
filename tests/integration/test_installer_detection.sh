@@ -77,6 +77,10 @@ assert_contains "$(cat src/installer/main.sh)" "installer_ensure_cdi" \
 assert_contains "$(sed -n '/installer_ensure_state/,/installer_write_settings/p' src/installer/main.sh)" \
     "installer_ensure_cdi" "it runs after the account and the state directory exist"
 
+# installer_setup_wol asks NetworkManager which connection is active; on a real machine
+# that is the live daemon, and the answer depends on the machine running the test.
+nmcli() { return 1; }
+
 t_begin "a dry run announces the host changes instead of making them"
 DRY_RUN=1
 wol="$(installer_setup_wol 2>&1)"

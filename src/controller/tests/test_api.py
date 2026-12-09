@@ -361,9 +361,15 @@ class ProxyTests(ServerTestCase):
         self.assertEqual(json.loads(body)["path"], "/v1/models")
 
     def test_forwarded_headers_exclude_hop_by_hop(self):
+        # Read at the ENGINE's end, not ours. The old version asserted "Connection" was
+        # absent from the controller's own RESPONSE, which the controller never sets and
+        # the stand-in never sent - so emptying the DROP list would not have failed it.
         self.start()
-        _, headers, _ = self.request("GET", "/v1/models")
-        self.assertNotIn("Connection", headers)
+        _, _, body = self.request("GET", "/v1/models")
+        got = {k.lower() for k in json.loads(body)["headers"]}
+        self.assertIn("host", got, "the engine did receive the request at all")
+        for hop in ("connection", "transfer-encoding"):
+            self.assertNotIn(hop, got, hop)
 
     def test_streaming_is_progressive(self):
         self.start()
@@ -798,7 +804,7 @@ class EngineFlagRouteTests(ServerTestCase):
         # The catalogue comes from the engine's own --help, captured by the supervisor at
         # start, so a caller can validate a name before writing it - the one thing a blind
         # passthrough cannot offer. While parked, this is the only way to know.
-        path = self.useState()
+        self.useState()
         help_path = os.path.join(self.ctrl, "data", ".cadger", "polystrata.flags.txt")
         os.makedirs(os.path.dirname(help_path), exist_ok=True)
         with open(help_path, "w", encoding="utf-8") as fh:
@@ -914,7 +920,7 @@ class EngineFlagRouteTests(ServerTestCase):
                          ["--model", "/data/gguf/m.gguf", "--max-context", "32768", "--kv", "q8_0"])
 
     def test_the_log_tail_comes_back_with_the_key_taken_out(self):
-        path = self.useState()
+        self.useState()
         log = os.path.join(self.ctrl, "data", "polystrata-src", "terminal", "m.log")
         with open(log, "w", encoding="utf-8") as fh:
             fh.write("strata-poly: ERROR unknown option --nonsense\nkey sk-live\n")

@@ -281,7 +281,7 @@ class RunConfigWriteTests(FlagsTestCase):
 class LogTailTests(FlagsTestCase):
     def test_the_last_lines_of_the_engines_log_come_back(self):
         self.write_descriptor()
-        path = self.run_config()
+        self.run_config()
         log = os.path.join(self.cfg.ctrl_dir, "data", "polystrata-src", "terminal",
                            "strata-qwen4-ud-iq4_xs.log")
         os.makedirs(os.path.dirname(log), exist_ok=True)
@@ -292,7 +292,7 @@ class LogTailTests(FlagsTestCase):
 
     def test_the_key_is_taken_out_of_it(self):
         self.write_descriptor()
-        path = self.run_config()
+        self.run_config()
         log = os.path.join(self.cfg.ctrl_dir, "data", "polystrata-src", "terminal",
                            "strata-qwen4-ud-iq4_xs.log")
         with open(log, "w", encoding="utf-8") as fh:

@@ -31,6 +31,15 @@ CADGER_UNIT_DIR="$T/unit"
 CADGER_BIN="$T/bin/cadger"
 CADGER_ADMIN_BIN="$T/bin/cadger-admin"
 export CADGER_ENV_DIR CADGER_UNIT_DIR CADGER_BIN CADGER_ADMIN_BIN
+# None of these may reach the machine: the doctor reads the NetworkManager profile, the
+# desktop's power settings, the NIC's ring and the GPU. Read-only, so no password window -
+# but a test that answers differently on a laptop, a desktop and a runner is not a test.
+# Stubbed as shell functions, which shadow the binaries without PATH games.
+nmcli()      { return 1; }
+gsettings()  { return 1; }
+ethtool()    { return 1; }
+nvidia-smi() { return 1; }
+
 mkdir -p "$T/env" "$T/unit" "$T/bin"
 
 t_begin "a file it cannot read is not a file that is missing"

@@ -499,7 +499,7 @@ def write_run_config(path, cfg):
     try:
         shutil.copyfile(path, path + ".bak")
     except OSError as exc:
-        raise OSError("cannot keep a copy of the engine's file first: %s" % exc)
+        raise OSError("cannot keep a copy of the engine's file first: %s" % exc) from exc
     write_atomic(path, text)
 
 

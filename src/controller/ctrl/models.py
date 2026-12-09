@@ -147,7 +147,7 @@ def set_key(path, key, value):
     except OSError as exc:
         # Readable-but-anything-else means we would be rebuilding the file from nothing,
         # which deletes every comment that explains a key. Refuse, and say why.
-        raise OSError("cannot read %s: %s" % (path, exc))
+        raise OSError("cannot read %s: %s" % (path, exc)) from exc
     want = "%s=%s" % (key, value)
     out, placed = [], False
     for line in lines:

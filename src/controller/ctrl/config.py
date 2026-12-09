@@ -35,7 +35,7 @@ def _int(env, key, default, minimum=None, maximum=None):
         try:
             value = int(raw)
         except (TypeError, ValueError):
-            raise ConfigError("%s must be an integer, got %r" % (key, raw))
+            raise ConfigError("%s must be an integer, got %r" % (key, raw)) from None
     if minimum is not None and value < minimum:
         raise ConfigError("%s must be >= %d, got %d" % (key, minimum, value))
     if maximum is not None and value > maximum:

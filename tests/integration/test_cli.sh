@@ -65,6 +65,23 @@ assert_contains "$out" 'CONTEXT=65536' "the tuning models.conf carries"
 assert_contains "$out" 'KV= VISION=' "and the values nobody set render EMPTY, not invented"
 assert_contains "$out" 'PORT=8080' "default environment"
 
+t_begin "the CLI refuses every key the supervisor would drop"
+# The authority is src/supervisor/lib/env.sh: it is what drops a key on the way into the
+# engine. A third copy of the list lives in the CLI, and a third copy in a test would drift
+# from the other two in silence - so this asserts the CLI's BEHAVIOUR against each key, and
+# reads the supervisor's own line to prove the set is still the one being tested.
+ENVSH="$(dirname "$0")/../../src/supervisor/lib/env.sh"
+assert_contains "$(cat "$ENVSH")" 'PATH|HOME|PWD|IFS|ENV|SHELL|USER|LOGNAME|LD_*' \
+    "env.sh still refuses the same set"
+for k in PATH HOME PWD IFS ENV SHELL USER LOGNAME LD_PRELOAD; do
+    "$CLI" arg "$k=1" >/dev/null 2>&1
+    assert_ne 0 $? "cadger arg refuses $k"
+done
+"$CLI" arg CADGER_POLL=0 >/dev/null 2>&1
+assert_ne 0 $? "cadger arg refuses a CADGER_* key, cadger's own"
+"$CLI" arg -- -PATH >/dev/null 2>&1
+assert_ne 0 $? "and refuses to remove one either"
+
 t_begin "arg adds, replaces and removes a setting"
 "$CLI" arg LLAMA_ARG_CTX_SIZE=8192 >/dev/null
 assert_eq '8192' "$(sed -n 's/^LLAMA_ARG_CTX_SIZE=//p' "$CADGER_STATE_DIR/engine.env")" "written"

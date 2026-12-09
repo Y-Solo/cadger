@@ -1,6 +1,5 @@
 """The power backend, the backoff, and the promise that 'log' executes nothing."""
 import unittest
-from unittest import mock
 
 from ctrl.power import PowerManager
 
