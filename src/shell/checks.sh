@@ -308,12 +308,23 @@ doctor_check_settings() {
     # idle timeout is already being discussed.
     if command -v gsettings >/dev/null 2>&1; then
         local desk
-        desk="$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true)"
+        # dconf is PER USER, and root's is empty - so `gsettings get` as root answers with the
+        # schema's default, 'suspend', and the doctor warned about a setting it had never read
+        # on a machine whose owner had already set 'nothing'. Measured: the same doctor, same
+        # machine, said 'nothing' as the user and 'suspend' under sudo. This file already has
+        # the honest form of this for the polkit rule - say you cannot check, rather than
+        # report a value that belongs to somebody else.
+        if [ "$(id -u)" = 0 ]; then
+            desk=""
+        else
+            desk="$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true)"
+        fi
         case "$desk" in
             suspend|hibernate|"'suspend'"|"'hibernate'")
                 doctor_warn "this desktop suspends the machine when idle ('sleep-inactive-ac-type' is $desk) — the engine is parked mid-flight and the display may not survive the resume"
                 doctor_hint "let cadger own the idle policy instead:  gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'"
                 ;;
+            "") doctor_info "the desktop's idle policy is not readable as this user (dconf is per user): check it as the person who uses this machine" ;;
             *) : ;;
         esac
     fi
@@ -485,6 +496,17 @@ doctor_check_units() {
 }
 
 # --- 13. journal (root) ------------------------------------------------------
+# The journal lines worth reporting, from journalctl's output on stdin.
+#
+# Asked as `journalctl -p warning` this check warned on every clean run, because journald
+# gives a service's STDERR priority 3 (err) - and cadger's own log goes to stderr through
+# Python's StreamHandler. So the filter selected every line the controller ever wrote, INFO
+# included, and the doctor cried wolf about a machine that had just started normally. The
+# level is in the message itself (`[cadger] INFO ...`), so that is what gets asked here.
+controller_journal_findings() {
+    grep -E ' (WARNING|ERROR|CRITICAL) ' || true
+}
+
 doctor_check_journal() {
     doctor_section "13. recent errors"
     doctor_require_root "journals" || return 0
@@ -492,7 +514,8 @@ doctor_check_journal() {
     # -q matters: without it journalctl prints "-- No entries --" on STDOUT and exits 0, so
     # a machine with a perfectly clean journal was told it had warnings or errors. That is
     # the crying-wolf failure this file's own header says ends with nobody reading it.
-    out="$(journalctl -q "_SYSTEMD_USER_UNIT=$CADGER_CONTROLLER_UNIT" -p warning -n 10 --no-pager 2>/dev/null)"
+    out="$(journalctl -q "_SYSTEMD_USER_UNIT=$CADGER_CONTROLLER_UNIT" -n 200 --no-pager 2>/dev/null \
+           | controller_journal_findings)"
     if [ -n "$out" ]; then
         printf '%s\n' "$out" | sed 's/^/  /'
         doctor_warn "warnings or errors in the controller journal (above)"
