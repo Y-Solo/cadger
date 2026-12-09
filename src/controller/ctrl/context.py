@@ -11,6 +11,7 @@ import time
 
 from .logging import get_logger
 from .models import Models
+from .proxy import Unreachable
 from .settings import Settings
 from .state import State
 
@@ -67,6 +68,9 @@ class Context:
         self.state = State(config.stop_path, config.try_path)
         self.models = Models(config.models_path, config.known_path)
         self.idle = IdleClock()
+        # The engine's outages, so a retrying client writes one line and not a hundred:
+        # this lives with the other shared collaborators because it must outlast a request.
+        self.unreachable = Unreachable()
         self.log = get_logger("ctrl")
 
     def idle_limit(self):
