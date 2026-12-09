@@ -39,7 +39,6 @@ api_curl() {
 }
 
 api_health()     { api_curl GET /health "" "${1:-3}" >/dev/null 2>&1; }
-api_config()     { api_curl GET /config "" "${1:-10}"; }
 api_models()     { api_curl GET /models "" "${1:-10}"; }
 
 # api_select FAMILY MODEL — the controller validates the names again; the

@@ -100,7 +100,4 @@ CADGER_CONTROLLER_IMAGE=localhost/cadger-controller:latest
 : "${CADGER_TRY_PORT_DEFAULT:=8090}"
 : "${CADGER_IDLE_TIMEOUT_DEFAULT:=300}"
 
-# --- the checkout/installed copy this script is running from -----------------
-cadger_self_dir() {
-    printf '%s' "$(cd "$(dirname "$0")" && pwd)"
-}
+

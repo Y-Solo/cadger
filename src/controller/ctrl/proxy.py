@@ -71,7 +71,7 @@ def forward(handler, ctx):
             # illegal bytes). That is the CLIENT's fault, and without this the worker died
             # with no response written at all - a traceback, and a caller left waiting.
             log.warning("refused a malformed header from %s: %s", handler.client_address[0], exc)
-            _send_json_error(handler, ctx, 400, "malformed header")
+            _send_json_error(handler, 400, "malformed header")
             return
         except (OSError, http.client.HTTPException) as exc:
             # The client address belongs here: this line is read when someone asks "why
@@ -126,7 +126,7 @@ def _send_paused(handler, ctx):
     machine" from "this machine failed to start" reports the first as the second, and the
     human then gets a bug report about their own presence at the keyboard.
     """
-    _send_json_error(handler, ctx, 503, {
+    _send_json_error(handler, 503, {
         "detail": "PAUSE - this is NOT an error: a human is using this PC, so the engine is "
                   "stopped to give them the GPU. Stop retrying; it resumes by itself once "
                   "nobody is at the keyboard.",
@@ -140,7 +140,7 @@ def _send_unavailable(handler, ctx):
 
     That one IS a problem - still starting, or failed - and it is logged as one.
     """
-    _send_json_error(handler, ctx, 503, {
+    _send_json_error(handler, 503, {
         "detail": "the engine is not answering: it may still be starting up (a cold start "
                   "takes minutes), or it failed to start. Look at the engine logs on the PC "
                   "if this persists.",
@@ -149,11 +149,11 @@ def _send_unavailable(handler, ctx):
     })
 
 
-def _send_json_error(handler, ctx, status, payload):
-    body = json.dumps(payload).encode("utf-8")
-    handler.send_response(status)
-    handler.send_header("X-LLM-State", ctx.llm_state())
-    handler.send_header("Content-Type", "application/json")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.end_headers()
-    handler.wfile.write(body)
+def _send_json_error(handler, status, payload):
+    """Every JSON answer is framed in ONE place.
+
+    This used to repeat the four headers the handler's own writer already sets, and a rule
+    written twice is how one of the copies comes to be missing a header the other has - here
+    it would have been X-LLM-State, the one that tells a client whether the box is free.
+    """
+    handler._json(status, payload)

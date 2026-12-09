@@ -19,11 +19,6 @@ kv_get() {  # kv_get FILE KEY
     sed -n "s/^$2=//p" "$1" | tail -1
 }
 
-kv_keys() {  # kv_keys FILE -> one key per line
-    [ -r "$1" ] || return 0
-    sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1"
-}
-
 # --- writing -----------------------------------------------------------------
 # kv_set FILE KEY VALUE [MODE]
 # Rewrites one key, keeps every other line (comments included) exactly where it
