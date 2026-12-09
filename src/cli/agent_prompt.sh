@@ -193,9 +193,9 @@ Target machine ("the PC"):
                      them, and it applies them over what it generated at every start.
                      Refused: the options its launcher writes (--model, --api-key, --host,
                      --port...) and anything that is not a setting; a request with one bad
-                     option writes NOTHING. The engine takes them up at its NEXT start,
-                     and GET ${api}/engine shows the tail of its log - which is where that
-                     start says why if it fails.
+                     option writes NOTHING. The write asks the supervisor to restart the
+                     engine, so they take effect in a few seconds; GET ${api}/engine shows
+                     the tail of its log - which is where that start says why if it fails.
   Its own settings : GET ${api}/engine/settings   <- the engine's OWN settings: the keys
                      it accepts, their domain, and what each means. POST
                      ${api}/engine/settings {"set":{"key":value}} changes them: checked
@@ -205,8 +205,9 @@ Target machine ("the PC"):
                      settings (idle_timeout, engine, proxy_port, auth), and two things called
                      /config is where an agent before you went looking and came back
                      reporting that the engine could not be configured at all.
-                     (Both need the engine awake: while a human is at the keyboard the
-                     engine's own routes answer 503, the same as everything else.)
+                     (Both need the engine awake: while a human is at the keyboard these
+                     answer 503, as every relayed route does - cadger's own routes answer
+                     anyway.)
   Nothing preset   : cadger sets NOTHING about how a model runs - no context window, no KV
                      format, no GPU layers. The engine's own defaults stand until you ask
                      for another value, and GET ${api}/models reports an empty context when

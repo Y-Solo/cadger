@@ -179,7 +179,7 @@ surface. Measured with the engine down:
 
 | Route | Parked | What it is for |
 |---|---|---|
-| `GET /health`, `/models`, `/config`, `/host`, `/engine` | **answers** | cadger's own view: what is selected, and what the machine is |
+| `GET /health`, `/version`, `/models`, `/config`, `/host`, `/engine` | **answers** | cadger's own view: which build, what is selected, and what the machine is |
 | `POST /models/select` | **answers** | the model, `context`, `kv`, `vision` |
 | `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
 | `POST /engine/env` | **answers** | the environment the engine container receives |
