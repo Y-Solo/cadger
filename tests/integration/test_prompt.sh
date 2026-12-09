@@ -138,4 +138,13 @@ assert_contains "$(next_after 'Context window')" "tokens; 4096 to 1048576" \
 assert_not_contains "$(next_after 'Engine to run')" "tokens;" \
     "and the engine's line no longer carries it"
 
+t_begin "and it says who can turn images on"
+# "If this PC holds a model that reads pictures" was not actionable and not true: the
+# reader is a SECOND file the engine loads beside the model, no cadger route can fetch it,
+# and the only fix is somebody at the PC. A prompt that leaves that out sends an agent to
+# a POST that cannot work.
+assert_contains "$out" "cadger vision on" "the reader has a command, and the prompt names it"
+assert_contains "$out" "only somebody AT the PC can fix it" "and says a caller cannot arrange it"
+assert_not_contains "$out" "it lists families with a vision flag" "the unactionable claim is gone"
+
 t_summary

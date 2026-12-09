@@ -374,8 +374,11 @@ service — that is expected, and you do not need to ask me first:
      reader refuses to start if it was told to use one. Omit it and the default is
      "no". Pictures travel the normal way - an OpenAI image_url part in the message -
      and they are read by the model that is loaded, so a text-only model will ignore
-     them. If this PC holds a model that reads pictures (it lists families with a
-     vision flag), ask for it here before sending images, and switch back after.
+     them. Reading images needs a second file BESIDE the model, so it is not something a
+     caller can arrange: if "active.vision" is empty, this PC cannot read images yet, and
+     only somebody AT the PC can fix it - "cadger vision on" fetches the reader the engine
+     expects and switches it on. Ask for vision here before sending images, and switch
+     back after.
   8. Make me SELECTABLE IN YOUR UI, not merely reachable by curl. Your picker lists what a
      provider's endpoint publishes, so add the "Named Custom Provider" entry printed above
      to ~/.hermes/config.yaml, then confirm the id really is offered in "hermes model" (or

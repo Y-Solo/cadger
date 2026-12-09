@@ -13,6 +13,7 @@ src/shell/checks.sh
 src/cli/agent_prompt.sh
 src/cli/cmd_engine.sh
 src/cli/cmd_model.sh
+src/cli/cmd_vision.sh
 src/cli/cmd_fetch.sh
 src/cli/cmd_try.sh
 src/cli/cmd_runtime.sh

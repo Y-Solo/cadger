@@ -193,12 +193,33 @@ cadger pull <model>            # download and switch (e.g. cadger pull qwen36/UD
 cadger current                 # the active engine + model
 cadger ls                      # what is on disk, with sizes
 cadger rm <name|ref>           # delete a stored model, or forget a catalogue reference
+cadger vision                  # can this model read images: is the reader here, is it on
+cadger vision on               # fetch that reader and switch it on ('off' keeps the file)
 ```
 
 The reference is read by the active engine: `family/size` (e.g. `qwen36/UD-Q3_K_M`) for a
 catalogue engine, `repo[:quant]` (e.g. `ggml-org/Qwen3-0.6B-GGUF:Q8_0`) for Hugging Face,
 or `file:<file.gguf>` for a file already in the shared folder. The switch takes effect
 without a reboot.
+
+### Reading images
+
+A model that reads pictures needs a **second file** — the picture reader — loaded *beside*
+it, and the engine looks for it under **its own name** in the shared folder: told to use
+images and unable to find that file, it refuses to start, once a second, which is what
+"vision will not turn on" looks like from outside. `cadger vision` answers all three
+questions: whether this model reads images at all, whether the reader is in the store, and
+whether the engine is actually told to use it. `cadger vision on` fetches the reader the
+engine expects — the descriptor names it, and the hash is the file's content — and switches
+it on; `off` stops using it and keeps the file. The install asks the same question once,
+when the model you ticked can read images.
+
+Which reader, when a repository offers several? For Qwen4 there are three
+(`mmproj-BF16.gguf`, `mmproj-F16.gguf`, `mmproj-F32.gguf`), and **BF16 is the one to use**:
+every reader is dequantized to bf16 as it loads, so F32 is the same picture at twice the
+download and F16 loses only its subnormals. It is also the name the shipped descriptor
+pins — which matters more than it sounds, because the engine demands exactly that file
+name and ignores anything else.
 
 ### When a download crawls
 

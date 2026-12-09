@@ -25,6 +25,9 @@ Models:
   cadger current                show the active engine + model
   cadger ls                     what is stored on disk (with sizes)
   cadger rm <name>              delete a stored model (asks first)
+  cadger vision                 can this model read pictures: is the reader here, is it on
+  cadger vision on              fetch that reader (the engine's own name for it) and switch
+                                it on; 'off' stops using it, keeping the file
 
 Slow downloads (a single connection is often capped):
   cadger fetch <repo>[:quant]   pull a .gguf into the shared folder, in parallel
@@ -78,6 +81,7 @@ main() {
         current)  cmd_current "$@" ;;
         ls)       cmd_ls "$@" ;;
         rm)       cmd_rm "$@" ;;
+        vision)   cmd_vision "$@" ;;
         fetch)    cmd_fetch "$@" ;;
         try)      cmd_try "$@" ;;
         status)   cmd_status "$@" ;;
