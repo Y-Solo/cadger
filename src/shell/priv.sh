@@ -19,5 +19,10 @@
 exec_admin() {
     [ -x "$CADGER_ADMIN_BIN" ] || cadger_die \
         "$CADGER_ADMIN_BIN not found — run 'sudo ./install.sh' from the checkout first"
+    # Already root? Run the helper DIRECTLY. Re-execing through sudo would reset SUDO_USER
+    # to root, and the helper reads it to know which human the installer granted group and
+    # journal memberships to (the uninstaller revokes exactly those). `sudo cadger
+    # uninstall` is a normal way to run this, so the second sudo is not harmless.
+    if [ "$(id -u)" = 0 ]; then exec "$CADGER_ADMIN_BIN" "$@"; fi
     exec sudo "$CADGER_ADMIN_BIN" "$@"
 }
