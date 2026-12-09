@@ -331,7 +331,11 @@ doctor_check_settings() {
     engine="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"
     doctor_ok "engine: ${engine:-llamacpp (default)}"
     port="$(api_port)"
-    doctor_ok "API port: $port (read from $(basename "$CADGER_SETTINGS_CONF"))"
+    # The effective port has three possible sources - CADGER_PROXY_PORT, settings.conf,
+    # the built-in default - and api_port() does not say which one won. The old line
+    # named settings.conf unconditionally, a source this check never read; the value
+    # is what the doctor can honestly report.
+    doctor_ok "API port: $port"
     doctor_info "client auth: none — any host that can reach this port is served (trusted LAN)"
 }
 
@@ -484,7 +488,13 @@ doctor_check_units() {
             want_id="$(run_as_llm podman image inspect --format '{{.Id}}' "$want" 2>/dev/null | head -1)"
             if [ -z "$run_id" ]; then
                 doctor_info "${CADGER_LLM_UNIT%.service} has no container right now (expected while a human is logged in)"
-            elif [ -n "$want_id" ] && [ "$want_id" != "$run_id" ]; then
+            elif [ -z "$want_id" ]; then
+                # want is the tag the unit names; when the service account's storage cannot
+                # resolve it (a pruned image, a failed inspect) there is no second id to
+                # compare. This used to fall through to OK - a successful comparison this
+                # check never made. An empty read is 'cannot check', never a pass.
+                doctor_info "the image ${want} is not in the service account's storage: cannot compare it with the running container"
+            elif [ "$want_id" != "$run_id" ]; then
                 doctor_warn "the engine running is NOT the image ${want} names now — a rebuild was not restarted: cadger restart"
             else
                 doctor_ok "the running engine is the image ${want} names now"

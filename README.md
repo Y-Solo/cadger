@@ -89,9 +89,9 @@ sudo ./install.sh [options]
   --engine-image TAG      override the resolved engine image
   --idle-timeout SECONDS  power off after SECONDS idle, with nobody logged in
                           (0 = never). Asked interactively when omitted
-  --poweroff-backend B    auto (default) | polkit | none
+  --poweroff-backend B    auto (default) | none
   --no-wol                do not configure Wake-on-LAN
-  --download-model        download what this engine offers, without asking
+  --download-model        download the engine's first offered model, without asking
   --no-download-model     never ask about models (what --yes does)
   --yes                   unattended: never ask a question
   --dry-run               detect everything, change nothing
@@ -343,7 +343,8 @@ Everything CADGER writes, so that "reversible" is a claim you can check against 
 | `/usr/local/libexec/cadger-admin` | root | the privileged helper (not on `PATH`) | the uninstaller |
 | `/usr/local/libexec/cadger/uninstall.sh` | root | the uninstaller | the uninstaller |
 | `/var/lib/cadger` | `llm:cadger`, mode 2770 | the state directory: `data/` (models), `gguf/`, `engines/`, and `models.conf`, `settings.conf`, `known.list`, `engine.env`, the flags, `gpu.driver` | `sudo ./uninstall.sh` (models included) |
-| `/home/llm/` | the installer | the service account. Owns nothing of yours: `~/.config/cadger/` (`cadger.env` 0600, build contexts, units) and `~/.config/cdi/nvidia.yaml` | `userdel -r`, by the uninstaller |
+| `/home/llm/` | the installer | the service account. Owns nothing of yours: `~/.config/cadger/` (`cadger.env` 0600, build contexts) and `~/.config/cdi/nvidia.yaml` | `userdel -r`, by the uninstaller |
+| `/home/llm/.config/containers/systemd/cadger-*.container` | the installer | the two Quadlet units | `userdel -r`, by the uninstaller |
 | your **existing** NetworkManager profile | `nmcli`, in place | Wake-on-LAN (`802-3-ethernet.wake-on-lan magic`) — **no new file at all** | left alone on uninstall; revert with `nmcli connection modify <profile> 802-3-ethernet.wake-on-lan default` |
 | `/etc/systemd/network/50-cadger-wol.link` | root | Wake-on-LAN **fallback**, only if NetworkManager is absent or refused | the uninstaller, and only if it is the one CADGER wrote |
 

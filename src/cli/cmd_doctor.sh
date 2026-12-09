@@ -87,7 +87,21 @@ doctor_fix() {
             fixed=1
         fi
     done
-    run chmod 2770 "$CADGER_STATE_DIR" 2>/dev/null || true
+    # The state directory's setgid mode is the contract that keeps the group on the
+    # files the human writes without root. This chmod ran on EVERY --fix and never set
+    # fixed=1, so a run whose only repair was restoring it still ended by telling the
+    # user nothing needed a repair. Gate it on the mode really being wrong, and count
+    # it as a repair when it is.
+    if [ -e "$CADGER_STATE_DIR" ] && [ "$(stat -c '%a' "$CADGER_STATE_DIR" 2>/dev/null)" != 2770 ]; then
+        if [ "${DRY_RUN:-0}" = 1 ]; then
+            log_info "[dry-run] would restore mode 2770 on $CADGER_STATE_DIR"
+        elif run chmod 2770 "$CADGER_STATE_DIR"; then
+            log_ok "mode 2770 restored on $CADGER_STATE_DIR"
+        else
+            log_warn "could not restore mode 2770 on $CADGER_STATE_DIR — re-run: sudo ./install.sh"
+        fi
+        fixed=1
+    fi
 
     # 3. Wake-on-LAN, applied now as well as persistently.
     if command -v nmcli >/dev/null 2>&1; then

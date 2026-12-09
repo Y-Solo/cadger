@@ -29,8 +29,8 @@ inbound.
 
 - **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
   active model. Add `"context":N` to set the window in the same breath, `"kv":"q8_0"` to set the
-  cache format (the ones checked on these families are `q8_0`, `f16` and `bf16`; `q4_0` is
-  refused here, with the reason, because upstream silently runs it as `fp16` — and this format
+  cache format (any well-formed format name is passed through; `q4_0` alone is refused here,
+  with the reason, because upstream silently runs it as `fp16` — and this format
   is what the window COSTS in VRAM), and `"vision":"yes"` when the
   model should read pictures — the engine is told to load
   a picture reader only while it sets a model up, so **omitting `vision`** (the

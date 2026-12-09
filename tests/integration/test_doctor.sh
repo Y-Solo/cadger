@@ -24,6 +24,8 @@ cd "$(dirname "$0")/../.." || exit 2
 . src/shell/priv.sh
 # shellcheck source=/dev/null
 . src/shell/checks.sh
+# shellcheck source=/dev/null
+. src/cli/cmd_doctor.sh
 
 T="$(t_tmpdir)"
 CADGER_ENV_DIR="$T/env"
@@ -183,5 +185,41 @@ run_as_llm() {
 }
 out="$(doctor_check_units 2>&1)"
 assert_not_contains "$out" 'was not restarted' "no warning when the running image is current"
+
+# An empty want_id means the tag named by the unit could not be resolved in the service
+# account's storage (a pruned image, a failed inspect): there is no second id to compare,
+# so no comparison happened. The branch used to fall through to OK - a successful check
+# the doctor never ran. An empty read is 'cannot check', never a pass.
+t_begin "an image it cannot resolve is not a comparison it made"
+run_as_llm() {
+    case "$*" in
+        *"podman image inspect"*) : ;;                  # the tag resolves to nothing
+        *"podman inspect"*)       printf '555555555555\n' ;;
+        *) printf 'localhost/engine-demo:latest\n' ;;
+    esac
+}
+out="$(doctor_check_units 2>&1)"
+assert_not_contains "$out" 'the running engine is the image' "no OK for a comparison never made"
+assert_contains "$out" 'cannot compare it with the running container' "it says it cannot compare, honestly"
+
+# --- the repair summary must count every repair it makes ---------------------------
+# doctor_fix chmods the state directory's setgid mode on every run but never set
+# fixed=1 for it, so a run whose ONLY repair was that mode still ended by telling the
+# user nothing needed a repair - a claim the very chmod just above it had made false.
+# The mode is now touched only when it is wrong, and counted when it is.
+t_begin "restoring the state directory's mode is a repair, not a no-op"
+doctor_have_root() { return 0; }          # skip the re-exec through the helper
+CADGER_STATE_DIR="$T/fix/state"; export CADGER_STATE_DIR
+mkdir -p "$CADGER_STATE_DIR"; chmod 0755 "$CADGER_STATE_DIR"
+out="$(DRY_RUN=0 doctor_fix 2>&1)"
+assert_contains "$out" 'mode 2770 restored' "the mode repair is announced"
+assert_not_contains "$out" 'nothing needed a repair' "and counted, not denied"
+assert_eq 2770 "$(stat -c '%a' "$CADGER_STATE_DIR")" "and the setgid mode really is set"
+
+t_begin "and a mode that is already right is not a repair"
+chmod 2770 "$CADGER_STATE_DIR"
+out="$(DRY_RUN=0 doctor_fix 2>&1)"
+assert_not_contains "$out" 'mode 2770 restored' "nothing is changed when nothing is wrong"
+assert_contains "$out" 'nothing needed a repair' "and the summary says exactly that"
 
 t_summary

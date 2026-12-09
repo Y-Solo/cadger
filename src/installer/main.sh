@@ -32,7 +32,7 @@ Options:
   --engine-image TAG      override the resolved engine image
   --idle-timeout SECONDS  power off after SECONDS idle, with nobody logged in
                           (0 = never). Asked interactively when omitted
-  --poweroff-backend B    auto (default) | polkit | none
+  --poweroff-backend B    auto (default) | none
   --download-model        download the model this engine suggests, no question
                           (a large file: ~17 Go for the shipped suggestion)
   --no-download-model     never ask about the model (the default when --yes)
@@ -78,8 +78,8 @@ installer_parse_args() {
         *) cadger_die "--download-model/--no-download-model take no value" ;;
     esac
     case "${POWEROFF_BACKEND:-auto}" in
-        auto|polkit|none) : ;;
-        *) cadger_die "--poweroff-backend must be auto, polkit or none" ;;
+        auto|none) : ;;
+        *) cadger_die "--poweroff-backend must be auto or none" ;;
     esac
     # Keep the engine this machine already runs. A re-install without --engine
     # must not quietly switch it back to the shipped default: settings.conf is

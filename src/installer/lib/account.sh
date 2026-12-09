@@ -88,7 +88,18 @@ installer_ensure_group() {
             log_warn "could not add $CALLER to 'systemd-journal': 'cadger logs' will need sudo"
         fi
     fi
-    log_ok "$CALLER added to '$CADGER_GROUP' and 'systemd-journal' (a re-login is needed)"
+    # Only the memberships ADDED this run are announced. The sentence used to name both
+    # groups unconditionally, so a caller already in 'cadger' - or one whose journal add
+    # was only warned about - was told about a change that never happened. Built from the
+    # same markers uninstall reads, so the claim and the record cannot drift.
+    local _added=""
+    if [ "${ADDED_MEMBERSHIP:-0}" = 1 ]; then _added="$CADGER_GROUP"; fi
+    if [ "${ADDED_JOURNAL:-0}" = 1 ]; then _added="${_added:+$_added, }systemd-journal"; fi
+    if [ -n "$_added" ]; then
+        log_ok "$CALLER added to: $_added (a re-login is needed)"
+    else
+        log_ok "$CALLER was already in the groups cadger needs (nothing added)"
+    fi
 }
 
 # The shared state directory and its files. Every file is created with the mode
