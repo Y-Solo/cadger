@@ -113,8 +113,12 @@ inbound.
 - **`POST /engine/flags`** with `{"set":["--option","value"]}` and/or
   `{"clear":["--option"]}` — writes those options into the store the engine keeps as
   **the person's own**. Its setup does not eat them, and it applies them over what it
-  generated, at every start. Options its own launcher writes (`--model`, `--api-key`,
-  `--host`, `--port`…) are refused, with that reason. A request carrying one bad
+  generated, at every start. That file is found by the model it **names**, not by a name
+  cadger derives: its name is the engine's own (its family and pack —
+  `strata-qwen4-qwen4-35b-a3b-ud-iq4_xs.json` while the reference is a `.gguf` file name),
+  so the folder is read for the config that names the model in force. Options its own
+  launcher writes (`--model`, `--api-key`, `--host`, `--port`…) are refused, with that
+  reason. A request carrying one bad
   option writes nothing at all. Writing here also asks the supervisor to restart the engine,
   so what you set takes effect in a few seconds rather than at some later start: those
   options live in the engine's own run config, which IT rewrites every time it sets a model

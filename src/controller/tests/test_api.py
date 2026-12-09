@@ -787,6 +787,104 @@ class EngineRouteTests(ServerTestCase):
             self.assertEqual(400, status, payload)
 
 
+class EngineFileLookupTests(ServerTestCase):
+    """The engine's file is found by what it SAYS, not by a name cadger derived.
+
+    EngineFlagRouteTests writes the engine's file under the name cadger computes, which is
+    exactly why the route it tests never caught this: on a real machine the engine names
+    that file after its own family and pack ('strata-qwen4-qwen4-35b-a3b-ud-iq4_xs.json')
+    while the reference is a .gguf file name, and the two never meet. So this route
+    answered 404 for every local model, and the log read alongside it as empty. These
+    tests speak the engine's spelling instead, which is what a fixture has to do when the
+    name belongs to someone else.
+    """
+
+    DESC = ("NAME=polystrata\nTITLE=PolyStrata\nPORT=8080\nSTORE=/data\n"
+            "MODEL_ENV=FAMILY={family} MODEL={model}\n"
+            "MODEL_ENV_LOCAL=MODEL_PATH={path}\n"
+            "TUNING_ENV=CONTEXT={context} KV={kv} VISION={vision}\n"
+            "ARGS_CONF=/data/polystrata-src/terminal/strata-{family}-{model}.json\n")
+
+    MODEL = "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+    TAG = "qwen4-qwen4-35b-a3b-ud-iq4_xs"
+
+    def useState(self):
+        self.start()
+        self.write_settings("IDLE_TIMEOUT=60\nENGINE=polystrata\n")
+        os.makedirs(os.path.join(self.ctrl, "engines"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "engines", "polystrata.conf"), "w") as fh:
+            fh.write(self.DESC)
+        # A 'file' model must be IN the store for the switch to be accepted at all.
+        gguf = os.path.join(self.ctrl, "data", "gguf")
+        os.makedirs(gguf, exist_ok=True)
+        open(os.path.join(gguf, self.MODEL), "w").close()
+        self.request("POST", "/models/select",
+                     body=json.dumps({"family": "file", "model": self.MODEL,
+                                      "context": 262144}))
+        folder = os.path.join(self.ctrl, "data", "polystrata-src", "terminal")
+        os.makedirs(folder, exist_ok=True)
+        mine = os.path.join(folder, "strata-%s.json" % self.TAG)
+        with open(mine, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(
+                {"exe": "/data/polystrata-src/terminal/engine-poly/strata-poly",
+                 "args": ["--model", "/data/gguf/" + self.MODEL, "--max-context", "262144",
+                          "--no-draft", "--kv", "q8_0"],
+                 "log": "/data/polystrata-src/terminal/strata-%s.log" % self.TAG,
+                 "api_key": "sk-live"}, indent=1))
+        with open(os.path.join(folder, "strata-%s.log" % self.TAG), "w",
+                  encoding="utf-8") as fh:
+            fh.write("starting\nmodel loaded\nready on 8080\n")
+        # ANOTHER model's file, NEWER, in the same folder: the newest file is not this
+        # model's file, and picking it would report another model's options as this one's.
+        other = os.path.join(folder, "strata-qwen36-qwen3.6-35b-a3b.json")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"args": ["--model", "/data/gguf/Qwen3.6-35B-A3B.gguf"]}))
+        os.utime(other, (time.time() + 600, time.time() + 600))
+        return mine
+
+    def test_the_file_is_found_by_the_model_it_names(self):
+        path = self.useState()
+        status, _, body = self.request("GET", "/engine")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual(path, data["flags_path"],
+                         "the engine's own file, not the name cadger derives from the pair")
+        self.assertIn("--no-draft", data["engine_args"],
+                      "and its options come back from THAT file")
+
+    def test_the_log_alongside_it_is_readable_again(self):
+        self.useState()
+        _, _, body = self.request("GET", "/engine")
+        self.assertIn("ready on 8080", json.loads(body)["log_tail"])
+        self.assertFalse(json.loads(body)["log_tail_truncated"])
+
+    def test_the_engine_key_never_leaves_with_the_log(self):
+        self.useState()
+        _, _, body = self.request("GET", "/engine")
+        self.assertNotIn(b"sk-live", body)
+
+    def test_options_can_be_written_to_the_file_it_found(self):
+        path = self.useState()
+        status, _, body = self.request("POST", "/engine/flags",
+                                       body=json.dumps({"set": ["--threads", "8"]}))
+        self.assertEqual(200, status, body)
+        self.assertIn("--threads", engine.flags_of(engine.read_run_config(path)))
+
+    def test_a_model_the_engine_never_set_up_still_says_so(self):
+        self.useState()
+        # Selectable, so this is about the engine's missing file and nothing else - the
+        # file the engine writes, not the file cadger serves.
+        unknown = "Nobody-00001-of-00001.gguf"
+        open(os.path.join(self.ctrl, "data", "gguf", unknown), "w").close()
+        status, _, _ = self.request("POST", "/models/select",
+                                    body=json.dumps({"family": "file", "model": unknown}))
+        self.assertEqual(200, status)
+        status, _, body = self.request("POST", "/engine/flags",
+                                       body=json.dumps({"set": ["--threads", "8"]}))
+        self.assertEqual(404, status)
+        self.assertIn("no file for this model yet", body.decode())
+
+
 class EngineFlagRouteTests(ServerTestCase):
     """POST /engine/flags: the engine's own options, the guards, and the way back."""
 

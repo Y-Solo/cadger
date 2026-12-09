@@ -482,18 +482,101 @@ def host_path(config, engine, path):
 def run_config_path(config, engine, models_cfg):
     """Where the engine keeps this model's own file, or "" when it keeps none.
 
-    ARGS_CONF is a path with {family} and {model} in it, and both are LOWERED: that is
-    how a model becomes a file name. The engine's own command line lowercases the pair
-    the same way, which is why the file is spelled 'strata-qwen4-ud-iq4_xs.json'. An
-    engine whose descriptor declares no ARGS_CONF keeps nothing readable here - llama.cpp
-    takes its options as environment, not as a file.
+    ARGS_CONF says where such a file lives, with {family} and {model} in it, and that
+    derived name is tried first: an engine that spells its file after the pair it was
+    handed is found without reading anything.
+
+    The engine cadger ships with does NOT spell it that way. It names the file after its
+    OWN family name and pack - 'strata-qwen4-qwen4-35b-a3b-ud-iq4_xs.json' on a real
+    machine - while the reference cadger holds is a .gguf file name, and the two never
+    meet, so the route that writes those options answered 404 for every local model and
+    the log alongside them read as empty. So when the derived name is not there, the
+    folder is read instead for the file that NAMES this model (engine_file_for). A name
+    the engine chooses is not a name to reimplement: it is a file to find.
+
+    When neither exists the derived path comes back unchanged, so the caller still says
+    where it looked and that the engine has written nothing for this model yet - which is
+    the truth, and the sentence a reader of GET /engine/flags depends on.
     """
     pattern = (descriptor(config, engine).get("ARGS_CONF") or "").strip()
     if not pattern:
         return ""
     rendered = (pattern.replace("{family}", str(models_cfg.get("FAMILY", "")).lower())
                        .replace("{model}", str(models_cfg.get("MODEL", "")).lower()))
-    return host_path(config, engine, rendered)
+    path = host_path(config, engine, rendered)
+    if os.path.exists(path):
+        return path
+    folder = host_path(config, engine, os.path.dirname(rendered))
+    return engine_file_for(config, engine, models_cfg, folder) or path
+
+
+def model_file_names(desc, models_cfg):
+    """The file in the store that this model IS, as the engine sees it named.
+
+    A 'file:' reference names its own file. A catalogue reference does not: what the
+    engine is handed is the set's first shard, and the descriptor's own PART line for the
+    active offer says which that is. Only the NAME matters - the engine writes the path it
+    was given, and the controller reads the same store from the other side of the mount.
+    """
+    ref = str(models_cfg.get("REF", "")).strip()
+    if ref.startswith("file:"):
+        name = os.path.basename(ref[len("file:"):])
+        return {name} if name else set()
+    names = set()
+    for index in range(1, 10):
+        if (desc.get("MODEL_%d_REF" % index) or "").strip() != ref:
+            continue
+        part = (desc.get("MODEL_%d_PART_1" % index) or "").split("|", 1)[0].strip()
+        if part:
+            names.add(os.path.basename(part))
+    return names
+
+
+def model_file_is_named(cfg, names):
+    """Does this engine config say it is about one of these files?
+
+    The engine writes the model it was handed into its own config, so this is the engine's
+    own answer to 'which model is this file about' - read, not inferred.
+    """
+    args = cfg.get("args")
+    if not names or not isinstance(args, list):
+        return False
+    return any(os.path.basename(str(entry)) in names for entry in args)
+
+
+def engine_file_for(config, engine, models_cfg, folder):
+    """The engine's own file for this model, or "" when it has written none.
+
+    The newest wins: a setup run rewrites the file, and a stale copy of the same model
+    (another quant, another pack) must not be the one that answers. A file that does not
+    read as JSON is skipped rather than raised on - it is not this model's file, and a
+    half-written one is the engine's business, not a reason to fail a status route.
+    """
+    names = model_file_names(descriptor(config, engine), models_cfg)
+    if not names or not folder or not os.path.isdir(folder):
+        return ""
+    best, newest = "", -1.0
+    try:
+        entries = sorted(os.listdir(folder))
+    except OSError:
+        return ""
+    for entry in entries:
+        if not entry.endswith(".json"):
+            continue
+        candidate = os.path.join(folder, entry)
+        try:
+            cfg = read_run_config(candidate)
+        except (OSError, ValueError):
+            continue
+        if not model_file_is_named(cfg, names):
+            continue
+        try:
+            mtime = os.path.getmtime(candidate)
+        except OSError:
+            mtime = 0.0
+        if mtime > newest:
+            best, newest = candidate, mtime
+    return best
 
 
 def read_run_config(path):
