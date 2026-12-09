@@ -50,15 +50,15 @@ installer_parse_args() {
     ANSWER_ALL=0
     while [ $# -gt 0 ]; do
         case "$1" in
-            --engine)         ENGINE="${2:-}"; ENGINE_ARG_SET=1; shift 2 ;;
+            --engine)         ENGINE="${2:-}"; ENGINE_ARG_SET=1; shift 2 || cadger_die "--engine needs a value (try --help)" ;;
             --engine=*)       ENGINE="${1#*=}"; ENGINE_ARG_SET=1; shift ;;
-            --engine-ref)     ENGINE_REF_ARG="${2:-}"; shift 2 ;;
+            --engine-ref)     ENGINE_REF_ARG="${2:-}"; shift 2 || cadger_die "--engine-ref needs a value (try --help)" ;;
             --engine-ref=*)   ENGINE_REF_ARG="${1#*=}"; shift ;;
-            --engine-image)   ENGINE_IMAGE_OVERRIDE="${2:-}"; shift 2 ;;
+            --engine-image)   ENGINE_IMAGE_OVERRIDE="${2:-}"; shift 2 || cadger_die "--engine-image needs a value (try --help)" ;;
             --engine-image=*) ENGINE_IMAGE_OVERRIDE="${1#*=}"; shift ;;
-            --idle-timeout)   IDLE_TIMEOUT_ARG="${2:-}"; shift 2 ;;
+            --idle-timeout)   IDLE_TIMEOUT_ARG="${2:-}"; shift 2 || cadger_die "--idle-timeout needs a value (try --help)" ;;
             --idle-timeout=*) IDLE_TIMEOUT_ARG="${1#*=}"; shift ;;
-            --poweroff-backend)   POWEROFF_BACKEND="${2:-}"; shift 2 ;;
+            --poweroff-backend)   POWEROFF_BACKEND="${2:-}"; shift 2 || cadger_die "--poweroff-backend needs a value (try --help)" ;;
             --poweroff-backend=*) POWEROFF_BACKEND="${1#*=}"; shift ;;
             --download-model)    MODEL_CHOICE_ARG=yes; shift ;;
             --no-download-model) MODEL_CHOICE_ARG=no; shift ;;
@@ -212,10 +212,18 @@ installer_main() {
         return 0
     fi
 
-    # The GROUP before the ACCOUNT: the account is created with '-g cadger', and
-    # 'install -o llm -g cadger' fails with "invalid group" when the group does not
-    # exist yet — which aborted a first install on a machine that had never seen
-    # cadger. Creating the group is cheap and idempotent, so it goes first.
+    # The GROUP before the ACCOUNT: 'install -o llm -g cadger' (which lays down the state
+    # directory) fails with "invalid group" when the group does not exist yet — which
+    # aborted a first install on a machine that had never seen cadger. Creating the group is
+    # cheap and idempotent, so it goes first. (The account is NOT created with -g: it keeps a
+    # primary group of its own, so the human group is a grant rather than an identity.)
+    #
+    # Both names are then passed as ARGUMENTS to useradd/groupadd/usermod, as root: a value
+    # beginning with '-' is read as an option there, and '/' or ':' in one makes nonsense of
+    # the paths built from it elsewhere. valid_slug is the same guard the CLI applies to
+    # anything that becomes an argument.
+    valid_slug "$CADGER_LLM_USER" || cadger_die "invalid service account name: $CADGER_LLM_USER"
+    valid_slug "$CADGER_GROUP" || cadger_die "invalid group name: $CADGER_GROUP"
     installer_ensure_group
     installer_ensure_account
     installer_ask_timeout

@@ -50,6 +50,13 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 # 2. the Wake-on-LAN fallback, ONLY if NetworkManager cannot be asked instead
 #    (nmcli edits the existing connection profile: no new file at all).
 : "${CADGER_POLKIT_FILE:=$(_cadger_rooted /etc/polkit-1/rules.d/50-cadger.rules)}"
+# The system directories the cleanup steps look in, derived here for the same reason as the
+# rule above: a CADGER_ROOT tree (and an install that was moved) must be judged by its own
+# layout. These two used to be read from the environment under names nothing ever set, so
+# 'clean up the units an earlier version left' always scanned the host's /etc - in a rooted
+# install and in the test suite alike.
+: "${CADGER_SYSTEMD_SYSTEM_DIR:=$(_cadger_rooted /etc/systemd/system)}"
+: "${CADGER_POLKIT_DIR:=$(dirname "$CADGER_POLKIT_FILE")}"
 : "${CADGER_WOL_FALLBACK:=$(_cadger_rooted /etc/systemd/network/50-cadger-wol.link)}"
 
 # --- what the human runs -----------------------------------------------------

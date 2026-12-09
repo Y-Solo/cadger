@@ -30,19 +30,35 @@ installer_deploy_env() {
 # rendered from it, and a test renders every template with it to prove that no
 # @@PLACEHOLDER@@ is left behind. A template holding an unknown placeholder would
 # otherwise fail at boot, as "service failed to start", far from its cause.
+# A value going into a sed REPLACEMENT is not a value: '&' there means "the matched
+# text", so `/home/a&b` renders as something else entirely, and '|' ends the expression
+# and aborts the render. Escaped once, here, rather than at twelve call sites.
+installer_subst_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g' ; }
+
 installer_subst() {   # installer_subst < TEMPLATE > RENDERED
-    sed -e "s|@@LLM_USER@@|$CADGER_LLM_USER|g" \
-        -e "s|@@LLM_HOME@@|$CADGER_LLM_HOME|g" \
-        -e "s|@@STATE_DIR@@|$CADGER_STATE_DIR|g" \
-        -e "s|@@DATA_DIR@@|$CADGER_DATA_DIR|g" \
-        -e "s|@@ENV_FILE@@|$CADGER_ENV_DIR/cadger.env|g" \
-        -e "s|@@LLM_IMAGE@@|$CADGER_LLM_IMAGE|g" \
-        -e "s|@@CONTROLLER_IMAGE@@|$CADGER_CONTROLLER_IMAGE|g" \
+    local v_user v_home v_state v_data v_env v_llm_image v_ctrl_image v_group v_ctrl_unit v_llm_unit
+    v_user=$(installer_subst_escape "$CADGER_LLM_USER")
+    v_home=$(installer_subst_escape "$CADGER_LLM_HOME")
+    v_state=$(installer_subst_escape "$CADGER_STATE_DIR")
+    v_data=$(installer_subst_escape "$CADGER_DATA_DIR")
+    v_env=$(installer_subst_escape "$CADGER_ENV_DIR/cadger.env")
+    v_llm_image=$(installer_subst_escape "$CADGER_LLM_IMAGE")
+    v_ctrl_image=$(installer_subst_escape "$CADGER_CONTROLLER_IMAGE")
+    v_group=$(installer_subst_escape "$CADGER_GROUP")
+    v_ctrl_unit=$(installer_subst_escape "$CADGER_CONTROLLER_UNIT")
+    v_llm_unit=$(installer_subst_escape "$CADGER_LLM_UNIT")
+    sed -e "s|@@LLM_USER@@|$v_user|g" \
+        -e "s|@@LLM_HOME@@|$v_home|g" \
+        -e "s|@@STATE_DIR@@|$v_state|g" \
+        -e "s|@@DATA_DIR@@|$v_data|g" \
+        -e "s|@@ENV_FILE@@|$v_env|g" \
+        -e "s|@@LLM_IMAGE@@|$v_llm_image|g" \
+        -e "s|@@CONTROLLER_IMAGE@@|$v_ctrl_image|g" \
         -e "s|@@PROXY_PORT@@|$PROXY_PORT|g" \
         -e "s|@@LLM_PORT@@|$LLM_PORT|g" \
-        -e "s|@@GROUP@@|$CADGER_GROUP|g" \
-        -e "s|@@CONTROLLER_UNIT@@|$CADGER_CONTROLLER_UNIT|g" \
-        -e "s|@@LLM_UNIT@@|$CADGER_LLM_UNIT|g"
+        -e "s|@@GROUP@@|$v_group|g" \
+        -e "s|@@CONTROLLER_UNIT@@|$v_ctrl_unit|g" \
+        -e "s|@@LLM_UNIT@@|$v_llm_unit|g"
 }
 
 # Render the Quadlet templates. A template that still holds a @@PLACEHOLDER@@ after
