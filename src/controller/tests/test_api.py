@@ -1415,5 +1415,67 @@ class RoutingTests(ServerTestCase):
         self.assertIn(b"PAUSE", body)
 
 
+class KvRemovalTests(ServerTestCase):
+    """Removing the cache format - and the empty value that is NOT how to ask for it.
+
+    An engine with a faster cache mode of its own (BasinKV) will not use it while a format
+    is named, and there was no way to un-name one: the page offers a list of formats and no
+    "none", and models/select refused an empty string. So a caller with the right idea -
+    "leave it out" - was left writing `KV=` into engine.env, which is a VALUE the engine
+    reads as a flag with nothing after it, and the machine refused to start at all.
+    """
+
+    def test_kv_null_removes_the_format(self):
+        self.start()
+        self.request("POST", "/models/select",
+                     body=b'{"family":"qwen4","model":"UD-IQ4_XS","kv":"q8_0"}')
+        self.assertEqual("q8_0", self.ctx.models.read()["KV"])
+        status, _, body = self.request("POST", "/models/select", body=b'{"kv":null}')
+        self.assertEqual(200, status)
+        self.assertEqual("", json.loads(body)["kv"])
+        self.assertNotIn("KV", self.ctx.models.read(), "the line is gone from models.conf")
+
+    def test_kv_null_asks_for_no_format_rather_than_nothing(self):
+        # A body of {"kv": null} alone is a tuning request, not an empty one: it keeps the
+        # model and takes the format away.
+        self.start()
+        self.request("POST", "/models/select", body=b'{"family":"qwen4","model":"UD-IQ4_XS"}')
+        status, _, _ = self.request("POST", "/models/select", body=b'{"kv":null}')
+        self.assertEqual(200, status)
+        self.assertEqual("qwen4", self.ctx.models.read()["FAMILY"], "the model is kept")
+
+    def test_an_empty_kv_string_is_refused_and_names_the_way_out(self):
+        self.start()
+        self.request("POST", "/models/select", body=b'{"family":"qwen4","model":"UD-IQ4_XS"}')
+        status, _, body = self.request("POST", "/models/select", body=b'{"kv":""}')
+        self.assertEqual(400, status)
+        self.assertIn("null", body.decode(), "the refusal names the lever that works")
+        self.assertNotIn("KV", self.ctx.models.read(), "and nothing was written")
+
+    def test_an_empty_engine_env_value_is_refused(self):
+        # The lockout this closes, at the other door: `KV=` in engine.env.
+        self.start()
+        status, _, body = self.request("POST", "/engine/env",
+                                       headers={"Content-Type": "application/json"},
+                                       body=b'{"set":{"KV":""}}')
+        self.assertEqual(400, status)
+        self.assertIn("unset", body.decode(), "the reason names the lever that works")
+        path = os.path.join(self.ctrl, "engine.env")
+        self.assertFalse(os.path.exists(path) and "KV=" in open(path).read(),
+                         "nothing was written")
+
+    def test_unsetting_a_key_still_works(self):
+        # The other half: removing a key is how a caller goes back to the default, and the
+        # empty-value rule must not close that door.
+        self.start()
+        self.request("POST", "/engine/env", headers={"Content-Type": "application/json"},
+                     body=b'{"set":{"MTP":"on"}}')
+        status, _, body = self.request("POST", "/engine/env",
+                                       headers={"Content-Type": "application/json"},
+                                       body=b'{"unset":["MTP"]}')
+        self.assertEqual(200, status)
+        self.assertNotIn("MTP", json.loads(body)["env"], "the key is gone")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -118,10 +118,18 @@ def kv_error(value):
 
     A REASON rather than a boolean: the reason is the useful half of the answer, and a
     caller told only "invalid" will try the same value again.
+
+    An empty string is NOT the way to ask for no format, and the message says so: it is a
+    value a sloppy client sends by accident, and the engine reads a bare --kv by eating the
+    option after it. The way to remove the format is an explicit JSON null - POST
+    /models/select {"kv": null} - which lands as an empty KV in models.conf and is dropped
+    there, so the engine is handed no --kv at all (which is what lets an engine with a
+    faster mode, e.g. BasinKV, choose one).
     """
     raw = str(value).strip()
     if not raw:
-        return "kv must be a format name such as q8_0, not an empty string"
+        return ("kv must be a format name such as q8_0, not an empty string - to remove the "
+                "format entirely, and let the engine choose, send \"kv\": null")
     if raw in _KV_REFUSED:
         return _KV_REFUSED[raw]
     if not _KV_RE.match(raw):
@@ -347,6 +355,11 @@ class Models:
         if context is not None:
             cfg["CONTEXT"] = str(context)
         if kv is not None:
+            # An EMPTY kv is how a caller says "no format": _rewrite drops empty preferred
+            # keys, so the line leaves models.conf and the descriptor renders bare {kv},
+            # which its CMD passes only when it is non-empty. That is the whole lever for
+            # an engine with a faster self-chosen mode (BasinKV): the absence of the key,
+            # not a keyword value like "none", which the engine would refuse.
             cfg["KV"] = str(kv)
         self._rewrite(cfg, ref)
 
@@ -367,6 +380,9 @@ class Models:
         again. A POST of {"context": N} was refused for a missing family, with a
         message about model NAMES - which named the wrong problem, and left the caller
         thinking the setting was unsupported.
+
+        `kv` follows select()'s rule, including the empty string that REMOVES the format
+        (see the comment there): the same word takes the whole lever apart in one place.
         """
         cfg = self.read()
         ref = cfg.get("REF", "")

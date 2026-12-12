@@ -132,6 +132,32 @@ start_engine() {
     CHILD=$!
     set +f
     cadger_log "engine pid $CHILD"
+    record_start started
+}
+
+# record_start RESULT [RC] — keep the supervisor's verdict on the last start where the
+# controller can read it: one KEY=VALUE line in the store, rewritten at every start, so it
+# describes THIS launch rather than an accumulating pile.
+#
+# The two logs a caller can already read (the engine's own, and the launch tail) say what was
+# SAID while starting. This says how the start ENDED - "started", with the engine's pid, or
+# "died", with its exit code - and it is only knowable here: an engine that refuses an option
+# and exits is this supervisor's own observation, made before anything else is written. The
+# controller serves it as GET /engine -> last_start, and uses it to put back the settings that
+# last served when a start dies (src/controller/ctrl/lastgood.py).
+#
+# A PARK is not a death and never reaches this: stop_engine() kills the engine because a human
+# wants the GPU, and recording that as a failed start would have cadger undo a tuning nobody
+# tried. Only the path in main.sh where the engine ends BY ITSELF calls this with "died".
+record_start() {
+    RS_PATH="${CADGER_STORE:-.}/.cadger/last-start"
+    mkdir -p "${CADGER_STORE:-.}/.cadger" 2>/dev/null || true
+    # One KEY=VALUE per line, the format every reader in cadger uses (kv_get, read_kv):
+    # a single line would make the first key swallow the rest.
+    printf 'result=%s\ntime=%s\npid=%s\nrc=%s\n' "$1" \
+        "$(date +%s%N 2>/dev/null || echo 0)" "${CHILD:-}" "${2:-}" \
+        > "$RS_PATH" 2>/dev/null || \
+        cadger_warn "cannot record this start in $RS_PATH - a start that dies will say nothing"
 }
 
 # engine_descendants PID — every process the engine started, deepest first.

@@ -60,6 +60,14 @@ inbound.
   default) is what keeps a stale "yes" from meeting the next text-only model and
   costing you a refused start.
 
+  `"kv": null` **removes** the cache format, which is a setting like any other and the one an
+  engine with a faster self-chosen mode needs (PolyStrata's BasinKV engages only while no
+  format is named). It is NOT the same request as `"kv": ""`: an empty **string** is refused,
+  because that is what a client sends by accident, and because a bare `KV=` in `engine.env` is
+  what hands the engine a `--kv` with nothing after it — the option then eats the next
+  argument and the start dies. The answer reports `kv` as `""` when no format is set, in the
+  same spirit as `context`.
+
 - **`/v1/*`** — the OpenAI-compatible API, streamed. A request here rearms the idle
   timer **when it arrives and again when it ends**, and it is **never** cut short:
   the machine powers itself off only once the delay has run out with nothing asked
@@ -107,6 +115,13 @@ inbound.
   at all; that reason is here. Read from the store (`.cadger-launch.log`), with the engine's
   key taken out like any other answer.
 
+  `last_start` is the supervisor's own verdict on that launch, and the shortest answer to
+  "why will it not come up": `{"result":"started","at":…,"pid":…}` or
+  `{"result":"died","at":…,"rc":2}`. It comes from the component that actually started the
+  thing, so it tells "still loading" apart from "refused and exited" — which no log can. It is
+  also what the controller uses to put back the settings that last served, so a start that
+  dies is answered within a poll rather than at the next install.
+
 - **`GET /engine/flags`** reads the options a person has set on the model in force — the
   same list `GET /engine` reports, under the route a caller would guess — **and what the
   engine says IT takes**: `accepted` is every option name the engine's own `--help` named,
@@ -147,6 +162,13 @@ inbound.
   supervisor would refuse — not a shell name, `PATH`, `LD_*`, `CADGER_*`, or one that
   names the model — is refused here too, **all or nothing**: a setting that is
   accepted is a setting that lands.
+
+  A value that is **empty** is refused as well, and that is not pedantry: these lines are
+  exported verbatim and the engine reads several of them as a flag's value, so `KV=` hands it
+  a bare `--kv` that eats the next argument and dies. A machine was locked out exactly that
+  way — the setting looked removed in the file, the engine refused every start, and every
+  start re-asked for the same empty value. To go back to the engine's own default, REMOVE the
+  key: `{"unset":["KV"]}`, or `cadger arg -KV`.
 
   Two of the engine's own choices are **setup** options, and the shipped descriptor
   translates them for you: `MTP` (`on`/`off` — the draft layer, the one lever that changes

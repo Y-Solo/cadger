@@ -7,6 +7,7 @@ than no write at all.
 """
 import json
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -429,6 +430,76 @@ class HostFactsTests(SurfaceTestCase):
         self.assertEqual(facts["gpu"], {"name": "", "vram_mib": "", "driver": ""})
         self.assertIn("cpus", facts["cpu"])
         self.assertIn("total_mib", facts["memory"])
+
+
+class PackFileTests(unittest.TestCase):
+    """The store's own file for a pack, when the descriptor's declared offers name nothing.
+
+    This is the mismatch a real machine sat on, and it is worth the lines it takes to close:
+    models.conf carried REF=qwen4/UD-IQ4_XS while the descriptor declares that very model as
+    an offer whose MODEL_1_REF is "file:Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf". No
+    declared offer matched, so every finder that keyed on the reference answered nothing:
+    GET /engine reported the last launch's args as EMPTY, its own log_tail as empty (the
+    derived file name does not exist either), POST /engine/flags answered 404 for the active
+    local model, and the DESCRIPTOR never recognised the model as already set up - so every
+    start re-ran a full setup, re-hashing a 20.5 GB model, that any interruption left
+    unfinished. The machine looked like it refused to start, and neither side said why.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cadger-pack-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.gguf = os.path.join(self.tmp, "gguf")
+        os.makedirs(self.gguf)
+        for name in ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "mmproj-BF16.gguf"):
+            open(os.path.join(self.gguf, name), "w").close()
+
+    def test_the_pack_in_the_file_name_finds_the_model(self):
+        names = engine.pack_file_names({"FAMILY": "qwen4", "MODEL": "UD-IQ4_XS"}, self.gguf)
+        self.assertEqual({"Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"}, names)
+
+    def test_nothing_matching_the_pack_is_an_empty_answer_not_a_guess(self):
+        self.assertEqual(set(), engine.pack_file_names({"MODEL": "UD-Q8_K_XL"}, self.gguf))
+
+    def test_a_declared_offer_still_wins_over_the_pack(self):
+        desc = {"MODEL_1_REF": "qwen4/UD-IQ4_XS",
+                "MODEL_1_PART_1": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|1|h|u"}
+        names = engine.model_file_names(desc, {"REF": "qwen4/UD-IQ4_XS"}, self.gguf)
+        self.assertEqual({"Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"}, names)
+
+    def test_a_reference_no_offer_declares_falls_back_to_the_pack(self):
+        # The real machine's shape: the offer is a "file:" one, models.conf says otherwise.
+        desc = {"MODEL_1_REF": "file:Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"}
+        names = engine.model_file_names(desc,
+                                        {"REF": "qwen4/UD-IQ4_XS", "MODEL": "UD-IQ4_XS"},
+                                        self.gguf)
+        self.assertEqual({"Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"}, names)
+
+
+class EmptyEnvValueTests(unittest.TestCase):
+    """`KV=` is not "no setting": engine.env lines are exported verbatim and the engine reads
+    several of them as a flag's value, so an empty one hands it a bare option that eats the
+    next argument. A machine was locked out that way - the setting looked removed in the
+    file, the engine refused every start, and every start re-asked for the same empty value.
+    """
+
+    DESC = {"MODEL_ENV": "FAMILY={family} MODEL={model}"}
+
+    def test_an_empty_value_is_refused_with_the_way_out(self):
+        why = engine.refusal("KV", "", self.DESC)
+        self.assertIn("not a setting", why)
+        self.assertIn("unset", why, "the reason names the lever that works")
+
+    def test_whitespace_is_empty_too(self):
+        self.assertIsNotNone(engine.refusal("KV", "   ", self.DESC))
+
+    def test_removing_a_key_is_always_allowed(self):
+        self.assertIsNone(engine.refusal("KV", None, self.DESC))
+        self.assertEqual({}, engine.validate({}, ["KV"], self.DESC),
+                         "an unset is not an empty value")
+
+    def test_a_real_value_is_still_allowed(self):
+        self.assertIsNone(engine.refusal("KV", "q8_0", self.DESC))
 
 
 if __name__ == "__main__":

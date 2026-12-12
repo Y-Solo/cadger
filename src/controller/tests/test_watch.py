@@ -249,6 +249,18 @@ class HoldTests(unittest.TestCase):
             watch._tick(ctx, power, 0)
         power.keep_awake.assert_called_with(True)
 
+    def test_every_serving_pass_asks_what_to_do_with_the_settings(self):
+        # The other half of the watch loop's job while the engine may serve: the settings in
+        # place are noted, and a start the supervisor reports as DIED is answered by putting
+        # back the ones that last served (lastgood.py). The loop decides WHAT runs; that
+        # module works out whether what is on disk is still startable.
+        ctx = _ctx()
+        power = mock.Mock()
+        with mock.patch.object(watch, "human_session_present", return_value=False), \
+             mock.patch.object(watch.lastgood, "keep_or_take_back") as asked:
+            watch._tick(ctx, power, ctx.config.human_clear_polls)
+        asked.assert_called_with(ctx, listening=watch.engine_listening)
+
     def test_the_hold_ends_with_the_human_session(self):
         # With nobody here the engine serves anyway, so a hold has no meaning left - and a
         # flag that outlived its session would hold the engine up for nobody.

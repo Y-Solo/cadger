@@ -723,13 +723,23 @@ class Handler(BaseHTTPRequestHandler):
         # setting here and not a constant: q8_0 halves the cache against fp16, and on a
         # 12 GB card that is the difference between serving 256k and not. q4_0 is refused
         # upstream (silently, as fp16): kv_error carries that reason out to the caller.
+        #
+        # "kv": null REMOVES the format, and that is a setting like any other: the engine is
+        # then handed no --kv at all, which is what lets an engine with a faster mode of its
+        # own (BasinKV) choose its cache. There was no way to say it - the page offers a list
+        # of formats and no "none", and an empty string is refused because it is a client
+        # mistake, not a choice. `data.get` cannot tell "absent" from "null", so presence is
+        # tested first and null lands as the empty word models.py already understands.
         kv = data.get("kv")
-        if kv is not None:
-            why = kv_error(kv)
-            if why is not None:
-                self.send_error(400, why)
-                return
-            kv = str(kv).strip()
+        if "kv" in data:
+            if kv is None:
+                kv = ""
+            else:
+                why = kv_error(kv)
+                if why is not None:
+                    self.send_error(400, why)
+                    return
+                kv = str(kv).strip()
         # A setting the descriptor does NOT hand the engine must not answer 200. That is
         # the whole shape of the bug this machine spent a day on: a value accepted here and
         # dropped there, so the caller believes a window it never got. llama.cpp is the

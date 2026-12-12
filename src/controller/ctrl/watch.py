@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 
+from . import lastgood
 from .sessions import human_session_present
 
 log = logging.getLogger("ctrl.watch")
@@ -88,6 +89,11 @@ def _tick(ctx, power, no_human, said_busy=False):
     # path from this point has the engine up - including the idle power-off, which is a
     # shutdown and must stay allowed.
     power.keep_awake(True)
+    # ...and the settings in place are the ones to put back if a start dies after them. One
+    # line on purpose: this loop decides WHAT the engine does, lastgood.py works out whether
+    # what is on disk is still startable (see its docstring - it keeps what serves, and puts
+    # it back when the supervisor says a start died younger than that snapshot).
+    lastgood.keep_or_take_back(ctx, listening=engine_listening)
     no_human += 1
     if no_human >= ctx.config.human_clear_polls:
         if ctx.state.clear_stop():

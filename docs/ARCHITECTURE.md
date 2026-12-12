@@ -103,6 +103,36 @@ helper). For a fresh install of that engine the descriptor's own `DEFAULT_MODEL`
 selection - unless that install DOWNLOADED a model, in which case the downloaded one wins
 (it is the one actually on disk; the default may not be there at all).
 
+## A tuning that cannot start is taken back
+
+The controller writes the settings; the ENGINE decides whether they start. When they do not,
+the machine would sit there refusing every attempt while the person who changed them reads
+logs that mention nothing — which is the state this exists to prevent. So cadger keeps the
+settings that **served** — `models.conf`, `engine.env`, and the engine's own recorded run
+config, the file that makes a start fast rather than a full setup — under `last-good/`, and
+puts them back when the supervisor reports a start that **died** younger than that snapshot.
+
+Three details keep it honest rather than merely automatic. It acts **once per death** (the
+death's own timestamp is remembered, so a controller restart does not restore in a loop); it
+never acts on a death **older than what served** (a crash, a machine switched off at the wall
+is a different story, and putting old settings over a change nobody has tested would be cadger
+inventing an opinion); and it puts **nothing back when the live files already match**, so a
+crash the settings had nothing to do with gets no spurious restart. The verdict itself comes
+from the supervisor, the only component that can tell a start that is still coming up from one
+that exited — and a **park is not a death**, so a human taking the GPU back never undoes
+anybody's tuning.
+
+What makes both halves possible is the engine's OWN file name. For the model cadger ships, it
+writes `terminal/strata-<its-family-and-pack>.json` where cadger would have derived
+`strata-<family>-<model>.json`, so every finder tries the derived name and then reads the
+folder for the file that ends with the pack. Before that second try the descriptor never
+recognised the model as already set up, so **every start re-ran a full setup** — re-hashing a
+20.5 GB model — that any interruption (a human logging in, a park) left unfinished: a machine
+that looked like it refused to start, with nothing on either side saying why. The controller's
+lookup was missing it too, which is why `GET /engine` reported the last launch's args as
+empty, its own `log_tail` as empty, and `POST /engine/flags` answered 404 for the active local
+model.
+
 ## The GPU state machine
 
 Only one thing ever holds the GPU: a process. The question "who?" is answered by the

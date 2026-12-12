@@ -143,21 +143,26 @@ run_env 262144 q8_0 "" ""
 assert_file "$CONF" "the recorded setup is kept"
 assert_not_contains "$(cat "$T/setup.args")" '--kv' "and setup is told nothing"
 
-t_begin "a model whose config the derived name misses still gets its tuning"
-# The engine names that file after ITS family and pack - 'strata-qwen4-qwen4-...' where a
-# file: reference is 'file:Qwen4-...' - so the derived name is not there, the staleness
-# block does not fire, and the tuning is handed to setup.sh on EVERY run. That is the
-# behaviour a tuning change actually depends on, and it is why a window asked for in
-# models.conf is served at all on this engine. Pinned here because the block above reads
-# like the thing that makes changes take effect, and it is not.
+t_begin "a model the engine named differently is still found, and a tuning that differs runs its setup once"
+# The engine names its file after ITS family and pack - 'strata-qwen4-qwen4-35b-a3b-...' -
+# while cadger derives 'strata-qwen4-ud-iq4_xs.json' from {family}/{model}. The derived name
+# is tried first and, when it is not there, the folder is read for the file that ends with
+# the pack. Without that second try the block above never fired: setup.sh was handed
+# --context/--kv at EVERY start - a full setup, re-hashing a 20.5 GB model, that any
+# interruption (a human logging in, a park) left unfinished - and the engine's own recorded
+# file outranked nothing, because nothing ever read it. Found, the two ARE compared: a
+# tuning that differs drops the file so its setup runs once with the new value, and every
+# start after that is a model load. (This assertion used to demand the opposite - that the
+# file be left alone - which is exactly the state the machine was stuck in.)
 rm -f "$CONF"
 ENGINE_FILE="$D/polystrata-src/terminal/strata-qwen4-qwen4-35b-a3b-ud-iq4_xs.json"
 printf '{\n  "args": [\n    "--max-context",\n    "32768",\n    "--kv",\n    "q8_0"\n  ]\n}\n' > "$ENGINE_FILE"
 run_env 262144 q4_0 "" ""
 assert_status 0 $? "the command runs"
-assert_file "$ENGINE_FILE" "the engine's own file is left alone (no derivation ever named it)"
-assert_contains "$(cat "$T/setup.args")" '--context 262144' "the window still reaches setup"
+assert_no_file "$ENGINE_FILE" "the engine's own file is dropped so the tuning lands"
+assert_contains "$(cat "$T/setup.args")" '--context 262144' "the window reaches setup"
 assert_contains "$(cat "$T/setup.args")" '--kv q4_0' "and so does the cache format"
+assert_contains "$(cat "$T/cmd.out")" 'the window (262144 tokens)' "with the reason said out loud"
 
 # --- MTP: a choice the engine RECORDS, and keeps even when told otherwise ------------
 # Measured on the machine this was written on: its own setup keeps the recorded draft

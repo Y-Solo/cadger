@@ -77,13 +77,27 @@ def model_keys(desc):
 
 
 def refusal(key, value, desc):
-    """Why this key may NOT go into engine.env, or None when it may."""
+    """Why this key may NOT go into engine.env, or None when it may.
+
+    `value=None` means the caller is REMOVING the key, which is always allowed as far as
+    this function is concerned - that is the one way to say "go back to the default".
+
+    An EMPTY value is refused instead, and this is not pedantry: engine.env lines are
+    exported verbatim and the engine reads several of them as the value of a flag, so
+    `KV=` hands the engine a bare `--kv` that eats the next argument and dies. A machine
+    was locked out exactly that way - the setting looked removed in the file, the engine
+    refused every start, and every start re-asked for the same empty value. Saying
+    "remove it instead" is the whole repair.
+    """
     if not _KEY_RE.match(key or ""):
         return "not a shell variable name"
     if key in _NEVER or key.startswith(_NEVER_PREFIX):
         return "would change how the shell or env behaves, or is cadger's own"
     if key in model_keys(desc):
         return "names the model: set it with 'cadger pull' or POST /models/select"
+    if value is not None and not str(value).strip():
+        return ("an empty value is not a setting: remove the key instead, with "
+                "{\"unset\":[\"%s\"]} (or 'cadger arg -%s')" % (key, key))
     for ch in (value or ""):
         if ch in "\r\n":
             return "a value cannot hold a line break"
@@ -221,6 +235,10 @@ def surface(config, engine, models_cfg):
         # to the supervisor's stderr. Read this one FIRST when the engine is down.
         "launch_tail": launch,
         "launch_tail_truncated": launch_truncated,
+        # The supervisor's own verdict on the last start - "started", or "died" with the
+        # engine's exit code. The two logs above say what was SAID; this says how it ENDED,
+        # which is the question a caller asking "why will it not come up" is really asking.
+        "last_start": last_start(config, engine),
         "paths": {"descriptor": os.path.join(config.engines_dir, "%s.conf" % engine),
                   "env": config.engine_env_path},
     }
@@ -234,7 +252,9 @@ def validate(set_items, unset_items, desc):
         if why:
             bad[key] = why
     for key in (unset_items or []):
-        why = refusal(key, "", desc)
+        # None, not "": an unset is a REMOVAL, and the empty-value rule in refusal() is
+        # about values people SET. Passing "" here would refuse every unset.
+        why = refusal(key, None, desc)
         if why:
             bad[key] = why
     return bad
@@ -521,13 +541,16 @@ def run_config_path(config, engine, models_cfg):
     return engine_file_for(config, engine, models_cfg, folder) or path
 
 
-def model_file_names(desc, models_cfg):
+def model_file_names(desc, models_cfg, gguf_folder=""):
     """The file in the store that this model IS, as the engine sees it named.
 
     A 'file:' reference names its own file. A catalogue reference does not: what the
     engine is handed is the set's first shard, and the descriptor's own PART line for the
     active offer says which that is. Only the NAME matters - the engine writes the path it
     was given, and the controller reads the same store from the other side of the mount.
+
+    An offer that matches nothing falls back to the PACK name (pack_file_names), which is
+    the case a real machine sat on: see that function.
     """
     ref = str(models_cfg.get("REF", "")).strip()
     if ref.startswith("file:"):
@@ -540,7 +563,46 @@ def model_file_names(desc, models_cfg):
         part = (desc.get("MODEL_%d_PART_1" % index) or "").split("|", 1)[0].strip()
         if part:
             names.add(os.path.basename(part))
-    return names
+    return names or pack_file_names(models_cfg, gguf_folder)
+
+
+def pack_file_names(models_cfg, folder):
+    """The store's files for the PACK models.conf asked for, when no declared offer matches.
+
+    This is the mismatch a real machine sits on, worth spelling out because of how much it
+    hid: models.conf carried REF=qwen4/UD-IQ4_XS (a catalogue reference), while the
+    descriptor declares that very model as an offer whose MODEL_1_REF is
+    "file:Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf". No offer equals the reference, so
+    every finder that keyed on it answered nothing - GET /engine reported the last launch's
+    args as EMPTY and its own log_tail as empty (the derived file name does not exist
+    either), POST /engine/flags answered 404 for the active local model, and the descriptor
+    could not recognise the model as already set up, so EVERY start re-ran a full setup
+    (re-hashing a 20.5 GB model) that any interruption - a human logging in, a park - left
+    unfinished. The machine looked like it refused to start, and neither side said why.
+
+    So when no declared offer matches: the model is the store's file whose NAME carries the
+    pack, case-insensitively (UD-IQ4_XS inside Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf).
+    A shard of a split set matches too, and that is harmless: the engine's args name the one
+    it was handed, and any shard identifies the same model. Nothing matching the pack yields
+    the empty set - "not found", never a guess.
+    """
+    model = str(models_cfg.get("MODEL", "")).strip().lower()
+    if not model or not folder or not os.path.isdir(folder):
+        return set()
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return set()
+    return {name for name in entries if model in name.lower()}
+
+
+def gguf_dir(config):
+    """The shared .gguf folder as the CONTROLLER sees it (the engine sees it at <STORE>/gguf).
+
+    One place, because more than one finder reads it now and a second copy would be a second
+    answer to the same question.
+    """
+    return os.path.join(config.ctrl_dir, "data", "gguf")
 
 
 def model_file_is_named(cfg, names):
@@ -563,7 +625,7 @@ def engine_file_for(config, engine, models_cfg, folder):
     read as JSON is skipped rather than raised on - it is not this model's file, and a
     half-written one is the engine's business, not a reason to fail a status route.
     """
-    names = model_file_names(descriptor(config, engine), models_cfg)
+    names = model_file_names(descriptor(config, engine), models_cfg, gguf_dir(config))
     if not names or not folder or not os.path.isdir(folder):
         return ""
     best, newest = "", -1.0
@@ -769,6 +831,43 @@ def launch_tail(config, engine, lines=40):
         return "", False
     return _tail_at(host_path(config, engine, store + "/" + LAUNCH_LOG_NAME), lines,
                     secrets=(config.upstream_key,))
+
+
+#: What the supervisor records about the last start, in the store - the one folder both
+#: containers write, and the only place this answer exists.
+LAST_START_NAME = ".cadger/last-start"
+
+
+def last_start_path(config, engine):
+    """Where the supervisor keeps its verdict on the last start ("" when the descriptor
+    declares no STORE, i.e. there is nowhere both containers can write)."""
+    store = (descriptor(config, engine).get("STORE") or "").strip().rstrip("/")
+    if not store:
+        return ""
+    return host_path(config, engine, "%s/%s" % (store, LAST_START_NAME))
+
+
+def last_start(config, engine):
+    """What the SUPERVISOR recorded about the last start: it started, or it died and why.
+
+    The supervisor is the only component that can tell those apart, and it sees the answer
+    before anything is written anywhere: it launches the engine, so a start that ends by
+    itself - the engine refusing an option and exiting, say - is ITS observation. It keeps
+    one KEY=VALUE line in the store, rewritten at every start, so this reads THIS launch
+    rather than an accumulating pile. `result` is "started" or "died"; a died also carries
+    the engine's own exit code, which is what a caller wants when a start goes wrong.
+
+    An empty dict means the supervisor has not started anything since this was added: the
+    honest "nobody asked it yet". It is not "it worked" - that is `result: started`.
+    """
+    path = last_start_path(config, engine)
+    if not path:
+        return {}
+    got = read_kv(path)
+    if not got.get("result"):
+        return {}
+    return {"result": got.get("result", ""), "at": got.get("time", ""),
+            "rc": got.get("rc", ""), "pid": got.get("pid", "")}
 
 
 def _tail_at(path, lines, secrets=()):

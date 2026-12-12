@@ -100,6 +100,11 @@ while :; do
         wait "$CHILD" 2>/dev/null
         rc=$?
         cadger_log "engine exited on its own (code $rc) - supervisor exits"
+        # ...and leave that verdict where the controller can read it: a start that ends by
+        # itself is the one case that means "these settings do not start this engine", and
+        # cadger uses it to put back the settings that last served. CHILD is still set here
+        # (stop_engine is what clears it), so the record names the pid that died.
+        record_start died "$rc"
         exit "$rc"
     fi
 
