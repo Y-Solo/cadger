@@ -85,7 +85,8 @@ note() { printf '  %s\n' "$*"; }
 step "1/5 stopping the services"
 uid="$(id -u "$LLM_USER" 2>/dev/null || true)"
 if [ -n "$uid" ]; then
-    systemctl --user -M "${LLM_USER}@.host" stop "$CONTROLLER_UNIT" "$LLM_UNIT" 2>/dev/null || true
+    systemctl --user -M "${LLM_USER}@.host" stop "$CONTROLLER_UNIT" "$LLM_UNIT" \
+        cadger-provision.path cadger-provision.service 2>/dev/null || true
 fi
 # A 'cadger try' instance runs in the human's session, not the service account's.
 if [ "$CALLER" != root ]; then
@@ -141,12 +142,22 @@ else
     # is still there, leaving cadger.env, build/ and the CDI spec behind for ever.
     rm -f "$LLM_HOME/.config/containers/systemd/cadger-llm.container" \
           "$LLM_HOME/.config/containers/systemd/cadger-controller.container" 2>/dev/null || true
+    # The provisioning queue is a plain systemd user unit PAIR (path + oneshot), not a
+    # Quadlet, so it lives in .config/systemd/user and nothing above would have reached
+    # it. A path unit left behind re-arms on the next request file and starts a worker
+    # whose script is gone: a unit that fails where nobody is watching.
+    rm -f "$LLM_HOME/.config/systemd/user/cadger-provision.service" \
+          "$LLM_HOME/.config/systemd/user/cadger-provision.path" 2>/dev/null || true
     rm -rf "$LLM_HOME/.config/cadger" "$LLM_HOME/.config/cdi" 2>/dev/null || true
     rmdir "$LLM_HOME/.config/containers/systemd" 2>/dev/null || true
-    note "removed cadger's own unit, environment and build files from that home"
+    note "removed cadger's own units, environment and build files from that home"
 fi
 
 step "4/5 removing what the installer wrote"
+# /usr/local/bin/cadger and the privileged helper are on this list for an install that
+# PREDATES the API-only refactor: they are no longer installed, but a machine that ran
+# the old installer still has them, and an uninstall must remove what it finds. A
+# missing file is simply skipped.
 for f in "$POLKIT_FILE" "$BIN" "$ADMIN_BIN" "$UNINSTALL_PATH"; do
     [ -e "$f" ] && { rm -f "$f"; note "removed $f"; }
 done
@@ -199,7 +210,11 @@ systemctl reset-failed 2>/dev/null || true
 cat <<'EOF'
 
 DONE. Check (should be empty):  id llm
-Removed: the polkit rule, /usr/local/{bin,libexec}/cadger*, /var/lib/cadger
-         (models, engine descriptors, settings) and the per-user test unit.
+Removed: the polkit rule, /var/lib/cadger (models, engine descriptors, settings,
+         the provisioning queue), the service account's units - its two containers
+         and the provisioning path/oneshot pair - and, on a machine that ran the
+         older installer, /usr/local/{bin,libexec}/cadger*.
 Kept:    this checkout, and the images in YOUR OWN podman storage.
+         Nothing on the Hermes side: the plugin is a folder + one line in that
+         profile, and it is removed where it lives (see hermes-plugin/README.md).
 EOF

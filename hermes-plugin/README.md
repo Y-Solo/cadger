@@ -55,3 +55,24 @@ cadger's API, behind one bearer token on **every** route:
 
 `POST /engines/update` answers `202` and does the work in the background: it is a request
 the machine carries out, never an action this plugin performs.
+
+## Uninstall
+
+The Hermes side is one folder and one line - there is no package manager to fail halfway:
+
+```bash
+hermes config set plugins.enabled '["google","hermes-mobile-app-connector","qqbot"]'  # drop "cadger"
+rm -rf "${HERMES_HOME:-$HOME/.hermes}/plugins/cadger"
+rm -rf "${HERMES_HOME:-$HOME/.hermes}/desktop-plugins/cadger"   # the copy the app makes
+```
+
+The third line matters: the Electron shell copies a package's desktop half into
+`desktop-plugins/<id>/` (with a `.hermes-package.json` marker) and loads panes only from
+there, so leaving it behind would keep a pane whose backend is gone. Then run
+**Reload desktop plugins** from ⌘K.
+
+Nothing on the cadger side is touched by this: removing the plugin leaves the machine
+exactly as the API left it. To remove the machine's install, run its own uninstaller
+(`sudo /usr/local/libexec/cadger/uninstall.sh`, or `sudo ./uninstall.sh` from the
+checkout) - which removes the state directory, the units and the privilege grant, and
+reports what it kept.
