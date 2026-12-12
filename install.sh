@@ -34,7 +34,11 @@ VERSION="$(cat "$SELF/version" 2>/dev/null || echo unknown)"
 CADGER_DESCRIPTORS_DIR="$SELF/engines"
 
 # Defaults for the options installer_parse_args() overrides.
-ENGINE=llamacpp        # which engine the background session runs
+# The engine this install DEPLOYS. EMPTY by default: a bare install pulls no engine
+# image, builds nothing and starts no engine - the API does that afterwards
+# (POST /engines/install), which is the point: nobody at this machine's keyboard
+# decides what it serves. --engine NAME restores the old, self-contained behaviour.
+ENGINE=""
 ENGINE_ARG_SET=0       # 1 when --engine was given (then it is not asked)
 ENGINE_REF_ARG=""      # --engine-ref: source ref of an engine built from source
 ENGINE_IMAGE_OVERRIDE=""  # --engine-image

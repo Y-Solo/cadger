@@ -57,6 +57,10 @@ def register(ctx) -> None:
     async def cadger_update_engines(args, **kw):
         return _answer(cadger.call("POST", "/engines/update"))
 
+    async def cadger_install_engine(args, **kw):
+        return _answer(cadger.call("POST", "/engines/install",
+                                   {"name": args.get("engine", "")}, timeout=60))
+
     async def cadger_provision(args, **kw):
         return _answer(cadger.call("GET", "/provision"))
 
@@ -111,6 +115,13 @@ def register(ctx) -> None:
         "machine pulls the pinned images in the background, then GET /provision reports "
         "the outcome." + _INVISIBLE,
         {}, [], cadger_update_engines)
+    add("cadger_install_engine",
+        "Deploy an engine on the cadger machine NOW: it pulls that engine's pinned image, "
+        "wraps it with cadger's supervisor and starts it. The choice is written and the "
+        "work happens in the background - watch cadger_provision." + _INVISIBLE,
+        {"engine": {"type": "string",
+                    "description": "an engine name from cadger_engines, e.g. llamacpp"}},
+        ["engine"], cadger_install_engine)
     add("cadger_provision",
         "The cadger machine's provisioning queue: what is in flight and what the last "
         "run reported." + _INVISIBLE,

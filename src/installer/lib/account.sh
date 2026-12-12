@@ -280,7 +280,11 @@ installer_set_model_ref() {  # installer_set_model_ref REF [downloaded]
 # the container environment (the API port is not in cadger.env at all).
 installer_write_settings() {
     [ "${DRY_RUN:-0}" = 0 ] || return 0
-    kv_set "$CADGER_SETTINGS_CONF" ENGINE "$ENGINE" 0664
+    # No engine line on a bare install: there is nothing to run yet, and the API reads
+    # an absent ENGINE as exactly that - "no engine deployed".
+    if [ -n "$ENGINE" ]; then
+        kv_set "$CADGER_SETTINGS_CONF" ENGINE "$ENGINE" 0664
+    fi
     kv_set "$CADGER_SETTINGS_CONF" PROXY_PORT "$PROXY_PORT" 0664
     [ -n "${IDLE_TIMEOUT_ARG:-}" ] && kv_set "$CADGER_SETTINGS_CONF" IDLE_TIMEOUT "$IDLE_TIMEOUT_ARG" 0664
     chgrp "$CADGER_GROUP" "$CADGER_SETTINGS_CONF" 2>/dev/null || true

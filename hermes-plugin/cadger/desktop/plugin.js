@@ -29,12 +29,26 @@ function Row(props) {
 
 function EngineRow(props) {
   const e = props.engine
+  const busy = props.busy === 'install-' + e.name
   return jsx('div', {
     style: { display: 'flex', gap: '8px', alignItems: 'baseline', ...small },
     children: [
       jsx(StatusDot, { status: e.current ? 'success' : 'idle' }),
-      jsx('span', { style: { ...mid, minWidth: '84px' }, children: e.title || e.name }),
-      jsx('span', { style: dim, children: e.image ? 'registry image' : (e.installed_ref || 'source build') }),
+      jsx('span', { style: { ...mid, minWidth: '72px' }, children: e.title || e.name }),
+      jsx('span', {
+        style: { ...dim, flex: 1 },
+        children: e.image ? 'registry' : (e.installed_ref || 'source build'),
+      }),
+      // Installing an engine is the API pulling its pinned image and wrapping it with
+      // cadger's supervisor, then starting it. A bare install deploys none, so this is
+      // the button that makes a machine serve.
+      jsx(Button, {
+        size: 'sm',
+        variant: 'ghost',
+        disabled: busy,
+        onClick: () => props.onInstall(e.name),
+        children: busy ? '…' : 'Install',
+      }),
     ],
   })
 }
@@ -70,10 +84,10 @@ function CadgerPane() {
     return () => clearInterval(timer)
   }, [refresh])
 
-  const act = useCallback(async (name, path) => {
+  const act = useCallback(async (name, path, body) => {
     setBusy(name)
     try {
-      const out = await rest(path, { method: 'POST', timeoutMs: 20000 })
+      const out = await rest(path, { method: 'POST', body, timeoutMs: 60000 })
       setError(null)
       return out
     } catch (err) {
@@ -142,7 +156,12 @@ function CadgerPane() {
           }),
         ],
       }),
-      ...engineList.map((e) => jsx(EngineRow, { key: e.name, engine: e })),
+      ...engineList.map((e) => jsx(EngineRow, {
+        key: e.name,
+        engine: e,
+        busy,
+        onInstall: (n) => act('install-' + n, '/engines/install', { name: n }),
+      })),
     ],
   })
 

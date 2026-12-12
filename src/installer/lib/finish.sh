@@ -18,8 +18,14 @@ installer_start_services() {
     run_as_llm systemctl --user enable --now "$CADGER_PROVISION_PATH_UNIT" 2>/dev/null \
         || log_warn "could not enable the provisioning path unit ($CADGER_PROVISION_PATH_UNIT)"
     run_as_llm systemctl --user reset-failed "$CADGER_CONTROLLER_UNIT" 2>/dev/null || true
-    # RESTART, not start: it is also what picks up a rebuilt image.
-    run_as_llm systemctl --user restart "$CADGER_CONTROLLER_UNIT" "$CADGER_LLM_UNIT" || true
+    # RESTART, not start: it is also what picks up a rebuilt image. The ENGINE unit is
+    # only touched when this install deployed one: a bare install has no engine image
+    # to run, and starting a unit whose image does not exist writes a failure into the
+    # log that means nothing.
+    run_as_llm systemctl --user restart "$CADGER_CONTROLLER_UNIT" || true
+    if [ -n "${ENGINE:-}" ]; then
+        run_as_llm systemctl --user restart "$CADGER_LLM_UNIT" || true
+    fi
     [ "${DRY_RUN:-0}" = 0 ] || return 0
     sleep 4
     if run_as_llm systemctl --user is-active "$CADGER_CONTROLLER_UNIT" >/dev/null 2>&1; then

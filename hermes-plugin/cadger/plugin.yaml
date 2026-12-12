@@ -17,6 +17,7 @@ provides_tools:
   - cadger_select_model
   - cadger_engines
   - cadger_update_engines
+  - cadger_install_engine
   - cadger_provision
   - cadger_config
   - cadger_hold

@@ -287,6 +287,7 @@ surface. Measured with the engine down:
 | `POST /engine/restart` | **answers** | **CHANGES STATE** — restart the engine; a no-op that says so while parked |
 | `POST /engine/hold` | **answers** | **CHANGES STATE** — ask this machine's engine to serve (`{"on":true}`) or park again (`{"on":false}`): no second engine, nothing copied |
 | `POST /config` | **answers** | `idle_timeout`, `engine` |
+| `POST /engines/install` | **answers** | **CHANGES STATE** — deploy an engine now (pull, wrap, start); a bare install deploys none |
 | `GET /engine/settings`, `/props`, `/metrics`, `/v1/*` | `503` | the engine's own settings and its answers: these need it **up** |
 | `POST /engine/settings` | `503` | sampling (`temperature`, `top_p`, …) is the engine's to hold |
 

@@ -65,6 +65,7 @@ _ROUTES = {
     "/models/select":   {"POST": "_select_model"},
     "/engines":         {"GET": "_engines"},
     "/engines/update":  {"POST": "_engines_update"},
+    "/engines/install": {"POST": "_engines_install"},
     "/provision":       {"GET": "_provision"},
     "/doctor":          {"GET": "_doctor", "POST": "_request_doctor"},
     "/doctor/fix":      {"POST": "_request_doctor_fix"},
@@ -869,6 +870,46 @@ class Handler(BaseHTTPRequestHandler):
                    {"ok": ok, "requested": ok,
                     "note": ("the machine will refresh its engines - watch GET /provision"
                              if ok else "could not write the request")})
+
+    def _engines_install(self):
+        """Deploy an engine now - the API's half of what the installer used to do.
+
+        Writing ENGINE into settings.conf is not enough: the container runs an image
+        WRAPPED around that engine, and the image is what makes the engine exist. So
+        this writes the choice AND leaves the deploy to the provisioner (pull, wrap,
+        start) - the same split as everywhere else: the controller decides, the host
+        acts, and the answer is a request that was accepted, not work that was done.
+        """
+        data = self._body_object()
+        if data is None:
+            return
+        name = str(data.get("name", "") or "").strip()
+        if not valid_name(name) or "/" in name:
+            self.send_error(400, "name is a descriptor name: A-Za-z0-9._-")
+            return
+        if not engine.descriptor(self.ctx.config, name):
+            self.send_error(400, "no such engine: %s" % name)
+            return
+        if provision.pending(self.ctx.config):
+            self._json(409, {"ok": False, "requested": False,
+                             "note": "a provisioning request is already in flight"})
+            return
+        try:
+            set_key(self.ctx.config.settings_path, "ENGINE", name)
+        except OSError as exc:
+            log.warning("cannot write settings.conf: %s", exc)
+            self.send_error(500, "cannot write settings.conf")
+            return
+        try:
+            ok = provision.submit(self.ctx.config, "engine-install", name)
+        except ValueError as exc:
+            self._json(400, {"ok": False, "note": str(exc)})
+            return
+        self.ctx.idle.touch()
+        self._json(202 if ok else 500,
+                   {"ok": ok, "requested": ok, "engine": name,
+                    "note": ("the machine will pull and wrap that engine, then start it - "
+                             "watch GET /provision" if ok else "could not write the request")})
 
     def _provision(self):
         """The provisioning queue: what is in flight, and what the last run reported."""

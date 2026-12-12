@@ -42,6 +42,12 @@ def engines_update():
     return {"http_status": status_code, **body}
 
 
+@router.post("/engines/install")
+def engines_install(payload: dict = Body(...)):
+    status_code, body = _client.call("POST", "/engines/install", payload, timeout=60)
+    return {"http_status": status_code, **body}
+
+
 @router.get("/provision")
 def provision():
     _, body = _client.call("GET", "/provision")

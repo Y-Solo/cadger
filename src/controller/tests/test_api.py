@@ -1558,6 +1558,41 @@ class EnginesTests(ServerTestCase):
         self.assertEqual("engines-update", data["pending"])
         self.assertTrue(data["last"]["ok"])
 
+    def test_installing_an_engine_writes_the_choice_and_queues_the_deploy(self):
+        self.start(idle=None)
+        self.write_settings("IDLE_TIMEOUT=60\n")
+        self._write_engine("llamacpp", "NAME=llamacpp\nIMAGE=ghcr.io/x/y@sha256:aa\n")
+        status, _, body = self.request("POST", "/engines/install",
+                                       headers={"Content-Type": "application/json"},
+                                       body=b'{"name":"llamacpp"}')
+        self.assertEqual(202, status)
+        self.assertEqual("llamacpp", json.loads(body)["engine"])
+        # The CHOICE goes where the supervisor reads it...
+        self.assertEqual("llamacpp", self.ctx.engine())
+        # ...and the DEPLOY is a request, with the engine named on its own line.
+        lines = open(os.path.join(self.ctrl, "provision", "request"),
+                     encoding="utf-8").read().splitlines()
+        self.assertEqual("engine-install", lines[0])
+        self.assertEqual("llamacpp", lines[1])
+
+    def test_installing_an_engine_that_is_not_installed_is_400(self):
+        self.start()
+        status, _, _ = self.request("POST", "/engines/install",
+                                    headers={"Content-Type": "application/json"},
+                                    body=b'{"name":"nope"}')
+        self.assertEqual(400, status)
+
+    def test_install_refuses_while_a_request_is_in_flight(self):
+        self.start(idle=None)
+        self.write_settings("IDLE_TIMEOUT=60\n")
+        self._write_engine("llamacpp", "NAME=llamacpp\nIMAGE=ghcr.io/x/y@sha256:aa\n")
+        hdr = {"Content-Type": "application/json"}
+        self.assertEqual(202, self.request("POST", "/engines/install", headers=hdr,
+                                           body=b'{"name":"llamacpp"}')[0])
+        status, _, _ = self.request("POST", "/engines/install", headers=hdr,
+                                    body=b'{"name":"llamacpp"}')
+        self.assertEqual(409, status)
+
 
 class DoctorTests(ServerTestCase):
     """The diagnostic is a REQUEST too: the checks need the host, not the controller."""

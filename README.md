@@ -97,12 +97,19 @@ curl -fsSL https://github.com/Y-Solo/cadger-nightshift/releases/latest/download/
 your hardware, and — at the end — prints the three values your agent needs: the API
 address, the Wake-on-LAN MAC, and a freshly generated **API token**.
 
-**It asks nothing.** It takes the shipped defaults — `llamacpp`, no model, the
-default idle timeout — and everything it did not decide is set afterwards, from
-your agent, through the API. An install with a question in it is an install somebody
-has to be sitting in front of, which is the one thing this design exists to avoid.
+**It asks nothing, and it brings no engine.** A bare install deploys the **control
+plane** — the account, the two containers' units, the provisioner, the token, the
+polkit rule — and **no engine image at all**: nothing is pulled, nothing is
+compiled, nothing is started. What the machine serves is decided afterwards, from your
+agent, over the API: `POST /engines/install`, then `POST /models/select`. An install
+carrying a question — or a quarter of an hour of GPU-driver compilation — is an
+install somebody has to be sitting in front of, which is the one thing this design
+exists to avoid.
 
-The questions still exist, behind `--ask`, for anyone who wants them:
+So the whole thing takes seconds, and the machine answers its API throughout.
+
+`--engine NAME` deploys an engine now anyway, for a box that should serve the moment it
+boots. `--ask` brings the three questions back:
 
 1. **Which engine** the background session should run (`llamacpp` by default).
 2. **After how many idle seconds** the PC should power itself off (`0` = never).
@@ -162,7 +169,8 @@ the box:
 
 - a **status line** — free, busy, or asleep;
 - the **models** the machine holds, and a way to select one;
-- the **engines** it can run, with an **Update engines** button;
+- the **engines** it can run, with an **Install** button (a bare install deploys none)
+  and an **Update engines** button;
 - the machine's own settings, a **hold**, and a **Wake** button.
 
 Install and configure it as its README describes. With any other
@@ -187,6 +195,7 @@ The full API:
 | `/engine/settings` | the engine's own settings, relayed — sampling, and the **names it answers to** |
 | `GET /engines` | the engines this machine can run, and which one is active |
 | `POST /engines/update` | **changes state** — ask the machine to refresh its engine images. `202` at once; `GET /provision` reports the outcome |
+| `POST /engines/install` | **changes state** — deploy an engine now: pull its pinned image, wrap it with the supervisor, start it. `202`; `GET /provision` reports the outcome |
 | `GET /provision` | what that request is doing, and how the last one ended |
 | `GET /doctor` · `POST /doctor` · `POST /doctor/fix` | the diagnostic: read the last report, run a fresh one, or ask for the repairs |
 | `X-LLM-State` header | `free` (serve away), `busy` (a human has the GPU — back off) |
@@ -298,6 +307,7 @@ pleasant front for it:
 |---|---|
 | see whether the box is up, asleep, or busy | the pane's status line (`GET /health` + `/config`) |
 | pick a model | the model list, or `POST /models/select` |
+| **install an engine** on a bare machine | the **Install** button beside it (`POST /engines/install`) |
 | **update the engines** | the **Update engines** button (`POST /engines/update`) |
 | change the idle timeout or the engine | `POST /config` |
 | make it serve while you are at the keyboard | `POST /engine/hold` |

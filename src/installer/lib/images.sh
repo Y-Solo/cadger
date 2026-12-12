@@ -63,11 +63,22 @@ installer_engine_image_pinned() {  # installer_engine_image_pinned IMAGE_REF
 }
 
 installer_build_images() {
-    log_step "Building the images (engine: $ENGINE)"
-    ENGINE_REF="$(installer_resolve_engine_image)"
-
     ui_spin "building the controller image" \
         run_as_llm podman build -t "$CADGER_CONTROLLER_IMAGE" "$CADGER_BUILD_DIR/controller"
+
+    if [ -z "$ENGINE" ]; then
+        # A BARE install builds ONLY the controller: no engine image pulled, nothing
+        # wrapped, nothing started. The API installs an engine later and the wrap
+        # happens then, in the provisioner - the only thing that runs podman once this
+        # install has ended. It is the difference between an install that ends in
+        # seconds and one that ends in a quarter of an hour.
+        ENGINE_REF=""
+        log_step "images: the controller only (this install deploys no engine)"
+        return 0
+    fi
+
+    log_step "Building the images (engine: $ENGINE)"
+    ENGINE_REF="$(installer_resolve_engine_image)"
 
     if [ -z "$ENGINE_REF" ]; then
         installer_build_engine_from_source

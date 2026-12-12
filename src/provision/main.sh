@@ -86,13 +86,61 @@ provision_doctor() {   # provision_doctor ACTION
     provision_result "$action" true "report written"
 }
 
+# Deploy an engine: pull its image, wrap it with the supervisor, start the unit. This
+# is what the INSTALLER used to do, moved to the host side of an API request - which is
+# why a bare install can deploy nothing and still end up serving.
+#
+# The engine container's unit is engine-AGNOSTIC: it runs one fixed tag
+# (localhost/cadger-llm:latest) and the supervisor inside renders the descriptor's CMD
+# at every start. So installing an engine is wrapping THAT image around it, and the
+# container needs no rewriting.
+provision_engine_install() {
+    local name="$1" img
+    if [ -z "$name" ]; then
+        provision_result engine-install false "no engine named"
+        return 0
+    fi
+    if ! engine_exists "$name"; then
+        provision_result engine-install false "no descriptor for '$name'"
+        return 0
+    fi
+    img="$(engine_image "$name")"
+    if [ -z "$img" ]; then
+        # A source-built engine pins no registry image: it is COMPILED, for a quarter of
+        # an hour, and that is not something an HTTP request should start.
+        provision_result engine-install false "'$name' pins no registry image (it is built from source, which the API does not do)"
+        return 0
+    fi
+    if ! podman pull "$img" >/dev/null 2>&1; then
+        provision_result engine-install false "could not pull $img"
+        return 0
+    fi
+    # The wrap: the same build the installer would have run, from the build context it
+    # deployed into the service account's home.
+    if ! podman build --build-arg "ENGINE_IMAGE=$img" -t "$CADGER_LLM_IMAGE" \
+            "$CADGER_BUILD_DIR/supervisor" >/dev/null 2>&1; then
+        provision_result engine-install false "could not wrap $img"
+        return 0
+    fi
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    if ! systemctl --user restart "$CADGER_LLM_UNIT" >/dev/null 2>&1; then
+        provision_result engine-install false "the engine unit would not start (journalctl --user -u $CADGER_LLM_UNIT)"
+        return 0
+    fi
+    provision_result engine-install true "installed $name"
+}
+
 provision_main() {
-    local request action
+    local request action arg
     request="$(provision_dir)/request"
-    action="$(head -n1 "$request" 2>/dev/null || true)"
+    action="$(sed -n '1p' "$request" 2>/dev/null | tr -d '\r' || true)"
+    # The second line is what the action acts ON. It is written even when empty, so a
+    # timestamp can never be read as an engine name.
+    arg="$(sed -n '2p' "$request" 2>/dev/null | tr -d '\r' || true)"
     [ -n "$action" ] || return 0
     case "$action" in
         engines-update) provision_engines_update ;;
+        engine-install) provision_engine_install "$arg" ;;
         doctor)         provision_doctor doctor ;;
         doctor-fix)     provision_doctor doctor-fix ;;
         *) provision_result "$action" false "unknown action" ;;

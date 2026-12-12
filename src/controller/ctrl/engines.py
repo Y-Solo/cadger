@@ -15,7 +15,7 @@ import os
 
 # The actions a caller may ask for. An unknown word is refused rather than written, so a
 # shell that reads the request file only ever sees a word it knows.
-ACTIONS = ("engines-update", "doctor", "doctor-fix")
+ACTIONS = ("engines-update", "engine-install", "doctor", "doctor-fix")
 
 
 def _kv(path):

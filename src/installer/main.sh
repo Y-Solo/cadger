@@ -28,8 +28,9 @@ CADGER installer (must run as root).
 Usage: sudo ./install.sh [options]
 
 Options:
-  --engine NAME           engine the background session runs: engines/NAME.conf
-                          (shipped: llamacpp, polystrata). Default: llamacpp
+  --engine NAME           ALSO deploy this engine now: engines/NAME.conf (shipped:
+                          llamacpp, polystrata). Default: NONE — a bare install
+                          deploys no engine, and the API installs one afterwards
   --engine-ref REF        source ref to build a source-only engine from
                           (a tag, or 'latest' = the newest upstream release)
   --engine-image TAG      override the resolved engine image
@@ -218,10 +219,17 @@ installer_main() {
     installer_detect_distro
     installer_check_requirements
     installer_ask_engine
-    engine_required "$ENGINE"
     installer_detect_gpu
-    ENGINE_REF="$(installer_resolve_engine_image)"
-    log_ok "engine: $ENGINE  image: ${ENGINE_REF:-built from $(engine_get "$ENGINE" BUILD_URL) @ ${ENGINE_REF_ARG:-$(engine_get "$ENGINE" BUILD_REF)}}"
+    if [ -n "$ENGINE" ]; then
+        engine_required "$ENGINE"
+        ENGINE_REF="$(installer_resolve_engine_image)"
+        log_ok "engine: $ENGINE  image: ${ENGINE_REF:-built from $(engine_get "$ENGINE" BUILD_URL) @ ${ENGINE_REF_ARG:-$(engine_get "$ENGINE" BUILD_REF)}}"
+    else
+        # A BARE install: no engine image pulled, nothing built, no engine started. The
+        # API installs one afterwards (POST /engines/install).
+        ENGINE_REF=""
+        log_step "engine: none " + EM + " the API installs one afterwards (POST /engines/install)"
+    fi
     installer_detect_network
     installer_read_env_config
     [ "$USE_WOL" = no ] && log_step "Wake-on-LAN: skipped on request" || installer_setup_wol
@@ -254,10 +262,12 @@ installer_main() {
     installer_ensure_group
     installer_ensure_account
     installer_ask_timeout
-    installer_ask_model
-    # The reader, asked after the model because it belongs to the model just ticked: an
-    # offer that says it reads pictures declares the file that makes it true.
-    installer_ask_vision
+    if [ -n "$ENGINE" ]; then
+        installer_ask_model
+        # The reader, asked after the model because it belongs to the model just ticked:
+        # an offer that says it reads pictures declares the file that makes it true.
+        installer_ask_vision
+    fi
     installer_ensure_state
     # Now that the account AND the state directory exist, the CDI specification can
     # be written where podman rootless will look for it.
@@ -270,6 +280,7 @@ installer_main() {
     installer_build_images
     installer_install_polkit
     installer_install_tools
+    if [ -n "$ENGINE" ]; then
     # Before the services start: the engine must find the model already referenced,
     # or it would begin downloading its own default while we download this one.
     installer_fetch_model
@@ -284,6 +295,7 @@ installer_main() {
     # selection, then kept it: the fetched model was served by nobody. Still before the
     # services start, for the reason above.
     installer_model_default
+    fi   # end of the engine-only steps: a bare install has no model to select
     installer_start_services
     installer_print_closing
 }
