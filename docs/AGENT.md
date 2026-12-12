@@ -158,6 +158,18 @@ inbound.
   not know is not passed, and it says so in the engine's own log, where a start explains
   itself. Whether it took is readable: `GET /engine` shows the engine's launch line.
 
+  The third key the shipped descriptor knows is **not about the model at all**: `VRAM_RESERVE`
+  (MiB, digits only) is the share of the card the engine leaves free, passed as
+  `--vram-reserve-mib`. It exists because while this engine serves, the machine's only display
+  user is the **login screen** — the controller counts no `gdm` session as a human — and a card
+  with nothing left is a login screen that cannot draw: a machine nobody can log in to, and
+  therefore a GPU nobody can take back. Left unset, the engine's own default stands, which on
+  Linux is **700 MiB**; its setup tip names 1500 instead, but that figure was measured on
+  Windows, where WDDM stalls the GPU once the desktop's programs want memory, and its 3072 is
+  for an AMD desktop living BESIDE a full expert cache. Ask for another value only from a
+  measurement. A reserve the engine's own recorded args already name is left alone — that file
+  is the person's, and this knob will not silently outrank it.
+
 - **`POST /config`** with `{"idle_timeout":N}` and/or `{"engine":"name"}` — cadger's own
   runtime settings, and the only two a caller may change from here. `idle_timeout` is
   seconds with nobody logged in and nothing being served (`0` = never power off); the

@@ -127,6 +127,13 @@ and the power-off decisions read that one answer, so they cannot disagree.
 
 - **No session -> the engine serves.** No `stop`, no `try`: the supervisor
   keeps the engine running.
+- **While it serves, the machine still has a screen, and the screen is a display user.** No
+  session means the login screen, and the login screen needs the card to draw. So the
+  descriptor leaves it a share (`VRAM_RESERVE`, 700 MiB by default — the engine's own Linux
+  default, said out loud), because a card with nothing left cannot produce a login screen,
+  and a machine nobody can log in to is a machine whose GPU nobody can take back. It is the
+  one value cadger sets that is not about the model, and it is the only reason the state
+  below can be left at all.
 - **A human session exists -> the cut.** The controller's watch loop detects a seated,
   non-`gdm`, non-`llm` session and writes `<state>/stop`. The session counts in ANY
   state - active, idle, locked, or suspended in sleep - because logind still lists it

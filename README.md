@@ -184,6 +184,13 @@ cadger arg -KEY                # remove one
 The names are the engine's own — `LLAMA_ARG_*` for llama.cpp; `CONTEXT`, `KV`, `VISION`,
 `TUNE` for PolyStrata — and **your lines win over the descriptor's tuning.**
 
+One more goes through that same file, and it is worth knowing about: `VRAM_RESERVE` (MiB) is
+the share of the card left free for the machine's own screen. While the engine serves, that
+screen is the login screen — and a login screen that cannot draw is a machine you cannot log
+in to, which is a machine you cannot take the GPU back from. Unset, the engine's own default
+stands (700 MiB on Linux); raise it only from a measurement, and never to the 1500 its setup
+suggests, which was measured on Windows.
+
 ## Models
 
 Model management needs **no root**: the store lives in the group-writable state
