@@ -60,6 +60,12 @@ socket.** That is the smallest surface this problem has.
 - **You log out** → after a couple of polls, so a fast logout/login does not flap the
   GPU, the flag is cleared and the engine comes back. **No reboot, no re-login.** A
   logout is the only thing that hands the GPU back.
+- **While the LLM serves, the machine does not nap.** Nobody logged in means the login
+  screen is the only thing on the display, and GNOME's own power daemon suspends that screen
+  after fifteen idle minutes — a resume being exactly what can leave a login screen unable to
+  draw again. cadger holds the machine awake while the engine is up, and lets go the moment
+  you log in: a request never arrives at a machine that is asleep, and the screens you come
+  back to are the ones you left.
 
 ## Install
 

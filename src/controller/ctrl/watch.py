@@ -68,16 +68,26 @@ def _tick(ctx, power, no_human, said_busy=False):
             if ctx.state.clear_stop():
                 log.info("a hold is set -> cleared %s: the LLM serves on request",
                          ctx.config.stop_path)
+            power.keep_awake(True)     # the engine is what was asked for: it may not nap
             return 0, False, True
         if ctx.state.ensure_stop():
             log.info("human session present -> wrote %s: cutting the LLM",
                      ctx.config.stop_path)
+        # The engine is parked, so the machine's own sleep decisions are its owner's again.
+        power.keep_awake(False)
         return 0, False, True
 
     # Nobody at the keyboard: let the LLM serve again, but only after a couple
     # of polls so a fast logout/login does not flap the GPU. A hold has no meaning
     # with nobody here - the engine serves anyway - so it goes with the stop flag,
     # and a human who comes back has to ask again.
+    #
+    # Serving also means the machine may NOT suspend: its only display user would be the login
+    # screen, and a resume is what killed that screen on the machine this was written for (see
+    # SleepInhibitor in power.py). Held here rather than at each return below, because every
+    # path from this point has the engine up - including the idle power-off, which is a
+    # shutdown and must stay allowed.
+    power.keep_awake(True)
     no_human += 1
     if no_human >= ctx.config.human_clear_polls:
         if ctx.state.clear_stop():

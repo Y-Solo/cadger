@@ -331,3 +331,8 @@ gives the GPU back — so the power-off needs **no session at all**:
 the product working, not a fault. The PC never calls back — waking it again is a
 Wake-on-LAN packet from your side, which the setup prompt the installer prints has
 the MAC for.
+
+And while it serves, the machine does **not** suspend: cadger holds a logind sleep
+inhibitor for as long as the engine may run, and drops it when a human session parks the
+engine. So a caller never has to wake a sleeping PC, and the screens somebody comes back to
+are the ones they left. The idle power-off above is a different request and is unaffected.

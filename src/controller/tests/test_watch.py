@@ -192,6 +192,22 @@ class TickOrderTests(unittest.TestCase):
             watch._tick(ctx, power, ctx.config.human_clear_polls)
         self.assertEqual(order, ["park", "power"])
 
+    def test_nobody_logged_in_means_the_machine_may_not_nap(self):
+        # The machine serves with nobody here, so its only display user is the LOGIN SCREEN -
+        # whose own power daemon suspends on a 15-minute timer. A resume is what killed that
+        # screen on a real machine (see SleepInhibitor), so while the engine is up cadger holds
+        # the machine awake. The idle POWER-OFF is a different request and stays allowed: it is
+        # reached here too, and the test above proves the order survives.
+        order, power, _ = self._tick_with_records(idle_seconds=1)
+        power.keep_awake.assert_called_with(True)
+
+    def test_a_human_session_lets_the_machine_nap_again(self):
+        ctx = _ctx()
+        power = mock.Mock()
+        with mock.patch.object(watch, "human_session_present", return_value=True):
+            watch._tick(ctx, power, 0)
+        power.keep_awake.assert_called_with(False)
+
 
 class HoldTests(unittest.TestCase):
     """A caller's request wins over the human check - and ends with the session.
@@ -220,6 +236,18 @@ class HoldTests(unittest.TestCase):
         with mock.patch.object(watch, "human_session_present", return_value=True):
             watch._tick(ctx, power, 0)
         self.assertTrue(os.path.exists(ctx.config.stop_path), "the engine was parked")
+        power.keep_awake.assert_called_with(False)
+
+    def test_a_hold_keeps_the_machine_awake_as_well_as_the_engine(self):
+        # The engine serves on request while a human sits here, so the machine must not nap
+        # either - the suspend that killed the display was requested by the GREETER, which is
+        # up whether or not somebody is logged in.
+        ctx = _ctx()
+        ctx.state.ensure_hold()
+        power = mock.Mock()
+        with mock.patch.object(watch, "human_session_present", return_value=True):
+            watch._tick(ctx, power, 0)
+        power.keep_awake.assert_called_with(True)
 
     def test_the_hold_ends_with_the_human_session(self):
         # With nobody here the engine serves anyway, so a hold has no meaning left - and a

@@ -134,6 +134,18 @@ and the power-off decisions read that one answer, so they cannot disagree.
   and a machine nobody can log in to is a machine whose GPU nobody can take back. It is the
   one value cadger sets that is not about the model, and it is the only reason the state
   below can be left at all.
+- **While it serves, the machine does not suspend.** The engine is up *because* nobody is
+  logged in, and the login screen has a power daemon of its own (GNOME's, inside the `gdm`
+  session) whose packaged default is to suspend after fifteen idle minutes. That timer is the
+  one thing that can end a serving machine in a state it may not come back from: a resume
+  brings the display and the engine back together, and on the machine this was written for one
+  such resume left the login screen unable to draw again - 26,445 aborted frames against 196
+  memory errors, for ten hours - while another deadlocked inside `nvidia_resume` and ended in a
+  hard power-off. So the watch loop holds a logind **sleep** inhibitor for as long as the engine
+  may serve and releases it the moment a human session parks the engine. It inhibits `sleep`,
+  never `shutdown`: the idle power-off below is cadger's own decision and must keep working. The
+  lock is a child process, not a file - nothing is written anywhere, and a controller that dies
+  takes its lock with it.
 - **A human session exists -> the cut.** The controller's watch loop detects a seated,
   non-`gdm`, non-`llm` session and writes `<state>/stop`. The session counts in ANY
   state - active, idle, locked, or suspended in sleep - because logind still lists it
