@@ -218,7 +218,7 @@ group.
   # GitHub OIDC issuer, then verify the tarball against the shipped checksums
   cosign verify-blob \
     --bundle cadger.tar.gz.bundle \
-    --certificate-identity-regexp '^https://github\.com/Y-Solo/cadger/\.github/workflows/release\.yml@refs/tags/v' \
+    --certificate-identity-regexp '^https://github\.com/Y-Solo/cadger-nightshift/\.github/workflows/release\.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     cadger.tar.gz
   sha256sum -c SHA256SUMS
@@ -247,5 +247,5 @@ Kept simple on purpose:
 ## Reporting a vulnerability
 
 Open a **private security advisory** on GitHub
-(https://github.com/Y-Solo/cadger/security/advisories/new) rather than a public
+(https://github.com/Y-Solo/cadger-nightshift/security/advisories/new) rather than a public
 issue. Include what you ran, what you expected, and what happened.

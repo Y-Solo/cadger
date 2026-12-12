@@ -90,7 +90,7 @@ socket.** That is the smallest surface this problem has.
 From the latest release tarball — a sealed snapshot, not a moving branch:
 
 ```bash
-curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/cadger.tar.gz | tar xz && cd cadger && sudo ./install.sh
+curl -fsSL https://github.com/Y-Solo/cadger-nightshift/releases/latest/download/cadger.tar.gz | tar xz && cd cadger && sudo ./install.sh
 ```
 
 **This is the only thing you ever run on this machine.** It explains each step, checks
