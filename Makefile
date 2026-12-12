@@ -22,9 +22,11 @@ help: ## show this help
 	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | \
 		awk -F':.*?## ' '{printf "  make %-16s %s\n", $$1, $$2}'
 
-build: ## assemble the single-file supervisor into dist/
+build: ## assemble the single-file scripts into dist/
 	@$(ASSEMBLE) --manifest src/supervisor/MANIFEST --out $(DIST)/supervise.sh --syntax sh \
 		--shebang '#!/bin/sh'
+	@$(ASSEMBLE) --manifest src/provision/MANIFEST --out $(DIST)/cadger-provision --syntax bash \
+		--shebang '#!/usr/bin/env bash' --define @VERSION@=$(VERSION)
 
 check: ## syntax-check every shell part (no shellcheck needed)
 	@fail=0; \

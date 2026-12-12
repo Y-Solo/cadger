@@ -31,6 +31,7 @@ jobs:
         run: |
           make build
           test -x dist/supervise.sh
+          test -x dist/cadger-provision
           # The supervisor runs inside an engine image that may have no bash at
           # all, so its syntax is checked as POSIX sh, not as bash.
           sh -n dist/supervise.sh

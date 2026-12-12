@@ -13,6 +13,10 @@
 installer_start_services() {
     log_step "Starting the services"
     run_as_llm systemctl --user daemon-reload
+    # The provisioning queue: a path unit that starts the worker when the controller
+    # leaves a request. Enabled here so a machine is fully driven through the API.
+    run_as_llm systemctl --user enable --now "$CADGER_PROVISION_PATH_UNIT" 2>/dev/null \
+        || log_warn "could not enable the provisioning path unit ($CADGER_PROVISION_PATH_UNIT)"
     run_as_llm systemctl --user reset-failed "$CADGER_CONTROLLER_UNIT" 2>/dev/null || true
     # RESTART, not start: it is also what picks up a rebuilt image.
     run_as_llm systemctl --user restart "$CADGER_CONTROLLER_UNIT" "$CADGER_LLM_UNIT" || true

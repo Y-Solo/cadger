@@ -1,0 +1,17 @@
+# Parts of the provisioner (cadger-provision), sourced in this order.
+#
+# It shares the WHOLE shell layer with the installer on purpose: the image it
+# resolves for an engine is the image the installer would have resolved, from the
+# same descriptor, by the same rule. A second resolution would be a second truth.
+#
+# Paths are relative to the repository root.
+src/shell/log.sh
+src/shell/paths.sh
+src/shell/fs.sh
+src/shell/engine.sh
+src/shell/api.sh
+src/shell/ui.sh
+src/shell/priv.sh
+src/shell/checks.sh
+src/shell/doctor.sh
+src/provision/main.sh

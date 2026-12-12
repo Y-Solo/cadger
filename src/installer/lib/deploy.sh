@@ -1,16 +1,16 @@
 # =============================================================================
 # src/installer/lib/deploy.sh — putting the files where they belong.
 #
-# Three groups of files, three different owners, and the distinction matters:
-#   * the build contexts and the container environment file belong to the SERVICE
-#     ACCOUNT (they are inputs to its containers);
-#   * the Quadlets belong to the service account too (they are its user units);
-#   * the CLI, the privileged helper and the uninstaller are ROOT-owned, because
-#     they are what a user runs to talk to the machine — a user-writable CLI would
-#     be a way to run arbitrary code as the next person who types 'cadger'.
+# Two groups of files, two owners, and the distinction matters:
+#   * the build contexts, the container environment file, the Quadlets, the plain
+#     user units and the PROVISIONER all belong to the SERVICE ACCOUNT (they are its
+#     containers, its units, and the worker that runs as it);
+#   * the UNINSTALLER is ROOT-owned, because it is the one thing a human runs to
+#     remove this machine's install - a user-writable one would be a way to run
+#     arbitrary code as the next person who types it.
 #
-# Nothing is ever copied into /usr except those three files, and /usr/local on an
-# immutable distribution is a symlink into /var, so even they survive OS updates.
+# Nothing is ever copied into /usr except that one file, and /usr/local on an
+# immutable distribution is a symlink into /var, so even it survives OS updates.
 # =============================================================================
 # shellcheck shell=bash
 
@@ -64,7 +64,7 @@ installer_deploy_api_token() {
 installer_subst_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g' ; }
 
 installer_subst() {   # installer_subst < TEMPLATE > RENDERED
-    local v_user v_home v_state v_data v_env v_llm_image v_ctrl_image v_group v_ctrl_unit v_llm_unit
+    local v_user v_home v_state v_data v_env v_llm_image v_ctrl_image v_group v_ctrl_unit v_llm_unit v_prov_bin v_prov_unit
     v_user=$(installer_subst_escape "$CADGER_LLM_USER")
     v_home=$(installer_subst_escape "$CADGER_LLM_HOME")
     v_state=$(installer_subst_escape "$CADGER_STATE_DIR")
@@ -75,6 +75,8 @@ installer_subst() {   # installer_subst < TEMPLATE > RENDERED
     v_group=$(installer_subst_escape "$CADGER_GROUP")
     v_ctrl_unit=$(installer_subst_escape "$CADGER_CONTROLLER_UNIT")
     v_llm_unit=$(installer_subst_escape "$CADGER_LLM_UNIT")
+    v_prov_bin=$(installer_subst_escape "$CADGER_PROVISION_BIN")
+    v_prov_unit=$(installer_subst_escape "$CADGER_PROVISION_UNIT")
     sed -e "s|@@LLM_USER@@|$v_user|g" \
         -e "s|@@LLM_HOME@@|$v_home|g" \
         -e "s|@@STATE_DIR@@|$v_state|g" \
@@ -85,7 +87,9 @@ installer_subst() {   # installer_subst < TEMPLATE > RENDERED
         -e "s|@@LLM_PORT@@|$(installer_subst_escape "$LLM_PORT")|g" \
         -e "s|@@GROUP@@|$v_group|g" \
         -e "s|@@CONTROLLER_UNIT@@|$v_ctrl_unit|g" \
-        -e "s|@@LLM_UNIT@@|$v_llm_unit|g"
+        -e "s|@@LLM_UNIT@@|$v_llm_unit|g" \
+        -e "s|@@PROVISION_BIN@@|$v_prov_bin|g" \
+        -e "s|@@PROVISION_UNIT@@|$v_prov_unit|g"
 }
 
 # Render the Quadlet templates. A template that still holds a @@PLACEHOLDER@@ after
@@ -111,6 +115,36 @@ installer_render_quadlets() {
     done
     [ "$any" = 1 ] || cadger_die "no Quadlet template in $SELF/systemd (the package is incomplete)"
     installer_remove_stale_units
+}
+
+# The provisioner: the host side of a request that needs podman. Assembled from the
+# same shared shell layer as everything else and installed in the SERVICE ACCOUNT's
+# own home - it runs as that account, so it needs no root. The path unit beside it is
+# the queue; the oneshot it starts is the worker.
+installer_deploy_provision() {
+    log_step "Provisioner"
+    run install -d -m 0755 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$CADGER_USER_UNIT_DIR"
+    run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/provision/MANIFEST" --base "$SELF" \
+        --out "$CADGER_PROVISION_BIN" --syntax bash --shebang '#!/usr/bin/env bash' \
+        --define "@VERSION@=$VERSION"
+    run chown "$CADGER_LLM_USER:$CADGER_LLM_USER" "$CADGER_PROVISION_BIN"
+    run chmod 0755 "$CADGER_PROVISION_BIN"
+    log_ok "$CADGER_PROVISION_BIN"
+    local tpl name rendered
+    for tpl in "$SELF"/systemd/cadger-provision.*.in; do
+        [ -e "$tpl" ] || continue
+        name="$(basename "$tpl" .in)"
+        rendered="$(mktemp)"
+        installer_subst < "$tpl" > "$rendered"
+        if grep -q '@@[A-Z_]*@@' "$rendered"; then
+            local left; left="$(grep -o '@@[A-Z_]*@@' "$rendered" | sort -u | tr '\n' ' ')"
+            rm -f "$rendered"
+            cadger_die "$name: unrendered placeholder(s): $left — the installer and the template disagree"
+        fi
+        run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" "$rendered" "$CADGER_USER_UNIT_DIR/$name"
+        log_ok "unit $name"
+        rm -f "$rendered"
+    done
 }
 
 # Names this project has used since its first release, and rules it installed.

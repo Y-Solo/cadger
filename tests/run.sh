@@ -54,6 +54,8 @@ run_dir() {  # run_dir PATH
 # part that parses but assembles into something broken must fail here.
 sh tools/assemble.sh --manifest src/supervisor/MANIFEST --base . --out dist/supervise.sh \
     --syntax sh --shebang '#!/bin/sh' >/dev/null || exit 2
+sh tools/assemble.sh --manifest src/provision/MANIFEST --base . --out dist/cadger-provision \
+    --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$(cat version)" >/dev/null || exit 2
 
 case "$MODE" in
     unit)        run_dir tests/unit ;;

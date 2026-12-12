@@ -128,12 +128,12 @@ installer_intro() {
    3. Install two container services that run as that account - isolated
    4. Offer to download a model for you (optional, and it can be skipped) - and the
       picture reader that lets it read images, when the model you ticked can
-   5. Leave you a tiny helper so you can pick models later, with no root
-   6. Print a ready-to-paste prompt for the agent on your always-on machine
+   5. Install the provisioner: the host side of an API request that needs podman
+   6. Print the API connection details for the agent on your always-on machine
 
   On this machine it writes:
-    - one polkit rule in /etc      (the only privilege grant: idle power-off)
-    - three programs in /usr/local (the CLI, a root-only helper, an uninstaller)
+    - one polkit rule in /etc       (the only privilege grant: idle power-off)
+    - one program in /usr/local     (the uninstaller)
     - the rest in one directory: /var/lib/cadger, plus a few files in the
       service account's own home (its containers, their environment, the GPU's
       CDI spec) and, only as a fallback, a Wake-on-LAN .link file in /etc
@@ -257,6 +257,7 @@ installer_main() {
     installer_write_settings
     installer_deploy_env
     installer_render_quadlets
+    installer_deploy_provision
     installer_deploy_build_context
     installer_build_images
     installer_install_polkit

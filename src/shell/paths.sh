@@ -46,6 +46,8 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 # --- what runs (owned by the service account) --------------------------------
 : "${CADGER_ENV_DIR:=$CADGER_LLM_HOME/.config/cadger}"              # cadger.env (0600)
 : "${CADGER_UNIT_DIR:=$CADGER_LLM_HOME/.config/containers/systemd}" # Quadlets
+: "${CADGER_USER_UNIT_DIR:=$CADGER_LLM_HOME/.config/systemd/user}"  # plain user units
+: "${CADGER_PROVISION_BIN:=$CADGER_ENV_DIR/provision.sh}"            # the host-side worker
 : "${CADGER_BUILD_DIR:=$CADGER_ENV_DIR/build}"                      # build contexts (rootless)
 
 # --- the two files outside the service account's home ------------------------
@@ -84,6 +86,8 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 CADGER_CONTROLLER_UNIT=cadger-controller.service
 # shellcheck disable=SC2034
 CADGER_LLM_UNIT=cadger-llm.service
+CADGER_PROVISION_UNIT=cadger-provision.service
+CADGER_PROVISION_PATH_UNIT=cadger-provision.path
 # shellcheck disable=SC2034
 CADGER_TRY_UNIT=cadger-try.service
 # shellcheck disable=SC2034

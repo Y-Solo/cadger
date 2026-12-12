@@ -1,0 +1,15 @@
+# The provisioning queue: a plain FILE, watched by systemd itself.
+#
+# The controller writes <state>/provision/request; this notices it and starts the
+# oneshot beside it; the oneshot removes the file when it is done, so the next
+# request triggers again. That is the whole mechanism - standard systemd, no daemon
+# of cadger's own, and the same plain-file coupling as the stop/hold flags.
+[Unit]
+Description=cadger provisioning requests
+
+[Path]
+PathExists=@@STATE_DIR@@/provision/request
+Unit=@@PROVISION_UNIT@@
+
+[Install]
+WantedBy=default.target

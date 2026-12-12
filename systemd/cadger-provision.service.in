@@ -1,0 +1,19 @@
+# The provisioner (cadger-provision). ONESHOT, on demand.
+#
+# It runs as the SERVICE ACCOUNT, in that account's own user manager: podman
+# (rootless) and the state directory are reachable from here, and neither is
+# reachable from the controller's container - which is exactly why the controller
+# leaves a request file instead of doing the work itself.
+#
+# Nothing starts this but the path unit beside it. It is not a service a human runs.
+[Unit]
+Description=cadger provisioner (carries out one API request that needs podman)
+
+[Service]
+Type=oneshot
+ExecStart=@@PROVISION_BIN@@
+Environment=CADGER_STATE_DIR=@@STATE_DIR@@
+Environment=CADGER_LLM_USER=@@LLM_USER@@
+Environment=CADGER_LLM_UNIT=@@LLM_UNIT@@
+# A pull can take minutes; the path unit does not care how long this runs.
+TimeoutStartSec=3600
