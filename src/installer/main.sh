@@ -34,26 +34,33 @@ Options:
                           (a tag, or 'latest' = the newest upstream release)
   --engine-image TAG      override the resolved engine image
   --idle-timeout SECONDS  power off after SECONDS idle, with nobody logged in
-                          (0 = never). Asked interactively when omitted
+                          (0 = never). Nothing is ever ASKED: this is how you
+                          choose a value other than the shipped default
   --poweroff-backend B    auto (default) | none
-  --download-model        download the model this engine suggests, no question
+  --download-model        download the model this engine suggests
                           (a large file: ~17 Go for the shipped suggestion)
-  --no-download-model     never ask about the model (the default when --yes)
-  --download-vision       download the picture reader too, no question (the model only
-                          reads images with it; ~0.9 Go for the shipped suggestion)
-  --no-download-vision    never ask about the picture reader
+  --no-download-model     download nothing (the default)
+  --download-vision       download the picture reader too (the model only reads
+                          images with it; ~0.9 Go for the shipped suggestion)
+  --no-download-vision    download no picture reader (the default)
   --no-wol                do not configure Wake-on-LAN
-  --yes                   unattended: never ask a question
+  --ask, --interactive    ASK the three questions instead of taking the defaults
+  --yes                   unattended (the DEFAULT; kept for existing scripts)
   --dry-run               detect everything, change nothing
   -h, --help
 
-Both answers asked here can be changed later, without root, through the API:
+Nothing here is a question. What this install does NOT decide — the model, a
+different engine, the idle timeout — is set afterwards, without root, through the API:
   POST /config {"engine":"<name>"}      POST /config {"idle_timeout":<N>}
+  POST /models/select {"family":<f>,"model":<m>}
 EOF
 }
 
 installer_parse_args() {
-    ANSWER_ALL=0
+    # NOTHING IS ASKED by default. An install with a question in it is an install
+    # somebody has to be sitting in front of — the one thing this design exists
+    # to avoid. The questions are still there, behind --ask.
+    ANSWER_ALL=1
     while [ $# -gt 0 ]; do
         case "$1" in
             --engine)         ENGINE="${2:-}"; ENGINE_ARG_SET=1; shift 2 || cadger_die "--engine needs a value (try --help)" ;;
@@ -71,7 +78,8 @@ installer_parse_args() {
             --download-vision)    VISION_CHOICE_ARG=yes; shift ;;
             --no-download-vision) VISION_CHOICE_ARG=no; shift ;;
             --no-wol)         USE_WOL=no; shift ;;
-            --yes|-y)         ANSWER_ALL=1; shift ;;
+            --yes|-y)         ANSWER_ALL=1; shift ;;        # the default, for scripts
+            --ask|--interactive|-i) ANSWER_ALL=0; shift ;;  # the three questions
             --dry-run)        DRY_RUN=1; shift ;;
             -h|--help)        installer_usage; exit 0 ;;
             *) cadger_die "unknown option: $1 (try --help)" ;;

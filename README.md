@@ -97,8 +97,12 @@ curl -fsSL https://github.com/Y-Solo/cadger-nightshift/releases/latest/download/
 your hardware, and — at the end — prints the three values your agent needs: the API
 address, the Wake-on-LAN MAC, and a freshly generated **API token**.
 
-It **asks three questions**, because the person at the keyboard is the one who can
-answer them:
+**It asks nothing.** It takes the shipped defaults — `llamacpp`, no model, the
+default idle timeout — and everything it did not decide is set afterwards, from
+your agent, through the API. An install with a question in it is an install somebody
+has to be sitting in front of, which is the one thing this design exists to avoid.
+
+The questions still exist, behind `--ask`, for anyone who wants them:
 
 1. **Which engine** the background session should run (`llamacpp` by default).
 2. **After how many idle seconds** the PC should power itself off (`0` = never).
