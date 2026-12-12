@@ -227,7 +227,7 @@ installer_main() {
             log_step "vision: and its picture reader $(spec_field "$_mmproj" NAME) ($(installer_human_size "$(spec_field "$_mmproj" BYTES)")) — --download-vision to answer without asking"
         fi
         log_step "Dry run: nothing was changed."
-        installer_print_prompt
+        installer_print_closing
         return 0
     fi
 
@@ -277,7 +277,6 @@ installer_main() {
     installer_model_default
     installer_start_services
     installer_print_closing
-    installer_print_prompt
 }
 
 installer_main "$@"

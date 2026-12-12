@@ -25,7 +25,7 @@ cd "$(dirname "$0")/../.." || exit 2
 # shellcheck source=/dev/null
 . src/shell/checks.sh
 # shellcheck source=/dev/null
-. src/cli/cmd_doctor.sh
+. src/shell/doctor.sh
 
 T="$(t_tmpdir)"
 CADGER_ENV_DIR="$T/env"
@@ -149,7 +149,7 @@ t_begin "finding a problem does not look like a crash"
 mkdir -p "$T/state"
 out="$(CADGER_STATE_DIR="$T/state" CADGER_ENV_DIR="$T/env" CADGER_UNIT_DIR="$T/unit" \
        CADGER_ENGINES_DIR="$T/eng" CADGER_DESCRIPTORS_DIR="$T/eng" \
-       dist/cadger doctor 2>&1)"
+       cmd_doctor 2>&1)"
 rc=$?
 assert_not_contains "$out" "stopped at line" "no crash message"
 assert_not_contains "$out" "Nothing is half-done" "no installer reassurance"

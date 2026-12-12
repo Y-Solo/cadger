@@ -4,7 +4,7 @@
 #
 # Removes everything the installer created: the service account and its
 # containers, the images, the state directory (models included), the polkit rule,
-# the three programs in /usr/local, the Wake-on-LAN fallback link, and the group
+# the program in /usr/local, the Wake-on-LAN fallback link, and the group
 # memberships cadger itself added. The Wake-on-LAN setting on a NetworkManager
 # profile is NOT reverted (it is the machine's own, and the command to revert it is
 # printed instead), and a grant the human already had is left alone. This checkout

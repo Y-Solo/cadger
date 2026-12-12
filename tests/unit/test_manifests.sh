@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../.." || exit 2
 t_begin "the shared shell layer is taken whole, or not at all"
 all_libs="$(basename -a src/shell/*.sh | sort | paste -sd' ')"
 assert_ne '' "$all_libs" "there are shared libraries to check"
-assert_eq 8 "$(printf '%s\n' $all_libs | wc -l)" "the shell layer is what we think it is"
+assert_eq 9 "$(printf '%s\n' $all_libs | wc -l)" "the shell layer is what we think it is"
 for m in src/*/MANIFEST; do
     libs="$(grep -h '^src/shell/' "$m" | sed 's#src/shell/##' | sort | paste -sd' ')"
     if [ -z "$libs" ]; then

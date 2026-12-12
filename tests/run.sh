@@ -52,10 +52,6 @@ run_dir() {  # run_dir PATH
 
 # The tests run against the ASSEMBLED artifacts: that is what gets installed, so a
 # part that parses but assembles into something broken must fail here.
-sh tools/assemble.sh --manifest src/cli/MANIFEST --base . --out dist/cadger \
-    --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$(cat version)" >/dev/null || exit 2
-sh tools/assemble.sh --manifest src/admin/MANIFEST --base . --out dist/cadger-admin \
-    --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$(cat version)" >/dev/null || exit 2
 sh tools/assemble.sh --manifest src/supervisor/MANIFEST --base . --out dist/supervise.sh \
     --syntax sh --shebang '#!/bin/sh' >/dev/null || exit 2
 

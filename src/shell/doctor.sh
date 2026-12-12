@@ -1,5 +1,5 @@
 # =============================================================================
-# src/cli/cmd_doctor.sh — diagnostics, and the repairs that are safe to automate.
+# src/shell/doctor.sh — the repairs that are safe to automate (framework + checks: checks.sh).
 #
 # 'cadger doctor'           read-only, run as the person who owns the machine
 # 'cadger doctor --root'    the same, plus what needs root (re-execs as admin)

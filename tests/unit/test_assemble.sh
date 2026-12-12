@@ -48,12 +48,10 @@ sh tools/assemble.sh --manifest "$T/M5" --base "$T" --out "$T/never2" --syntax b
 assert_ne 0 $? "non-zero exit"
 assert_no_file "$T/never2" "no artifact was produced"
 
-t_begin "the real CLI manifest assembles"
-sh tools/assemble.sh --manifest src/cli/MANIFEST --base . --out "$T/cli" --syntax bash \
-    --shebang '#!/usr/bin/env bash' >/dev/null
+t_begin "the real supervisor manifest assembles as POSIX sh"
+sh tools/assemble.sh --manifest src/supervisor/MANIFEST --base . --out "$T/sup" --syntax sh \
+    --shebang '#!/bin/sh' >/dev/null
 assert_status 0 $? "assembled"
-# grep matches line by line, so the phrase must live on ONE line of the source.
-assert_match 'seen half-written' "$(cat "$T/cli")" "a comment from fs.sh is present"
-assert_match '^usage\(\)' "$(cat "$T/cli")" "main.sh came last"
+assert_ne '' "$(cat "$T/sup")" "not empty"
 
 t_summary

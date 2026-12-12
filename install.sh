@@ -8,7 +8,7 @@
 # install. Nothing here does any work, which is why re-running it is always safe.
 #
 # Multi-distribution. What it deploys: a service account, two container services,
-# one polkit rule, three programs in /usr/local, and one directory of state. Root
+# one polkit rule, one program in /usr/local, and one directory of state. Root
 # is used for the account, the rule, the programs and the services — never to
 # change what the distribution ships.
 # =============================================================================

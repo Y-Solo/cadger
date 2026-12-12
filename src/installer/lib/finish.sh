@@ -34,19 +34,13 @@ installer_start_services() {
     DRY_RUN=0 doctor_run_all
     doctor_summary || log_warn "the diagnostic above reported problems (details: cadger doctor)"
 }
-installer_print_prompt() {
-    # One implementation, in the shared layer: the installer prints it now, `cadger prompt`
-    # prints it later. Two copies of a 120-line contract would drift apart.
-    print_agent_prompt
-}
-
 installer_print_closing() {
     # What the model situation is, in one line the human can act on: downloaded and
     # selected, or still to be chosen.
     local model_line file ref
     file="$(installer_suggestion SUGGEST_FILE)"
     ref="$(kv_get "$CADGER_MODELS_CONF" REF)"
-    if [ "${MODEL_CHOICE:-no}" = yes ]; then
+    if [ "${MODEL_CHOICE:-no}" = yes ] && [ -n "$file" ]; then
         # The download is selected only when the machine had no model of its own to
         # keep (installer_set_model_ref preserves an existing choice on the same engine).
         if [ "$ref" = "file:$file" ]; then
@@ -54,10 +48,10 @@ installer_print_closing() {
         else
             model_line="$file  (downloaded; the machine still serves ${ref:-its own default})"
         fi
-    elif [ -n "$file" ]; then
-        model_line="none yet — 'cadger pull <model>', or the command printed above"
+    elif [ -n "$ref" ]; then
+        model_line="$ref"
     else
-        model_line="none yet — 'cadger pull <model>'"
+        model_line="none yet — choose one from the Hermes plugin"
     fi
     # What the closing paragraph may CLAIM. The installer adds the human to 'cadger' and to
     # 'systemd-journal' - but only the memberships it actually added, and only when there was

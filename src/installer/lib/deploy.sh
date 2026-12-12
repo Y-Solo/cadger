@@ -194,25 +194,14 @@ installer_deploy_build_context() {
     log_ok "contexts in $CADGER_BUILD_DIR (supervisor assembled from $(grep -cv '^#\|^$' "$SELF/src/supervisor/MANIFEST") parts)"
 }
 
-# The user-facing tools. Assembled from source every time, so what is installed is
-# exactly what the checkout contains, with the version stamped in.
+# The one file that still lands outside the state directory: the way back out.
+# cadger has no local CLI any more - everything after the install is done through
+# the API by the Hermes plugin - so the uninstaller is the only user-facing tool.
 installer_install_tools() {
-    log_step "Commands"
-    local tmp; tmp="$(mktemp -d)"
-    run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/cli/MANIFEST" --base "$SELF" \
-        --out "$tmp/cadger" --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$VERSION"
-    run sh "$SELF/tools/assemble.sh" --manifest "$SELF/src/admin/MANIFEST" --base "$SELF" \
-        --out "$tmp/cadger-admin" --syntax bash --shebang '#!/usr/bin/env bash' --define "@VERSION@=$VERSION"
-    run install -d "$CADGER_BIN_DIR" "$CADGER_LIBEXEC_DIR/cadger"
-    run install -m 0755 -o root -g root "$tmp/cadger" "$CADGER_BIN"
-    # The privileged helper is NOT on PATH: /usr/local/libexec is for commands
-    # that only sudo should reach. It is root-owned, so no user can edit it into
-    # something else.
-    run install -m 0755 -o root -g root "$tmp/cadger-admin" "$CADGER_ADMIN_BIN"
+    log_step "Uninstaller"
+    run install -d "$CADGER_LIBEXEC_DIR/cadger"
     run install -m 0755 -o root -g root "$SELF/src/installer/uninstall.sh" "$CADGER_UNINSTALL_PATH"
-    rm -rf "$tmp"
-    log_ok "$CADGER_BIN"
-    log_ok "$CADGER_ADMIN_BIN (sudo only), $CADGER_UNINSTALL_PATH"
+    log_ok "$CADGER_UNINSTALL_PATH"
 }
 
 # The privilege grant. ONE file, written only when the idle power-off is enabled:

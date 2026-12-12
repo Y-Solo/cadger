@@ -22,11 +22,7 @@ help: ## show this help
 	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | \
 		awk -F':.*?## ' '{printf "  make %-16s %s\n", $$1, $$2}'
 
-build: ## assemble the single-file scripts into dist/
-	@$(ASSEMBLE) --manifest src/cli/MANIFEST --out $(DIST)/cadger --syntax bash \
-		--shebang '#!/usr/bin/env bash' --define @VERSION@=$(VERSION)
-	@$(ASSEMBLE) --manifest src/admin/MANIFEST --out $(DIST)/cadger-admin --syntax bash \
-		--shebang '#!/usr/bin/env bash' --define @VERSION@=$(VERSION)
+build: ## assemble the single-file supervisor into dist/
 	@$(ASSEMBLE) --manifest src/supervisor/MANIFEST --out $(DIST)/supervise.sh --syntax sh \
 		--shebang '#!/bin/sh'
 

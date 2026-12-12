@@ -8,8 +8,8 @@
 # sign. This script is the whole build system: POSIX sh, no dependency, so it
 # also runs on the target machine during install.
 #
-#   sh tools/assemble.sh --manifest src/cli/MANIFEST --out dist/cadger \
-#                        --syntax bash --shebang '#!/usr/bin/env bash'
+#   sh tools/assemble.sh --manifest src/supervisor/MANIFEST --out dist/supervise.sh \
+#                        --syntax sh --shebang '#!/bin/sh'
 #
 # Every part is syntax-checked before it is assembled, and the assembler fails
 # on the first broken one: a bad build must never reach /usr/local/bin.
