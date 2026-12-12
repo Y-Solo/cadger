@@ -37,8 +37,9 @@ yours out of it. CADGER still never calls out — the only direction it knows is
     asked, which is the honest answer: that value is the engine's choice, not cadger's).
     `vision` is the one that can make a start FAIL: `"yes"` makes the engine load a
     picture reader it must find in the store, and a reader is a second file no cadger
-    route fetches — if it is empty, images are off, and only somebody AT the PC can
-    change that (`cadger vision on`);
+    route fetches — if it is empty, images are off, and putting it there is a deliberate
+    file operation on the store (the name the engine demands is the descriptor's, and the
+    hash is the file's content);
   - `available` — everything the store **holds**, in a shape you can select right
     now: an inventory of the folder, so a file fetched a minute ago is already in it.
     A model made of several files is here as ONE entry, under the reference the engine's
@@ -171,7 +172,8 @@ yours out of it. CADGER still never calls out — the only direction it knows is
   a bare `--kv` that eats the next argument and dies. A machine was locked out exactly that
   way — the setting looked removed in the file, the engine refused every start, and every
   start re-asked for the same empty value. To go back to the engine's own default, REMOVE the
-  key: `{"unset":["KV"]}`, or `cadger arg -KV`.
+  key: `{"unset":["KV"]}` — and there is no other way, which is the point of the
+  refusal: an empty VALUE is a flag that eats the next argument.
 
   Two of the engine's own choices are **setup** options, and the shipped descriptor
   translates them for you: `MTP` (`on`/`off` — the draft layer, the one lever that changes
@@ -234,7 +236,7 @@ yours out of it. CADGER still never calls out — the only direction it knows is
   `engine_args`.
 
 - **`POST /engine/hold`** — **CHANGES STATE.** Ask **this machine's own engine** to serve
-  (`{"on":true}`) or let it park again (`{"on":false}`) — what `cadger try` calls. This is
+  (`{"on":true}`) or let it park again (`{"on":false}`). This is
   the one thing the other routes cannot arrange: whether the engine may run while a human is
   at the keyboard. It raises or drops the `hold` flag the supervisor watches, and the
   supervisor parks on the **stop** flag *alone*, so a hold is the opposite of a stop — a
@@ -243,8 +245,8 @@ yours out of it. CADGER still never calls out — the only direction it knows is
   There is **no second engine** behind it. The engine, the store, the model and the settings
   are the machine's own; what a caller wants changed, it changes with the route that owns it
   (`POST /engine/env`, `POST /engine/flags`, `POST /models/select`, `POST /config`) and then
-  asks for this. `cadger try` is a thin client over exactly those calls, and that is the
-  point: a test that reimplemented the command line, the workdir or the image would be a
+  asks for this. A test client is a thin wrapper over exactly those calls, and that is
+  the point: one that reimplemented the command line, the workdir or the image would be a
   second source of truth — reproducing the service, then competing with it for one GPU.
 
   `hold` is `true`/`false`, `changed` says whether **this** call made the difference, and
@@ -355,8 +357,7 @@ gives the GPU back — so the power-off needs **no session at all**:
 
 ...and no request arrives before the idle timeout, the PC powers itself off. That is
 the product working, not a fault. The PC never calls back — waking it again is a
-Wake-on-LAN packet from your side, which the setup prompt the installer prints has
-the MAC for.
+Wake-on-LAN packet from your side, which the installer printed the MAC for.
 
 And while it serves, the machine does **not** suspend: cadger holds a logind sleep
 inhibitor for as long as the engine may run, and drops it when a human session parks the

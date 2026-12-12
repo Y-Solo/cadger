@@ -199,7 +199,7 @@ installer_fetch_model() {
                 [ -n "$part" ] || break
                 pname="${part%%|*}"; rest="${part#*|}"
                 rest="${rest#*|}"; purl="${rest#*|}"
-                log_warn "    cadger fetch --url $purl --name $pname --sha256 $(printf '%s' "$part" | cut -d'|' -f3)"
+                log_warn "    POST /models/select --url $purl --name $pname --sha256 $(printf '%s' "$part" | cut -d'|' -f3)"
                 m=$((m + 1))
             done
             continue
@@ -219,7 +219,7 @@ installer_fetch_model() {
                 log_ok "Model: $name is in the shared folder and is offered to clients; the machine keeps serving $(kv_get "$CADGER_MODELS_CONF" REF)"
             fi
         else
-            log_ok "Model: $name is in the shared folder and is offered to clients (switch with: cadger pull $ref)"
+            log_ok "Model: $name is in the shared folder and is offered to clients (switch with: POST /models/select $ref)"
         fi
     done
 }
@@ -288,7 +288,7 @@ installer_fetch_vision() {
         log_step "  $name ($(installer_human_size "$bytes")) from $(installer_url_host "$url")"
         if ! run_as_llm "$CADGER_BIN" fetch --url "$url" --name "$name" --sha256 "$sha"; then
             log_warn "the picture reader did not finish ($name). The install is complete without it,"
-            log_warn "  and the model stays text-only: finish it later with  cadger vision on"
+            log_warn "  and the model stays text-only: turn it on later with POST /models/select and \"vision\":\"yes\""
             return 0
         fi
     fi

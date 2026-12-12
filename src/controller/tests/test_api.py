@@ -1559,5 +1559,51 @@ class EnginesTests(ServerTestCase):
         self.assertTrue(data["last"]["ok"])
 
 
+class DoctorTests(ServerTestCase):
+    """The diagnostic is a REQUEST too: the checks need the host, not the controller."""
+
+    def test_nobody_has_run_it_yet(self):
+        self.start()
+        status, _, body = self.request("GET", "/doctor")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertIsNone(data["last"])
+        self.assertEqual("", data["report"])
+
+    def test_a_read_only_run_is_queued(self):
+        self.start()
+        status, _, body = self.request("POST", "/doctor")
+        self.assertEqual(202, status)
+        self.assertTrue(json.loads(body)["requested"])
+        req = os.path.join(self.ctrl, "provision", "request")
+        self.assertEqual("doctor", open(req, encoding="utf-8").read().splitlines()[0])
+
+    def test_a_fix_is_queued_as_its_own_action(self):
+        self.start()
+        status, _, _ = self.request("POST", "/doctor/fix")
+        self.assertEqual(202, status)
+        req = os.path.join(self.ctrl, "provision", "request")
+        self.assertEqual("doctor-fix", open(req, encoding="utf-8").read().splitlines()[0])
+
+    def test_a_second_run_while_one_is_in_flight_is_409(self):
+        self.start()
+        self.assertEqual(202, self.request("POST", "/doctor")[0])
+        self.assertEqual(409, self.request("POST", "/doctor/fix")[0])
+
+    def test_the_report_and_the_result_are_read_back(self):
+        self.start()
+        os.makedirs(os.path.join(self.ctrl, "provision"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "provision", "doctor.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("doctor - Linux\n\n  4 ok, 0 failed\n")
+        with open(os.path.join(self.ctrl, "provision", "result"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"action": "doctor", "ok": True, "note": "report written"}, fh)
+        status, _, body = self.request("GET", "/doctor")
+        data = json.loads(body)
+        self.assertEqual("doctor", data["last"]["action"])
+        self.assertIn("4 ok, 0 failed", data["report"])
+
+
 if __name__ == "__main__":
     unittest.main()

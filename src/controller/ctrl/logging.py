@@ -1,6 +1,6 @@
 """Structured logging: one line per event, always timestamped.
 
-Everything cadger logs has to survive being read inside journald, where a
+Everything the controller logs has to survive being read inside journald, where a
 multi-line message is split into confusing fragments. The formatter therefore
 keeps each record on a single line, and setup() is idempotent so importing the
 package or reloading during tests never stacks handlers.

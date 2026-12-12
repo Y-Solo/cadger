@@ -38,9 +38,9 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 : "${CADGER_KNOWN_LIST:=$CADGER_STATE_DIR/known.list}"       # models already asked for
 : "${CADGER_ENGINE_ENV:=$CADGER_STATE_DIR/engine.env}"       # extra per-engine settings
 : "${CADGER_STOP_FLAG:=$CADGER_STATE_DIR/stop}"              # human at the keyboard
-: "${CADGER_TRY_FLAG:=$CADGER_STATE_DIR/try}"                # a 'cadger try' holds the engine up
-# CADGER_TRY_UNIT / CADGER_TRY_CONTAINER / CADGER_TRY_HOME are what an OLDER 'cadger try'
-# wrote in the caller's places. Nothing reads them now; 'cadger try' removes them (see
+: "${CADGER_TRY_FLAG:=$CADGER_STATE_DIR/try}"                # a hold holds the engine up
+# CADGER_TRY_UNIT / CADGER_TRY_CONTAINER / CADGER_TRY_HOME are what an OLDER a hold
+# wrote in the caller's places. Nothing reads them now; a hold removes them (see
 # try_cleanup_legacy) and so does the uninstaller.
 
 # --- what runs (owned by the service account) --------------------------------
@@ -71,8 +71,8 @@ _cadger_rooted() { printf '%s%s' "${CADGER_ROOT:-}" "$1"; }
 : "${CADGER_BIN_DIR:=$(_cadger_rooted /usr/local/bin)}"
 : "${CADGER_LIBEXEC_DIR:=$(_cadger_rooted /usr/local/libexec)}"
 : "${CADGER_BIN:=$CADGER_BIN_DIR/cadger}"
-: "${CADGER_ADMIN_BIN:=$CADGER_LIBEXEC_DIR/cadger-admin}"
-# The uninstaller is installed under libexec too: 'cadger uninstall' must work
+: "${CADGER_ADMIN_BIN:=$CADGER_LIBEXEC_DIR/the privileged helper}"
+# The uninstaller is installed under libexec too: the uninstaller must work
 # when the checkout is long gone, and it must be root-owned.
 : "${CADGER_UNINSTALL_PATH:=$CADGER_LIBEXEC_DIR/cadger/uninstall.sh}"
 
@@ -101,8 +101,8 @@ CADGER_CONTROLLER_IMAGE=localhost/cadger-controller:latest
 : "${CADGER_PROXY_PORT_DEFAULT:=8081}"
 : "${CADGER_LLM_PORT_DEFAULT:=8080}"
 : "${CADGER_IDLE_TIMEOUT_DEFAULT:=300}"
-# Where an OLDER 'cadger try' kept its own workdir - a copy of the store, with the model
-# folder read-only inside it. Nothing reads it now: 'cadger try' removes it (see
+# Where an OLDER a hold kept its own workdir - a copy of the store, with the model
+# folder read-only inside it. Nothing reads it now: a hold removes it (see
 # try_cleanup_legacy), and so does the uninstaller.
 : "${CADGER_TRY_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/cadger/try}"
 

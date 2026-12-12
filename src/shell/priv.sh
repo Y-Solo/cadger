@@ -4,7 +4,7 @@
 # cadger needs four privileged actions in its whole life: create the account and
 # the containers (the installer), restart the services, repair the GPU's CDI
 # specification, uninstall. They are all implemented in
-# /usr/local/libexec/cadger-admin, root-owned and NOT on PATH, which is reached
+# /usr/local/libexec/cadger-admin (a pre-refactor install), root-owned and NOT on PATH,
 # through sudo and nothing else.
 #
 # This file holds the two functions that let the unprivileged side call it, so a

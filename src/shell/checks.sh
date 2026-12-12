@@ -11,7 +11,7 @@
 #   * READ-ONLY. Nothing here changes anything; repairs live in cmd_doctor.sh
 #     behind --fix, which re-executes with the privileges that step needs.
 #   * Every check declares whether it needs root. A check that cannot run says
-#     so and is counted as "skipped", never as a failure: `cadger doctor` must be
+#     so and is counted as "skipped", never as a failure: `GET /doctor` must be
 #     useful to the person who owns the machine, as a plain user.
 #   * A missing optional piece (the polkit rule when idle power-off is disabled,
 #     the Wake-on-LAN link when NetworkManager is used instead) is INFO, not a
@@ -37,7 +37,7 @@ doctor_have_root() { [ "$(id -u)" = 0 ]; }
 # Run a check that needs root: reports a skip (not a failure) otherwise.
 doctor_require_root() {  # doctor_require_root "what needs root"
     if doctor_have_root; then return 0; fi
-    doctor_skip "$1 (needs root: sudo cadger doctor --root)"
+    doctor_skip "$1 (needs root)"
     return 1
 }
 
@@ -111,8 +111,8 @@ doctor_check_groups() {
         && doctor_ok "$caller is in '$CADGER_GROUP' (models can be managed with no root)" \
         || doctor_fail "$caller is NOT in '$CADGER_GROUP' — log out and back in"
     id -nG "$caller" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal \
-        && doctor_ok "$caller is in 'systemd-journal' (cadger logs)" \
-        || doctor_warn "$caller is not in 'systemd-journal': 'cadger logs' will fail"
+        && doctor_ok "$caller is in 'systemd-journal' (journalctl)" \
+        || doctor_warn "$caller is not in 'systemd-journal': journalctl will fail"
 }
 
 # --- 3. deployed files -------------------------------------------------------
@@ -163,7 +163,7 @@ doctor_check_files() {
 }
 
 # The interface the default route would use. This one-liner used to live three times in
-# the tree (here twice, once in the CLI's agent prompt), and a reading of the live network
+# the tree, and a reading of the live network
 # that differs between its callers is how two diagnostics come to describe the same machine
 # differently.
 default_iface() {
@@ -346,7 +346,7 @@ doctor_check_gpu() {
     done
     if [ -z "$spec" ]; then
         doctor_fail "no NVIDIA CDI specification found: the containers cannot see the GPU"
-        doctor_hint "generate it:  sudo cadger-admin doctor --fix   (writes it in the service account's home, no /etc edit)"
+        doctor_hint "generate it:  POST /doctor/fix   (writes it in the service account's home, no /etc edit)"
         return 0
     fi
     doctor_ok "CDI specification: $spec"
@@ -358,7 +358,7 @@ doctor_check_gpu() {
         doctor_ok "CDI generated for the running driver ($drv)"
     else
         doctor_warn "the driver changed since the CDI spec was generated ($recorded -> $drv)"
-        doctor_hint "refresh it:  sudo cadger-admin doctor --fix"
+        doctor_hint "refresh it:  POST /doctor/fix"
     fi
 }
 
@@ -417,7 +417,7 @@ doctor_check_flags() {
         doctor_info "no stop flag: the engine is allowed to serve"
     fi
     if [ -e "$CADGER_TRY_FLAG" ]; then
-        doctor_info "$CADGER_TRY_FLAG present: a caller asked for the engine, so it serves (this is normal while 'cadger try' is on)"
+        doctor_info "$CADGER_TRY_FLAG present: a caller asked for the engine, so it serves (this is normal while a hold is on)"
     fi
 }
 
@@ -477,7 +477,7 @@ doctor_check_units() {
                 # check never made. An empty read is 'cannot check', never a pass.
                 doctor_info "the image ${want} is not in the service account's storage: cannot compare it with the running container"
             elif [ "$want_id" != "$run_id" ]; then
-                doctor_warn "the engine running is NOT the image ${want} names now — a rebuild was not restarted: cadger restart"
+                doctor_warn "the engine running is NOT the image ${want} names now — a rebuild was not restarted: POST /engine/restart"
             else
                 doctor_ok "the running engine is the image ${want} names now"
             fi

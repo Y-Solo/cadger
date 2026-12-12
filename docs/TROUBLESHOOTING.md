@@ -1,10 +1,29 @@
 # Troubleshooting
 
 The failures below are the ones a machine that runs itself will actually produce.
-Each entry is **symptom -> likely cause -> the exact command that tells you**. Run
-`cadger doctor` first when in doubt: it runs every check in this file, read-only, as
-a plain user, and ends with a "To fix" list. Where a check needs root, doctor reports
-it as *skipped* (never as a failure) and tells you to run `cadger doctor --root`.
+Each entry is **symptom -> likely cause -> exactly what tells you**.
+
+The API calls below use two shell variables — set them once:
+
+```bash
+CADGER=http://192.168.10.204:8090      # the address the installer printed
+TOKEN=$(sudo cat /home/llm/.config/cadger/cadger.env | sed -n 's/^CADGER_API_KEY=//p')
+api() { curl -s -H "Authorization: Bearer $TOKEN" "$CADGER$1"; }
+```
+
+Run the diagnostic first when in doubt: it runs every check in this file and ends with a
+"To fix" list, and it is **the same code the installer runs**, so it cannot disagree with
+what the install did.
+
+```bash
+api /doctor                       # the last report ("" if nobody has run one)
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$CADGER/doctor"        # run one now
+api /doctor                        # ...and read it
+```
+
+The checks that need root (service state, the images in the service account's storage)
+are reported as *skipped*, never as a failure — there is no `--root` here, because the
+provisioner runs as the service account and is not root either.
 
 Two journal incantations are used throughout:
 
@@ -13,25 +32,48 @@ Two journal incantations are used throughout:
 - the engine / supervisor:
   `journalctl _SYSTEMD_USER_UNIT=cadger-llm.service -n 50 --no-pager`
 
+## The API says 401
+
+**Symptom.** Every call answers `401 missing or wrong API token`, including `/health`.
+
+**Likely cause.** The token is missing or wrong — and it is checked **before any routing**,
+so a 401 says nothing about the route you asked for, only about the credential.
+
+**Diagnose.** The token lives 0600 in the service account's environment:
+
+```bash
+sudo grep CADGER_API_KEY /home/llm/.config/cadger/cadger.env
+```
+
+Compare it with what your agent holds. If it was rotated or lost, re-running
+`sudo ./install.sh` **keeps the existing one** — a re-install does not rotate it. To
+deliberately start over, remove the `CADGER_API_KEY=` line and re-run the installer.
+
 ## 1. The controller does not answer
 
-**Symptom.** `cadger status` prints `controller: DOWN`, or a client gets connection
-refused / no reply on `PROXY_PORT`.
+**Symptom.** The agent cannot reach the machine at all: connection refused, or a
+timeout. `api /health` returns nothing.
 
-**Likely cause.** The service is not running (crashed, or never started because
-linger is off), or it bound a different port than you are asking for.
+**Likely cause.** The machine is **asleep** (this is the usual one — it powers itself
+off by design), or the service is not running (crashed, or never started because linger
+is off), or it bound a different port than you are asking for.
 
 **Diagnose.**
+
 ```bash
-cadger status
+# First: is it simply asleep? Send a magic packet and try again a few seconds later.
+# The Hermes plugin has a Wake button; by hand, from the always-on box:
+wakeonlan <MAC>
+
+# If it is up but the API does not answer:
 systemctl --user -M llm@.host status cadger-controller.service
 journalctl _SYSTEMD_USER_UNIT=cadger-controller.service -n 50 --no-pager
-cadger config                    # the effective PROXY_PORT
-cadger doctor --root             # service state + a look at the journal
 ```
-If the port in `cadger config` is not the one your client uses, that is the problem —
-the effective port is the one in `settings.conf` (the containers' environment file
-carries no API port at all, only the engine's own `LLM_PORT`).
+
+`api /config` gives the effective `proxy_port`. If that is not the port your client
+uses, that is the problem — the effective port is the one in `settings.conf` (the
+containers' environment file carries no API port at all, only the engine's own
+`LLM_PORT`).
 
 ## 2. The engine does not start
 
@@ -43,15 +85,19 @@ almost immediately. The supervisor logs "refusing to start".
 account's storage.
 
 **Diagnose.**
+
 ```bash
-cadger doctor                    # section 5: every descriptor is checked
-cadger engines                   # which engines exist, and what each one runs
+api /doctor                       # checks every descriptor
+api /engines                      # which engines exist, and what each one runs
+api /engine                       # last_start + launch_tail say why THIS one died
 journalctl _SYSTEMD_USER_UNIT=cadger-llm.service -n 50 --no-pager
-cadger doctor --root             # section 12: images in the service account's storage
 ```
-A descriptor with no `CMD` fails loudly at the top of `main.sh`; the log line names
-the missing file. A descriptor whose `IMAGE` pins `:latest` is refused by the
-installer, not started.
+
+`GET /engine` is the one to read first when the engine is **down**: `last_start` is the
+supervisor's own verdict (`started` or `died` with an rc), and `launch_tail` is the
+output of the last launch — where the words that explain a death go, because a start
+that dies before writing its own log leaves nothing else to read. A descriptor whose
+`IMAGE` pins `:latest` is refused by the installer, not started.
 
 ## 3. The GPU is invisible inside the container
 
@@ -64,15 +110,18 @@ GPU runs through that spec, so a stale one is the single most likely way an upda
 breaks cadger.
 
 **Diagnose.**
+
 ```bash
-cadger doctor                    # section 7 compares the recorded driver with the running one
-sudo cadger doctor --fix         # regenerate the CDI spec for the driver you have now
+api /doctor                        # compares the recorded driver with the running one
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$CADGER/doctor/fix"   # repair it
+api /doctor                        # the report now carries the repairs
 ```
-`--fix` regenerates the spec **in the service account's home**
-(`/home/llm/.config/cdi/nvidia.yaml`), records the new driver version, restarts the
-services, and then re-runs the read-only checks. It edits nothing in `/etc`. If
-`doctor --fix` says `nvidia-ctk is not installed`, install the NVIDIA Container
-Toolkit and run it again.
+
+The repair regenerates the spec **in the service account's home**
+(`/home/llm/.config/cdi/nvidia.yaml`) and records the new driver version. It edits
+nothing in `/etc`, and it needs no root — which is why it works from the API. If the
+report says `nvidia-ctk is not installed`, install the NVIDIA Container Toolkit and ask
+again.
 
 ## 4. The PC does not wake up
 
@@ -82,16 +131,20 @@ Toolkit and run it again.
 it, or the persistent setting has not been applied since the last boot.
 
 **Diagnose.**
+
 ```bash
-cadger doctor                    # section 8: current WoL state + the persistent setting
+api /doctor                       # current WoL state + the persistent setting
 ip -o route get 1.1.1.1          # which interface carries the default route
 nmcli -g 802-3-ethernet.wake-on-lan connection show <profile>   # is it 'magic'?
 ethtool <iface>                  # 'Wake-on: g' means armed right now
 ```
+
 Re-arm it with `sudo ./install.sh` (adds it to the NetworkManager profile) or directly:
+
 ```bash
 sudo nmcli connection modify <profile> 802-3-ethernet.wake-on-lan magic
 ```
+
 Note that a setting applied now may only take effect for real at the **next boot**;
 `ethtool` reports the "right now" state, which is not what you ultimately depend on.
 
@@ -116,43 +169,49 @@ past `IDLE_TIMEOUT`.
 4. **the idle timeout is misconfigured, or disabled.**
 
 **Diagnose.**
+
 ```bash
-cadger config                    # IDLE_TIMEOUT: a number, or 0 = never
-cadger doctor                    # section 6 (settings) and section 3 (the polkit file)
+api /config                       # idle_timeout: a number, or 0 = never
+api /doctor                       # the settings, and the polkit file
 ls /etc/polkit-1/rules.d/50-cadger.rules
 journalctl _SYSTEMD_USER_UNIT=cadger-controller.service | grep -i power
 ```
+
 The controller names the reason it was refused:
+
 ```bash
 journalctl _SYSTEMD_USER_UNIT=cadger-controller.service | grep -i 'power-off attempt failed'
 ```
+
 `Access denied … requires interactive authentication` is the polkit refusal; a message
 about **ignoring inhibitors** means the rule is there but too narrow (cause 3).
 
 If `settings.conf` shows `IDLE_TIMEOUT=0`, automatic power-off is disabled by
-configuration. If the polkit file is absent, re-run `sudo ./install.sh`; if polkit
-itself is not installed, the idle power-off cannot work at all and the installer
-warned you so at install time. In every polkit case the fix is the same: **re-install**.
-The current rule grants the three actions above, and the test suite now parses it, so a
-rule that polkitd would ignore cannot be shipped again.
+configuration — set it with `POST /config {"idle_timeout":N}`. If the polkit file is
+absent, re-run `sudo ./install.sh`; if polkit itself is not installed, the idle power-off
+cannot work at all and the installer warned you so at install time. In every polkit case
+the fix is the same: **re-install**. The current rule grants the three actions above, and
+the test suite now parses it, so a rule that polkitd would ignore cannot be shipped again.
 
-## 6. `cadger try` fails
+## 6. The hold does not take
 
-**Symptom.** `cadger try` stops with a message that your session does not carry the
-`cadger` group, or the container cannot reach the store.
+**Symptom.** `POST /engine/hold {"on":true}` answers, but the engine stays parked.
 
-**Likely cause.** You were added to the `cadger` group but your **systemd session**
-does not have it yet. Membership in a shell is not membership in the user manager
-that starts the container. `newgrp` is **not** enough.
+**Likely cause.** A **stop** is in force — a human session exists on that machine — and a
+hold is the opposite of a stop: it is what lets the engine *start*. If the engine refuses
+to come up with the hold set, the cause is not the hold but the start: read
+`GET /engine` → `last_start` and `launch_tail`.
 
 **Diagnose.**
+
 ```bash
-cadger doctor                    # section 2 checks both the shell and the session
-id -nG                           # is 'cadger' listed?
+api /engine                        # state, last_start, launch_tail, log_tail
+api /health                        # the X-LLM-State header: free or busy
 ```
-Fix it once by **logging out fully and back in** (or rebooting). The check in
-`cmd_try` reads the groups of the `systemd --user` process itself; if `cadger` is not
-there, no amount of re-running will help until you re-login.
+
+The request is recorded and takes effect within a poll or two. A hold left behind with
+nobody behind it is dropped when the session ends, so a stale one can never keep the
+engine up for nobody.
 
 ## 7. The engine refuses a model
 
@@ -164,33 +223,43 @@ reference is interpreted by the engine, not validated by cadger against a fixed 
 so the engine's own error is the honest one.
 
 **Diagnose.**
+
 ```bash
-cadger current                   # engine + active model
-cadger logs                      # follow the engine while it fails
+api /models                        # the active model, and the engine that reads it
+api /engine                        # the tail of the engine's log, and last_start
 journalctl _SYSTEMD_USER_UNIT=cadger-llm.service -n 80 --no-pager
-cadger try --engine <name> <model>   # reproduce in YOUR session, see the error directly
 ```
+
+The same data is in the pane: the active engine and its model are on the status line.
 Remember the reference shape is engine-specific: `repo[:quant]` for llama.cpp,
-`family/size` for a catalogue engine, `file:<name.gguf>` for something already
-fetched.
+`family/size` for a catalogue engine, `file:<name.gguf>` for something already in the
+store. The engine downloads at its **next start** — a selection that answers `200` has
+not necessarily downloaded anything yet.
 
-## 8. `cadger logs` says you may not read the journal
+## 8. Reading the journal of the service account
 
-**Symptom.** `cadger logs` exits with "cannot read the journal of 'llm'. You are
-probably not in the 'systemd-journal' group yet".
+**Symptom.** `journalctl _SYSTEMD_USER_UNIT=cadger-llm.service` says you may not read the
+journal of `llm`.
 
 **Likely cause.** You were added to `systemd-journal` at install time, but the group
 has not reached your current session.
 
 **Diagnose.**
+
 ```bash
 id -nG | tr ' ' '\n' | grep -x systemd-journal
 ```
+
 If it is missing, add it and **log out and back in**:
+
 ```bash
 sudo usermod -aG systemd-journal "$USER"
 ```
-Until then, either re-login or follow the journal directly with `sudo journalctl`.
+
+Until then, either re-login or read it directly with `sudo journalctl`. This only
+matters for a human reading logs on the machine; the API's own answers — `GET /engine`'s
+`log_tail` and `launch_tail` — need no group at all, which is the reason an agent does
+not need one.
 
 ## 9. The screens came back black after a suspend
 
@@ -211,26 +280,29 @@ GPU state to restore); a suspend with a loaded model has a lot to lose, and on s
 NVIDIA systems the display driver does not survive it.
 
 **Diagnose.**
+
 ```bash
 systemd-inhibit --list                       # who is inhibiting sleep right now
 journalctl -b -1 | grep -E 'PM: suspend entry|Failed to allocate NVKMS'
 journalctl -b -1 | grep -c 'Cursor update failed'
 ```
+
 The NVKMS allocation failure, followed by the compositor's cursor errors, is the
 fingerprint.
 
 **Fix.** Let cadger own the idle policy:
+
 ```bash
 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
 ```
-`cadger doctor` says so in section 6 while it is left on. And check section 5 of this
-document: a machine that never powers itself off is what lets the suspend happen at all
-— the two are usually one bug wearing two costumes.
+
+The diagnostic reports it while it is left on. And check section 5 of this document: a
+machine that never powers itself off is what lets the suspend happen at all — the two
+are usually one bug wearing two costumes.
 
 ## Still stuck?
 
-`cadger doctor --fix` repairs what can be repaired safely (the GPU CDI spec,
-Wake-on-LAN, the permissions of the shared state files) and reports what it did. The
-repairs run through the privileged helper, so a fix is never a silent `sudo`. If you
-report a problem, attach the output of `cadger doctor --root` — it is the same
-diagnostic the maintainers will ask for.
+`POST /doctor/fix` repairs what can be repaired safely (the GPU CDI spec, the permissions
+of the shared state files) and reports what it did and what it skipped. If you report a
+problem, attach `GET /doctor`'s report — it is the same diagnostic the maintainers will
+ask for.

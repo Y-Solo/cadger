@@ -118,26 +118,27 @@ compromise, not a hardening, and it should be read that way:
      member restart **any** service on the machine; the rule deliberately refuses to.
      It does **not** grant group members a root shell, a passwordless sudo, or any
      action outside those two units. **Honest limit:** nothing exercises this grant
-     yet — `cadger restart` currently goes through `sudo cadger-admin restart`, which
-     polkit never sees — so it is present for a no-root restart to use later, and it
-     is **not known to work** as of this release. The rule file itself says the same.
-- **The privileged helper** is `/usr/local/libexec/cadger-admin`: **root-owned**,
-  installed **outside `PATH`** (`/usr/local/libexec` is for commands only `sudo`
-  should reach), and reachable **only** through `sudo`. It is **one file** with a
-  short, fixed list of verbs — `status`, `restart`, `doctor`, `uninstall` — each of
-  which is a privileged action the installer already performs once. Keeping it in a
-  single root-owned file is the point: the privileged surface is one script you can
-  read in a sitting, and a user-writable CLI would otherwise be a way to run
-  arbitrary code as whoever types `cadger` next.
+     yet — a restart goes through the supervisor's own marker, which polkit never
+     sees — so it is present for a no-root restart to use later, and it is **not
+     known to work** as of this release. The rule file itself says the same.
+- **There is no privileged helper, and no local CLI.** Both were removed: the API is
+  the whole surface, so the only program left in `/usr/local` is the uninstaller
+  (`/usr/local/libexec/cadger/uninstall.sh`, **root-owned**, reachable **only** through
+  `sudo`). A user-writable CLI would have been a way to run arbitrary code as whoever
+  typed `cadger` next, and a root-owned helper is a second privileged surface to read
+  and keep honest — removing the pair removes both, and the API already needs no
+  root for anything it does.
 - **Daily use needs no privileges.** Choosing a model, changing the engine setting,
   adjusting the idle timeout or the engine setting are edits to group-writable files
   (`models.conf`, `settings.conf`, `engine.env`) that the controller and supervisor
   read. The supervisor restarts the engine by itself when `models.conf` or `engine.env`
   changes, or when the controller raises its restart marker (`conf_snapshot`);
-  `settings.conf` is not watched that way — the controller re-reads it within seconds,
-  and a change of ENGINE takes a `cadger restart`.
-- **Uninstall** is `cadger uninstall`, which hands to the helper, or plainly
-  `sudo ./uninstall.sh`.
+  `settings.conf` is not watched that way — the controller re-reads it within
+  seconds, and a change of ENGINE takes `POST /config {"engine":"name"}` followed by
+  `POST /engine/restart`.
+- **Uninstall** is the one program in `/usr/local`:
+  `sudo /usr/local/libexec/cadger/uninstall.sh` (or `sudo ./uninstall.sh` from the
+  checkout). There is no helper to hand to.
 
 ## The "cut": handing the GPU back to a human
 
@@ -151,8 +152,10 @@ this with the smallest possible surface: a **plain file**, `<state>/stop` (i.e.
 - When nobody is at the keyboard again, the controller **removes** the file (only
   after a couple of polls, so a fast logout/login does not flap the GPU), and the
   supervisor **starts** the engine again. No reboot.
-- A second flag, `<state>/try`, is set only while a `cadger try` instance holds the
-  GPU; either flag makes the supervisor stop the engine.
+- A second flag, `<state>/try`, is raised while a caller holds the engine
+  (`POST /engine/hold {"on":true}`). The supervisor parks on the **stop** flag alone,
+  so a hold is the opposite of a stop: it is what lets the engine *start* while a human
+  is present, and the watch loop drops it at logout.
 
 **Why this is a good surface.** There is no socket, no container API and no
 `podman.socket` involved: the lever is a file the supervisor can see on a read-only
@@ -176,7 +179,7 @@ the engine fetches, or a different engine image the supervisor starts. The servi
 account `llm` runs that code.
 
 This is **the model, not an oversight**. The whole point of cadger is that choosing a
-model, or sweeping an engine setting with `cadger try`, needs no root — and a local
+model, or sweeping an engine setting over the API, needs no root — and a local
 LLM that *loads* a model is a local process that *runs* an engine. Anyone who can pick
 the model can pick what the engine reads. The trust boundary is therefore:
 

@@ -5,11 +5,11 @@
 # KEY=VALUE lines. Nothing about an engine is hard-coded in the code, so adding
 # an engine means dropping a file — no code change, no new system file, nothing
 # in /usr. The CLI and the supervisor read the SAME descriptor format, which is
-# why a new engine works in the background session, and 'cadger try' serves that same one.
+# why a new engine works in the background session, and a hold serves that same one.
 #
 # Two readers exist on purpose: this file (bash, for the human and the CLI) and the
 # supervisor's own lib/conf.sh + lib/render.sh (POSIX sh, inside the container). They must
-# agree on the key names — that is the only coupling, and it is checked by 'cadger doctor'.
+# agree on the key names — that is the only coupling, and it is checked by GET /doctor.
 # =============================================================================
 # shellcheck shell=bash
 
@@ -20,9 +20,9 @@
 engine_conf() { printf '%s/%s.conf' "${CADGER_DESCRIPTORS_DIR:-$CADGER_ENGINES_DIR}" "$1"; }
 
 # The engine in force, or the shipped default when settings.conf names none. This was
-# written out eight times across the CLI, several of them in a different spelling - and one
-# reading of the rule is what keeps `cadger status`, `cadger args` and the agent prompt from
-# ever disagreeing about which engine is active.
+# written out eight times across the code, several of them in a different spelling - and one
+# reading of the rule is what keeps `GET /health`, `POST /engine/env` and the container
+# environment from ever disagreeing about which engine is active.
 active_engine() {
     local e; e="$(kv_get "$CADGER_SETTINGS_CONF" ENGINE)"; printf '%s' "${e:-llamacpp}"
 }
@@ -34,7 +34,7 @@ engine_required() {
     # whether a FILE is readable, so a name carrying '/' escaped the engines directory
     # ($ENGINES_DIR/../evil.conf read as a descriptor) and then landed in settings.conf.
     # POST /config already refuses any engine name with a '/': the CLI, the installer and
-    # 'cadger try' now refuse the same set, through this one function, so a name that
+    # a hold now refuse the same set, through this one function, so a name that
     # reaches the runtime is always one the API can serve.
     valid_slug "$1" || cadger_die \
         "invalid engine name: $1 (letters, digits, . _ + - only; no '/')"

@@ -36,7 +36,7 @@ user_sets() {
 # read_user_env — export engine.env, after checking every key.
 #
 # FIX (removed-key leak): every key we exported last time is unset FIRST, then
-# the file is parsed afresh. Without this, `cadger arg -KEY` removed the line but
+# the file is parsed afresh. Without this, `{"unset":["KEY"]}` removed the line but
 # left KEY exported in this shell, and the engine started after that change still
 # saw it. Unsetting up front (rather than diffing) is what makes the removal
 # take effect on the very next start.

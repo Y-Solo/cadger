@@ -51,11 +51,10 @@ test file run by hand against a stale `dist/` passes and lies about it.
 config/      shipped config files (cadger.env, settings.conf, models.conf, engine.env)
 engines/     one descriptor per engine (engines/<name>.conf) + a small extra Containerfile
 polkit/      the single privilege grant (50-cadger.rules)
-systemd/     Quadlet templates (cadger-*.container.in)
+systemd/     Quadlet templates (cadger-*.container.in) + the provisioning unit pair
 src/
   shell/       shared bash libraries: log, paths, fs, engine, api, ui, priv, checks
-  cli/         one file per command (cmd_*.sh) + main.sh + MANIFEST
-  admin/       the privileged helper (cadger-admin)
+  provision/   the host-side worker that carries out an API request + MANIFEST
   installer/   the install steps, one file per phase + MANIFEST
   supervisor/  POSIX sh supervisor, one file per concern + MANIFEST
   controller/  the Python package (ctrl/), its Containerfile and its tests
@@ -70,21 +69,24 @@ Makefile
 that each file has a single job, and the code that ships is a **single assembled
 file** built from them by `tools/assemble.sh` following a `MANIFEST`:
 
-- `src/shell/*.sh` defines the shared libraries; `src/cli/cmd_*.sh` is one command
-  each; `src/cli/main.sh` is the dispatch and must stay **last**, because it is the
-  only part that runs. A truncated CLI, therefore, does nothing at all.
+- `src/shell/*.sh` defines the shared libraries; `src/provision/main.sh` is the part
+  that RUNS and must stay **last** in `src/provision/MANIFEST`, because the parts before
+  it only define functions. A truncated worker, therefore, does nothing at all.
 - The supervisor is **strict POSIX sh**, split under `src/supervisor/lib/`, because
   it runs on an arbitrary engine image that may have neither bash nor python.
-- Adding a command means adding a `cmd_*.sh` and a line in `src/cli/MANIFEST` — not
-  editing a giant file. If you find yourself wanting a 500-line file, that is the
-  signal you have two concerns.
+- Adding an endpoint means a handler in `src/controller/ctrl/api.py` plus its line in
+  `_ROUTES` — and, when it needs the HOST (podman, the store, the diagnostic), an
+  action in `src/provision/main.sh` with a line in `src/provision/MANIFEST`. The
+  controller never runs the host: it leaves a request file. If you find yourself wanting
+  a 500-line file, that is the signal you have two concerns.
 
 ## Adding an engine
 
 **The gesture.** Drop a file, `engines/<name>.conf`, and you have added an engine —
-both to the background session and to `cadger try`. No code change, nothing in
-`/usr`, no new host file. The descriptor is a flat `KEY=VALUE` file read by the CLI
-and the supervisor; `cadger doctor` checks it. Start by copying
+both to the background session and to the API. No code change, nothing in `/usr`, no
+new host file. The descriptor is a flat `KEY=VALUE` file read by the supervisor, the
+provisioner and the installer; `GET /engines` lists it and `GET /doctor` checks it.
+Start by copying
 `engines/llamacpp.conf` (a registry image) or `engines/polystrata.conf` (built from
 source).
 
@@ -96,7 +98,7 @@ source).
 
 ### The keys
 
-**Identity** (shown in the menus and `cadger engines`):
+**Identity** (shown in `GET /engines`):
 `NAME`, `TITLE`, `GIST`, `HOMEPAGE`.
 
 **Registry image** (when the engine ships one):
@@ -115,8 +117,8 @@ source).
   `BUILD_PACKAGES` (extra packages added in a small second build on top).
 
 **What starts the server:**
-- `CMD` — a **shell line**, not an exec array; the supervisor and `cadger try` run it
-  through `/bin/sh`. It is where a placeholder like `{context}` reaches the command
+- `CMD` — a **shell line**, not an exec array; the supervisor runs it through
+  `/bin/sh`. It is where a placeholder like `{context}` reaches the command
   itself.
 - `WORKDIR` — where `CMD` runs (optional).
 
@@ -145,7 +147,7 @@ source).
 ### Placeholders
 
 The renderers fill `{name}` tokens in `CMD` and the environment. The set
-`cadger doctor` recognises is: `{ref}`, `{family}`, `{model}`, `{name}`, `{path}`,
+`GET /doctor` recognises is: `{ref}`, `{family}`, `{model}`, `{name}`, `{path}`,
 `{context}`, `{kv}`, `{vision}`, `{store}`, `{port}`, `{gguf}`, `{engine_ref}`,
 `{commit}`, `{flavor}`, `{cuda_arch}`. A placeholder the renderer does not know is a
 `doctor` failure — if you add one, teach the renderer in `src/shell/engine.sh` (CLI)

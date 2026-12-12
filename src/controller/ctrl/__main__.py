@@ -28,7 +28,7 @@ def main(argv=None):
         return 2
 
     ctx = Context(cfg)
-    # Fresh boot: a stale /ctrl/try (crashed 'cadger try') would hold the GPU
+    # Fresh boot: a stale /ctrl/try (a crashed hold) would hold the GPU
     # forever. Both flags start cleared.
     ctx.state.clear_all()
 

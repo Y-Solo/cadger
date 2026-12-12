@@ -140,7 +140,7 @@ model_ready() {
 
 # no_model_words — the one sentence a machine in that state says, wherever it says it.
 no_model_words() {
-    printf '%s' "nothing to serve: models.conf names no model (an install that downloaded none, on an engine with no default). Pick one - 'cadger pull <model>', POST /models/select - and this starts within seconds."
+    printf '%s' "nothing to serve: models.conf names no model (an install that downloaded none, on an engine with no default). Pick one - POST /models/select, POST /models/select - and this starts within seconds."
 }
 
 # conf_snapshot — the fingerprint the main loop watches for a restart. Only the
@@ -149,7 +149,7 @@ no_model_words() {
 # raised when a caller edits the engine's flags - which live in a file the engine
 # rewrites, so it cannot be watched itself). settings.conf is NOT watched here: the
 # CONTROLLER re-reads it within seconds, but swapping the engine this supervisor holds
-# takes a 'cadger restart' - a plain edit of ENGINE in settings.conf does not recreate
+# takes a POST /engine/restart - a plain edit of ENGINE in settings.conf does not recreate
 # the unit, it waits for the next start (the CLI says so when it writes it).
 conf_snapshot() {
     { cat "$CADGER_MODELS_CONF" 2>/dev/null

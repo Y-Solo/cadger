@@ -85,8 +85,8 @@ installer_build_images() {
 
     # The LLM image wraps the engine image with cadger's supervisor. The engine
     # image's own entrypoint is bypassed on purpose: cadger starts the command the
-    # DESCRIPTOR names, so the same engine works in the background and in
-    # 'cadger try'.
+    # DESCRIPTOR names, so the same engine works in the background session and on
+    # request (POST /engine/hold).
     ui_spin "wrapping the engine image with the supervisor" \
         run_as_llm podman build --build-arg "ENGINE_IMAGE=$ENGINE_REF" \
             -t "$CADGER_LLM_IMAGE" "$CADGER_BUILD_DIR/supervisor"
@@ -194,7 +194,7 @@ installer_build_engine_from_source() {
                 -t "localhost/engine-$ENGINE:latest" "$extra"
     fi
 
-    # Record what was built: 'cadger engines' shows it, and the runtime fetches
+    # Record what was built: GET /engines shows it, and the runtime fetches
     # the matching sources.
     if [ "${DRY_RUN:-0}" = 0 ]; then
         local rec; rec="$(mktemp)"

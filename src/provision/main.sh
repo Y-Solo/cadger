@@ -66,6 +66,26 @@ provision_engines_update() {
     fi
 }
 
+# The diagnostic, on demand: the SAME checks the installer runs (src/shell/checks.sh)
+# and the same repairs (src/shell/doctor.sh), so an answer read through the API cannot
+# disagree with what the installer did. The full text is kept beside the result.
+provision_doctor() {   # provision_doctor ACTION
+    local action="$1" dir report
+    dir="$(provision_dir)"
+    report="$dir/doctor.txt"
+    DRY_RUN=0
+    {
+        printf 'doctor - %s\n\n' "$(uname -sr)"
+        doctor_run_all
+        doctor_summary
+    } > "$report" 2>&1 || true
+    if [ "$action" = "doctor-fix" ]; then
+        { printf '\n== repairs ==\n'; doctor_fix; } >> "$report" 2>&1 || true
+    fi
+    chmod 0664 "$report" 2>/dev/null || true
+    provision_result "$action" true "report written"
+}
+
 provision_main() {
     local request action
     request="$(provision_dir)/request"
@@ -73,6 +93,8 @@ provision_main() {
     [ -n "$action" ] || return 0
     case "$action" in
         engines-update) provision_engines_update ;;
+        doctor)         provision_doctor doctor ;;
+        doctor-fix)     provision_doctor doctor-fix ;;
         *) provision_result "$action" false "unknown action" ;;
     esac
     rm -f "$request" 2>/dev/null || true

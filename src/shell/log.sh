@@ -23,7 +23,7 @@ else
     C_STEP=; C_OK=; C_WARN=; C_ERR=; C_DIM=; C_OFF=
 fi
 
-# Machine-readable output is a first-class use case ('cadger status', scripts,
+# Machine-readable output is a first-class use case (GET /health, scripts,
 # the remote agent): LC_ALL=C keeps sizes as "9.0M" and not "9,0M".
 export LC_ALL=C
 

@@ -10,8 +10,8 @@ and empty. **Nothing is ever installed into the distribution's `/usr`.**
 <p align="center"><img src="docs/img/cycle.svg" width="100%" alt="Three states: off (no human, no request), serving (the LLM answers over your LAN), yours (the GPU is back the second you log in) — and back to off."></p>
 
 **Jump to:** [The idea](#the-idea) · [How it works](#how-it-works) · [Install](#install) ·
-[Meet your agent](#meet-your-agent) · [Engines](#engines) · [Models](#models) ·
-[Commands](#the-commands-you-will-actually-use) · [Security](#security-in-one-breath) ·
+[Connect your agent](#connect-your-agent) · [Engines](#engines) · [Models](#models) ·
+[Driving it](#driving-it) · [Security](#security-in-one-breath) ·
 [Footprint](#what-it-touches-on-your-machine) · [Tuning from an AI](#tuning-this-machine-from-an-ai)
 
 ## The idea
@@ -31,10 +31,16 @@ noticing.
 
 A local model only makes sense if running it does not mean burning power for nothing.
 
+**And it is installed once, then driven entirely from elsewhere.** There is no command
+to learn on this machine: after `sudo ./install.sh` it prints its address, its MAC and
+an API token, and everything from then on — the model, the engine, an engine update, a
+diagnostic — happens through that API, from the agent you already run on your always-on
+box. Nothing is left on this PC for a human to type.
+
 ## How it works
 
-Two **rootless containers** under one unprivileged service account (`llm`), and one
-shared directory they both see.
+Two **rootless containers** under one unprivileged service account (`llm`), one shared
+directory they both see, and one small host-side worker.
 
 - **The engine** (`cadger-llm`) holds the model, and is the sealed half: no home
   mounted, **no access to the system bus**, `DropCapability=ALL`, `NoNewPrivileges`,
@@ -45,6 +51,12 @@ shared directory they both see.
   streaming requests to the engine, and powers the machine off when it should. It is
   the one wired to the system bus, because reading sessions and powering off is what
   that requires.
+- **The provisioner** (`cadger-provision`) is the host side of anything that needs
+  `podman` — pulling an engine image, running the diagnostic. It is not a service
+  anybody starts by hand: a systemd **path unit** watches for a request file, and a
+  **oneshot** unit runs the work as the service account. **systemd is the queue**; cadger
+  adds no daemon of its own. The controller cannot build anything (its container holds no
+  runtime and mounts no home), so it leaves a note and the machine carries it out.
 - **The shared directory** (`/var/lib/cadger`, seen as `/ctrl`) is the entire coupling:
   plain files naming the model and the settings, plus two flags. The controller writes;
   the engine sees it read-only.
@@ -75,19 +87,21 @@ From the latest release tarball — a sealed snapshot, not a moving branch:
 curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/cadger.tar.gz | tar xz && cd cadger && sudo ./install.sh
 ```
 
-The installer explains each step, checks your hardware, and hands you a ready-to-paste
-setup prompt for the agent on your always-on machine. It **asks three questions**,
-because the person at the keyboard is the one who can answer them:
+**This is the only thing you ever run on this machine.** It explains each step, checks
+your hardware, and — at the end — prints the three values your agent needs: the API
+address, the Wake-on-LAN MAC, and a freshly generated **API token**.
+
+It **asks three questions**, because the person at the keyboard is the one who can
+answer them:
 
 1. **Which engine** the background session should run (`llamacpp` by default).
 2. **After how many idle seconds** the PC should power itself off (`0` = never).
 3. **Which models to fetch now.** The installed engines declare what they can offer and
    you tick what you want — a model split across several files is taken whole or not at
    all. **Tick nothing and you are not stuck**: the install finishes, the machine says
-   it has no model, and `cadger pull` gets you one whenever you feel like it.
+   it has no model, and you pick one later through the API.
 
-The first two can be changed later without root, and models can be swapped at any time
-with `cadger pull` / `cadger fetch`. For unattended installs, answer up front:
+For unattended installs, answer up front:
 
 ```
 sudo ./install.sh [options]
@@ -113,29 +127,58 @@ nothing. `--yes` answers everything with its default and never blocks, and its d
 for models is **none**: an unattended install must not decide to move tens of gigabytes
 on your behalf. Add `--download-model` when you mean it.
 
-## Meet your agent
+## Connect your agent
 
-CADGER never calls out and never performs a handshake. Instead it prints a **complete
-setup prompt** for whatever agent you run elsewhere on the LAN — a Hermes Agent on your
-always-on box, or any OpenAI-compatible client. Paste it in and the agent configures
-itself: the address, the MAC for Wake-on-LAN, the endpoints, and the habits that keep
-the machine asleep when it should be.
+CADGER never calls out and never performs a handshake. What it does instead is print,
+once, the three values an agent on your always-on box needs:
 
-The short version of the API:
+```
+    URL   : http://<this machine>:<port>
+    Token : <32 random bytes, printed at install>
+    MAC   : <for the Wake-on-LAN packet>
+```
+
+**Every route sits behind that token.** A request without `Authorization: Bearer
+<token>` is `401`, answered **before any routing** — so a device that is not yours learns
+nothing, not even which routes exist. The token is generated once and **kept across
+re-installs** (a rotation would silently lock your agent out); it lives 0600 in
+`/home/llm/.config/cadger/cadger.env`, and it is the one credential of this API.
+
+### With Hermes, in one folder
+
+The `hermes-plugin/cadger/` folder is a complete control panel: eight agent tools, a
+desktop pane beside the chat, and a backend that holds the token. It gives you, out of
+the box:
+
+- a **status line** — free, busy, or asleep;
+- the **models** the machine holds, and a way to select one;
+- the **engines** it can run, with an **Update engines** button;
+- the machine's own settings, a **hold**, and a **Wake** button.
+
+Install and configure it as its README describes. With any other
+OpenAI-compatible client, the same thing is one base URL (`http://<machine>:<port>/v1`)
+and the token.
+
+The full API:
 
 | Endpoint | What it's for |
 |---|---|
 | `GET /health` | liveness only — never rearm the idle timer, and read availability off the `X-LLM-State` header (`free`/`busy`), not off `ok`. Don't poll it in a loop. |
 | `GET /version` | which build this is — one key, answered without the engine, so it names the deployment while parked. |
 | `GET /models` | what this PC serves (`active`), what the store holds (`available`), and what it once knew (`known`). Offer the first two. |
-| `POST /models/select` | switch model — and set the context window (`context`) and the cache format (`kv`) in the same breath |
+| `POST /models/select` | switch model — and set the context window (`context`), the cache format (`kv`) and whether it reads images (`vision`) in the same breath |
 | `POST /config` | cadger's own two: the idle timeout, and which engine to run |
 | `/v1/*` | the OpenAI-compatible API, streamed. A request here keeps the machine awake for as long as it is being served. |
 | `GET /host` | the machine: CPU, RAM, load, disk, and the GPU with its VRAM and driver |
 | `GET /engine` | the engine itself: its descriptor, the tuning in force, your options, and the tail of its log |
 | `GET /engine/flags` · `POST /engine/flags` · `/engine/env` | every knob the engine takes — its own launch options, the catalogue of names it accepts, and its environment |
 | `POST /engine/restart` | **changes state** — restart the engine now, through the supervisor. A no-op that says so while a human holds the GPU (parked). No body. |
+| `POST /engine/hold` | **changes state** — `{"on":true}` asks this machine's engine to serve even while you are at the keyboard; `{"on":false}` lets it park again |
 | `/engine/settings` | the engine's own settings, relayed — sampling, and the **names it answers to** |
+| `GET /engines` | the engines this machine can run, and which one is active |
+| `POST /engines/update` | **changes state** — ask the machine to refresh its engine images. `202` at once; `GET /provision` reports the outcome |
+| `GET /provision` | what that request is doing, and how the last one ended |
+| `GET /doctor` · `POST /doctor` · `POST /doctor/fix` | the diagnostic: read the last report, run a fresh one, or ask for the repairs |
 | `X-LLM-State` header | `free` (serve away), `busy` (a human has the GPU — back off) |
 
 The fine print — the traps, the three lists of `/models`, what `busy` means for a retry,
@@ -153,38 +196,43 @@ shell line the supervisor runs, and **`HELP_CMD`** is how to ask that engine for
 option list — the supervisor captures the answer at start and the API serves it as
 `GET /engine/flags` → `accepted`, so a caller can validate an option name *before* writing
 it. It is declared rather than guessed on purpose, because a `CMD` is a shell line: one that
-ignored an appended `--help` would start the engine instead of describing it. The answer is
-kept in the engine's **store** (`STORE`), which is the one folder both containers write —
-the engine's container mounts the control directory read-only, a property worth keeping. Nothing about engines is hard-coded, so adding
-one — Ollama, say — is dropping a file. The CLI and the supervisor read the same
-descriptor, so an engine works in the background session, and `cadger try` serves that same
-engine on request.
+ignored an appended `--help` would start the engine instead of describing it. Nothing about
+engines is hard-coded, so adding one — Ollama, say — is dropping a file. The supervisor and
+the provisioner read the same descriptor.
 
 Two ship:
 
 | Engine | What it is | Where the image comes from |
 |---|---|---|
 | **llamacpp** | llama.cpp's server — any GGUF, Hugging Face or a file | a registry, **digest-pinned**, variant chosen from your GPU |
-| **polystrata** | the PolyStrata fork (Qwen, Gemma, Inkling and friends, on its own engine) | **built on your machine** from a pinned ref (CUDA) |
+| **polystrata** | the PolyStrata fork (Qwen, Gemma, Inkling and friends, on its own engine) | a registry image **built by CI and published to GHCR**, or **built on your machine** from a pinned ref (CUDA) |
 
 The installer resolves the image for your GPU: a driver ≥ 580 gets the `cuda13` llama.cpp
 flavour, older gets `cuda`, and an AMD or Intel host degrades to its own vendor's flavour
-rather than somebody else's. `polystrata` has no prebuilt image, so it is compiled inside
-the image from a pinned commit — a one-time build of about 25 minutes on a desktop.
+rather than somebody else's. `polystrata` has no prebuilt image upstream, so it is compiled
+inside the image from a pinned commit — a one-time build of about 25 minutes on a desktop.
+**The `.github/workflows/images.yml` workflow exists to take that off your machine**: it
+builds the source engine on a runner and publishes it to GHCR, digest-pinned, so an install
+only *pulls*. A bad build simply never gets adopted — the descriptor keeps pointing at the
+last good digest.
 
 ```bash
-cadger engines                 # what is installed, and what each one is
-cadger engine                  # the engine the background session uses
-cadger engine <name>           # switch it (apply with: cadger restart)
+# The engines this machine can run, and which one is active
+curl -H "Authorization: Bearer $TOKEN" http://$CADGER:8090/engines
+
+# Ask it to refresh its engine images (the machine pulls them; this returns at once)
+curl -X POST -H "Authorization: Bearer $TOKEN" http://$CADGER:8090/engines/update
+
+# ...and watch it
+curl -H "Authorization: Bearer $TOKEN" http://$CADGER:8090/provision
 ```
 
-Anything the engine itself takes goes in one more plain file, with no root, applied
-within seconds:
+Anything the engine itself takes goes in one more plain file, applied within seconds, with
+no root:
 
 ```bash
-cadger args                    # what the engine receives, plus your extras
-cadger arg KEY=VALUE           # add or replace one setting
-cadger arg -KEY                # remove one
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"set":{"LLAMA_ARG_CTX_SIZE":"32768"}}' http://$CADGER:8090/engine/env
 ```
 
 The names are the engine's own — `LLAMA_ARG_*` for llama.cpp; `CONTEXT`, `KV`, `VISION`,
@@ -199,134 +247,59 @@ suggests, which was measured on Windows.
 
 ## Models
 
-Model management needs **no root**: the store lives in the group-writable state
-directory, so a member of the `cadger` group can add, list and delete models.
+A model is one opaque reference string the active engine interprets: `family/size` for a
+catalogue engine, `repo[:quant]` for Hugging Face, or `file:<name.gguf>` for something
+already in the store. You set it through the API, and the engine downloads at its next
+start — no root, no reboot, a few seconds.
 
 ```bash
-cadger pull <model>            # download and switch (e.g. cadger pull qwen36/UD-Q3_K_M)
-cadger current                 # the active engine + model
-cadger ls                      # what is on disk, with sizes
-cadger rm <name|ref>           # delete a stored model, or forget a catalogue reference
-cadger vision                  # can this model read images: is the reader here, is it on
-cadger vision on               # fetch that reader and switch it on ('off' keeps the file)
+# what it holds, and what it serves
+curl -H "Authorization: Bearer $TOKEN" http://$CADGER:8090/models
+
+# switch model, and ask for a window and a cache format in the same breath
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"family":"file","model":"Qwen3.6-35B-A3B-UD-IQ4_XS.gguf","context":"128k","kv":"q8_0"}' \
+  http://$CADGER:8090/models/select
 ```
 
-The reference is read by the active engine: `family/size` (e.g. `qwen36/UD-Q3_K_M`) for a
-catalogue engine, `repo[:quant]` (e.g. `ggml-org/Qwen3-0.6B-GGUF:Q8_0`) for Hugging Face,
-or `file:<file.gguf>` for a file already in the shared folder. The switch takes effect
-without a reboot.
+A `"context"` the machine cannot serve is refused rather than accepted: cadger presets
+**nothing**, so an empty `active.context` in `GET /models` is the honest answer — that value
+is the engine's choice, not cadger's.
 
 ### Reading images
 
 A model that reads pictures needs a **second file** — the picture reader — loaded *beside*
-it, and the engine looks for it under **its own name** in the shared folder: told to use
+it, and the engine looks for it under **its own name** in the shared store: told to use
 images and unable to find that file, it refuses to start, once a second, which is what
-"vision will not turn on" looks like from outside. `cadger vision` answers all three
-questions: whether this model reads images at all, whether the reader is in the store, and
-whether the engine is actually told to use it. `cadger vision on` fetches the reader the
-engine expects — the descriptor names it, and the hash is the file's content — and switches
-it on; `off` stops using it and keeps the file. The install asks the same question once,
-when the model you ticked can read images.
-
-Which reader, when a repository offers several? For Qwen4 there are three
-(`mmproj-BF16.gguf`, `mmproj-F16.gguf`, `mmproj-F32.gguf`), and **BF16 is the one to use**:
+"vision will not turn on" looks like from outside. Ask for `"vision":"yes"` in
+`POST /models/select`, and `GET /models` tells you whether the reader is there; the name is
+the descriptor's, never cadger's to choose. Which reader, when a repository offers several?
+For Qwen4 there are three (`mmproj-BF16`, `-F16`, `-F32`), and **BF16 is the one to use**:
 every reader is dequantized to bf16 as it loads, so F32 is the same picture at twice the
-download and F16 loses only its subnormals. It is also the name the shipped descriptor
-pins — which matters more than it sounds, because the engine demands exactly that file
-name and ignores anything else.
+download and F16 loses only its subnormals. The install asks the same question once, when
+the model you ticked can read images.
 
-### When a download crawls
+## Driving it
 
-One connection to a distant CDN is often throttled to something spiteful. `cadger fetch`
-pulls a `.gguf` **in parallel** into the folder every GGUF engine shares, so the engine
-later loads a local file and never touches the network at startup:
+There is no CLI. The whole surface is the API above, and the Hermes plugin is a thin,
+pleasant front for it:
 
-```bash
-cadger fetch <repo>[:quant]              # e.g. cadger fetch Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q8_0
-cadger fetch <repo>[:quant] --parts 8    # ask for more connections
-cadger try --engine llamacpp file:<file.gguf>
-```
+| You want to… | From Hermes |
+|---|---|
+| see whether the box is up, asleep, or busy | the pane's status line (`GET /health` + `/config`) |
+| pick a model | the model list, or `POST /models/select` |
+| **update the engines** | the **Update engines** button (`POST /engines/update`) |
+| change the idle timeout or the engine | `POST /config` |
+| make it serve while you are at the keyboard | `POST /engine/hold` |
+| wake a sleeping PC | the **Wake** button or `cadger_wake` — a Wake-on-LAN magic packet |
+| check the installation | `GET /doctor`, and `POST /doctor/fix` for the repairs |
 
-Three properties matter, because a download that is 99% right is a corrupted model that
-fails much later:
-
-- **Resumable** — an interrupted fetch keeps every byte it has. Run it again; it carries on.
-- **Never duplicated** — each attempt is verified before it is appended, so a transient
-  failure plus a retry cannot write the same range twice.
-- **Verified, or it says it could not be** — the file is checked against the sha256 the
-  source publishes, or against the one you pass with `--sha256`. That hash is the file's
-  *content*, the same on every source, which is exactly what makes a fast mirror safe:
-  one serving different bytes fails verification instead of quietly poisoning the store.
-
-When the plain route is slow, point it somewhere else — the URL form takes any source:
-
-```bash
-CADGER_HF_HOST=https://hf-mirror.com cadger fetch <repo>[:quant]   # a Hugging Face mirror
-cadger fetch --url https://modelscope.cn/models/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/master/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf \
-             --name Qwen3.6-35B-A3B-UD-IQ4_XS.gguf --sha256 649d7508507b84638732c4f52c24c8b15843c6dca2f3ff793ae07c14a67ebbb3
-```
-
-### Trying things before you commit
-
-`cadger try` asks **this machine's own engine** to serve — the one the background service
-runs, on the store it already has, with the model and settings it already holds. There is no
-second engine and nothing is copied: a test instance that duplicated the command line, the
-workdir and the image only ever reproduced what the service does, and then competed with it
-for the same GPU.
-
-What `try` adds is the one thing the other routes cannot arrange: whether the engine may run
-while you are at the keyboard. It asks **through the API**, and the supervisor — which parks
-the engine when a human is here — parks on the `stop` flag alone, so a request wins:
-
-```bash
-cadger try                       # ask it to serve now, even while you are logged in
-cadger try --stop                # let it park again when a human is here
-cadger try --env CONTEXT=64k     # change a setting first (through POST /engine/env)
-cadger try --engine llamacpp     # another engine this machine has installed
-```
-
-It prints the endpoint to use — `http://127.0.0.1:8081/v1`, OpenAI-compatible, and a LAN
-needs no key. A setting given with `--env` **stays** until it is changed back, because it is
-written where the service reads it: this is the machine's engine, not a copy of it. To try a
-model you fetched, select it as you always would and ask again:
-
-```bash
-cadger pull file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf
-cadger try
-```
-
-The request ends when you stop it, when the engine is restarted, or when the session you
-asked from is gone — a hold with nobody behind it is dropped, so a flag left over can never
-hold the engine up for nobody.
-
-## The commands you will actually use
-
-```bash
-cadger status                  # controller health + models (JSON)
-cadger config                  # the runtime settings (engine, idle timeout, port)
-cadger set idle <seconds>      # power off after N seconds idle (0 = never)
-cadger set context <tokens>    # the context window the engine is asked for (e.g. 128k)
-cadger set engine <name>       # the engine the background session uses
-cadger doctor                  # check the whole installation
-cadger prompt                  # print the setup task for the agent that will use this PC
-cadger logs                    # follow the engine + controller log
-cadger restart                 # restart the engine and the controller (needs root)
-```
-
-`cadger doctor` walks the entire installation — account, groups, files, state,
-descriptors, settings, GPU, Wake-on-LAN, the API, the flags, disk, services, recent
-errors — and says what it found in plain words.
-
-- `cadger doctor --root` also runs the checks that need root (service state, podman storage).
-- `cadger doctor --fix` repairs what is safe to repair: refresh the GPU's CDI
-  specification, re-apply Wake-on-LAN, restore the group-writable permissions of the
-  shared state. A repair that needs root re-executes through the one privileged helper,
-  so a fix is never a silent `sudo`.
-
-`cadger prompt` reprints the setup task for your agent — the same text the installer
-shows, with this machine's address, MAC, endpoints, the model it holds and its idle
-timeout. Worth having as a command, because the moment you need it again is rarely the
-moment you installed: it is after reinstalling the *other* machine.
+The diagnostic runs the **same checks the installer runs** (one implementation, in the
+provisioner), so what it reports cannot disagree with what the install did: the service
+account, the files, the state, the descriptors, the settings, the GPU and its CDI
+specification, Wake-on-LAN, the API, the flags, the disk, the units. It repairs what can
+be repaired **without root** — the CDI spec a driver update invalidates, the state files'
+modes — and says plainly which repairs were skipped and why.
 
 ## Staying healthy across OS updates
 
@@ -337,22 +310,22 @@ quietly rots. CADGER is built so it does not.
 
 - **Nothing of the distribution is touched.** No package in `/usr`, no `rpm-ostree`
   change, no vendor file edited. Everything CADGER owns lives in one state directory, the
-  service account's home, and three programs in `/usr/local` — which on Fedora Atomic is
+  service account's home, and **one** program in `/usr/local` — which on Fedora Atomic is
   a symlink into `/var`, and therefore survives OS updates.
 - **Images are pinned.** The controller builds from a Fedora **release** tag, never
   `:latest`; registry engines are pinned by **digest**; the installer refuses a moving
-  tag. `polystrata` is built from a resolved, recorded commit and fetches that same commit
-  at run time, so a tag that moves upstream cannot silently change what runs.
+  tag. A source-built engine is built from a resolved, recorded commit and fetches that
+  same commit at run time, so a tag that moves upstream cannot silently change what runs.
 - **The GPU specification is regenerated where it is safe.** The NVIDIA CDI spec is
-  written into the service account's own home, not `/etc`, and `doctor --fix` regenerates
-  it when the driver version changes. A driver update is the likeliest way an immutable OS
-  could break this, and the fix needs no root change to the host.
-- **The rules are declarative.** Two Quadlet `.container` files, one polkit rule, and the
-  Wake-on-LAN setting living in your **existing** NetworkManager profile. Nothing has to be
-  re-run by hand after an upgrade.
-- **The diagnostic is part of the product.** `cadger doctor` compares the driver the CDI
-  spec was built from against the driver running now, and tells you to refresh it before it
-  becomes a mysterious "device not found" at container start.
+  written into the service account's own home, not `/etc`, and `POST /doctor/fix`
+  regenerates it when the driver version changes. A driver update is the likeliest way an
+  immutable OS could break this, and the fix needs no root change to the host.
+- **The rules are declarative.** Two Quadlet `.container` files, a path/oneshot pair for
+  the provisioner, one polkit rule, and the Wake-on-LAN setting living in your **existing**
+  NetworkManager profile. Nothing has to be re-run by hand after an upgrade.
+- **The diagnostic is part of the product.** `GET /doctor` compares the driver the CDI
+  spec was built from against the driver running now, and tells you to refresh it before
+  it becomes a mysterious "device not found" at container start.
 
 Built and proven on **Fedora Atomic "Bluefin"** only. The design avoids the usual breakage
 points on purpose, but elsewhere it is *expected* to work, not *known* to. See
@@ -373,10 +346,13 @@ power-off — polkit.
 
 ## Security in one breath
 
-Only your LAN can reach it, and there is **no credential at all** — nothing to allowlist,
-no token to leak or rotate. That is deliberate: cadger assumes a network you trust and is
-never meant to be on the internet. Your network is the boundary. If you ever need it from
-outside, put it behind a VPN rather than inventing a secret.
+Only your LAN can reach it, and **one token guards it**. That is deliberate: cadger assumes
+a network you trust and is never meant to be on the internet — the token exists so that a
+device *on* your LAN which is not yours cannot drive your machine. It is generated at
+install, kept 0600, checked in constant time, and required on **every** route before any
+routing happens. There is no per-address allowlist: it was removed on purpose, because a
+client whose DHCP lease moved got refused, and from that client's side a refusal is
+indistinguishable from "still starting up".
 
 <p align="center"><img src="docs/img/isolation.svg" width="100%" alt="Your LAN reaches the controller, the only door; there is no path from the network to the sealed engine."></p>
 
@@ -384,10 +360,9 @@ The engine runs sealed — no system bus, `DropCapability=ALL`, `NoNewPrivileges
 read-only root filesystem, one writable volume — and its only view of the control
 directory is read-only. A human at the keyboard forces the GPU back with a plain flag
 file. Privilege is a single polkit rule granting the idle power-off (and, for a future
-no-root restart, CADGER's two units — a grant nothing exercises yet), plus one root-owned
-helper that is not on `PATH`.
+no-root restart, CADGER's two units — a grant nothing exercises yet).
 
-The full model — every grant, and how to verify a release — is in
+The full model — the token, every grant, and how to verify a release — is in
 [SECURITY.md](SECURITY.md).
 
 ## What it touches on your machine
@@ -396,13 +371,13 @@ Everything CADGER writes, so that "reversible" is a claim you can check against 
 
 | Path | Written by | Purpose | To remove |
 |---|---|---|---|
-| `/etc/polkit-1/rules.d/50-cadger.rules` | root | the only privilege grant (idle power-off + restarting CADGER's own units) | `sudo ./uninstall.sh` |
-| `/usr/local/bin/cadger` | root | the CLI | the uninstaller |
-| `/usr/local/libexec/cadger-admin` | root | the privileged helper (not on `PATH`) | the uninstaller |
-| `/usr/local/libexec/cadger/uninstall.sh` | root | the uninstaller | the uninstaller |
-| `/var/lib/cadger` | `llm:cadger`, mode 2770 | the state directory: `data/` (models), `gguf/`, `engines/`, and `models.conf`, `settings.conf`, `known.list`, `engine.env`, the flags, `gpu.driver` | `sudo ./uninstall.sh` (models included) |
-| `/home/llm/` | the installer | the service account. Owns nothing of yours: `~/.config/cadger/` (`cadger.env` 0600, build contexts) and `~/.config/cdi/nvidia.yaml` | `userdel -r`, by the uninstaller |
-| `/home/llm/.config/containers/systemd/cadger-*.container` | the installer | the two Quadlet units | `userdel -r`, by the uninstaller |
+| `/etc/polkit-1/rules.d/50-cadger.rules` | root | the only privilege grant (idle power-off + restarting CADGER's own units) | the uninstaller |
+| `/usr/local/libexec/cadger/uninstall.sh` | root | the uninstaller — the one program in `/usr/local` | the uninstaller |
+| `/var/lib/cadger` | `llm:cadger`, mode 2770 | the state directory: `data/` (models), `gguf/`, `engines/`, `provision/` (the queue and the last report), and `models.conf`, `settings.conf`, `known.list`, `engine.env`, the flags, `gpu.driver` | the uninstaller (models included) |
+| `/home/llm/.config/cadger/` | the installer | `cadger.env` 0600 (**the API token** and the container settings), the build contexts, and `provision.sh` — the host-side worker | `userdel -r`, by the uninstaller |
+| `/home/llm/.config/containers/systemd/cadger-*.container` | the installer | the two Quadlet units | the uninstaller |
+| `/home/llm/.config/systemd/user/cadger-provision.{service,path}` | the installer | the provisioning queue: a plain systemd user unit pair | the uninstaller |
+| `/home/llm/.config/cdi/nvidia.yaml` | the installer, `doctor --fix` | the GPU's CDI specification, in the account's own home rather than `/etc` | the uninstaller |
 | your **existing** NetworkManager profile | `nmcli`, in place | Wake-on-LAN (`802-3-ethernet.wake-on-lan magic`) — **no new file at all** | left alone on uninstall; revert with `nmcli connection modify <profile> 802-3-ethernet.wake-on-lan default` |
 | `/etc/systemd/network/50-cadger-wol.link` | root | Wake-on-LAN **fallback**, only if NetworkManager is absent or refused | the uninstaller, and only if it is the one CADGER wrote |
 
@@ -413,18 +388,19 @@ uninstaller. It never adds a subuid/subgid range; it warns if one is missing.
 ## Uninstall
 
 ```bash
-cadger uninstall                  # or: sudo ./uninstall.sh   from the checkout
+sudo /usr/local/libexec/cadger/uninstall.sh      # or: sudo ./uninstall.sh from the checkout
 ```
 
 It stops the services, removes the `llm` account and its home, the images, the state
-directory (models included), the polkit rule, the three programs in `/usr/local`, the
-Wake-on-LAN fallback and your group memberships. It does **not** touch the images in your
-own podman storage — the ones `cadger try` pulled are yours.
+directory (models included), the polkit rule, the uninstaller, the Wake-on-LAN fallback
+and your group memberships. It does **not** touch the images in your own podman storage,
+and it does not touch the Hermes side — the plugin is a folder and one line in that
+profile, removed where it lives.
 
 Coming back later? Keep the models:
 
 ```bash
-cadger uninstall --keep-data      # or: KEEP_DATA=1 sudo ./uninstall.sh
+KEEP_DATA=1 sudo ./uninstall.sh
 ```
 
 That backs them up first to `/home/<you>/cadger-models.bak`.

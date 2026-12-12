@@ -46,7 +46,7 @@ kv_set() {
     mv -f "$tmp" "$file"
 }
 
-# kv_unset FILE KEY — remove a key entirely (used by 'cadger arg -KEY').
+# kv_unset FILE KEY — remove a key entirely (POST /engine/env {"unset":[KEY]}).
 kv_unset() {
     local file="$1" key="$2" dir tmp
     [ -e "$file" ] || return 0

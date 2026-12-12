@@ -1,9 +1,9 @@
 # =============================================================================
 # src/shell/doctor.sh — the repairs that are safe to automate (framework + checks: checks.sh).
 #
-# 'cadger doctor'           read-only, run as the person who owns the machine
-# 'cadger doctor --root'    the same, plus what needs root (re-execs as admin)
-# 'cadger doctor --fix'     repair what CAN be repaired: refresh the GPU's CDI
+# GET /doctor           read-only, run as the person who owns the machine
+# (only the read-only pass: what needs root is reported as skipped)
+# POST /doctor/fix     repair what CAN be repaired: refresh the GPU's CDI
 #                           specification, re-apply Wake-on-LAN, restore file
 #                           permissions. Repairs that need root are re-executed
 #                           through the privileged helper, so a fix is never a
@@ -17,11 +17,13 @@
 
 doctor_usage() {
     cat <<'EOF'
-cadger doctor [--root] [--fix]
+The diagnostic: run by the provisioner for GET /doctor, with repairs for
+POST /doctor/fix.
 
-  --root    also run the checks that need root (service state, podman storage…)
-  --fix     repair what can be repaired: GPU CDI specification, Wake-on-LAN,
-            permissions of the shared state files
+  (no option)  the read-only pass, as a user
+  --fix        repair what can be repaired without root: the GPU CDI specification,
+               the permissions of the shared state files. Repairs that need root are
+               reported as skipped.
 EOF
 }
 
@@ -38,11 +40,19 @@ doctor_fix() {
         # "repairs" would be performed for real under a flag that promised otherwise.
         # So a dry run says what it WOULD hand over and stops here.
         if [ "${DRY_RUN:-0}" = 1 ]; then
-            log_info "[dry-run] would re-run the repairs through the helper (sudo cadger-admin doctor --fix)"
+            log_info "[dry-run] would re-run the repairs through the helper (POST /doctor/fix)"
             return 0
         fi
-        log_info "the repairs need root — re-running them through the helper"
-        exec_admin doctor --fix
+        # The privileged helper is gone from an API-only install; the repairs it carried
+        # need root, while the ones that do NOT (the CDI specification, the state files'
+        # modes) run right here. A repair skipped in silence is a machine that stays
+        # broken, so the skip is said out loud.
+        if [ -x "${CADGER_ADMIN_BIN:-}" ]; then
+            log_info "the repairs need root — re-running them through the helper"
+            exec_admin doctor --fix
+        else
+            log_warn "no privileged helper on this install: root-needing repairs are skipped (the CDI spec and the file modes are done here)"
+        fi
     fi
 
     # 1. GPU CDI. This is the one piece an OS update silently invalidates: the
@@ -127,7 +137,7 @@ doctor_fix() {
     if [ "$fixed" = 1 ]; then
         log_step "Restarting the services so the repairs take effect"
         run systemctl --user -M "$CADGER_LLM_USER@.host" restart "$CADGER_CONTROLLER_UNIT" "$CADGER_LLM_UNIT" || \
-            log_warn "restart failed — check: sudo cadger-admin status"
+            log_warn "restart failed — check: GET /doctor"
     else
         log_info "nothing needed a repair"
     fi
@@ -139,7 +149,7 @@ cmd_doctor() {
             --root)   DOCTOR_WANT_ROOT=1; shift ;;
             --fix)    DOCTOR_WANT_FIX=1; shift ;;
             -h|--help) doctor_usage; return 0 ;;
-            *) cadger_die "unknown option: $1 (see: cadger doctor --help)" ;;
+            *) cadger_die "unknown option: $1" ;;
         esac
     done
     if [ "${DOCTOR_WANT_FIX:-0}" = 1 ]; then
@@ -163,7 +173,7 @@ cmd_doctor() {
     # at a machine and reported what it saw. Its exit status is DATA here, so the trap goes
     # quiet for the duration: the summary below is the answer.
     trap - ERR
-    printf 'cadger doctor — %s%s\n' "$(uname -sr)" "$([ "$(id -u)" = 0 ] && echo ' (root)' || echo ' (as a user)')"
+    printf 'GET /doctor — %s%s\n' "$(uname -sr)" "$([ "$(id -u)" = 0 ] && echo ' (root)' || echo ' (as a user)')"
     doctor_run_all
     # A non-zero summary IS the answer here (problems were found), not a crash: handed
     # back through the shell's ERR trap it printed "cadger stopped at line N / Nothing is

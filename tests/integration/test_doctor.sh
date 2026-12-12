@@ -232,8 +232,14 @@ exec_admin() { printf 'REACHED_EXEC_ADMIN %s\n' "$*"; }   # the crossing, record
 out="$(DRY_RUN=1 doctor_fix 2>&1)"
 assert_not_contains "$out" 'REACHED_EXEC_ADMIN' "the helper is not reached under a dry run"
 assert_contains "$out" 'dry-run' "it says what it would have handed over instead"
-out="$(DRY_RUN=0 doctor_fix 2>&1)"
-assert_contains "$out" 'REACHED_EXEC_ADMIN' "without DRY_RUN it does hand over to the helper"
+# ...and only when there IS a helper. An API-only install has none: the repairs that
+# need root are skipped and SAID SO, rather than crossing to a command that is not there.
+helper="$T/cadger-admin"; printf '#!/bin/sh\nexit 0\n' > "$helper"; chmod +x "$helper"
+out="$(DRY_RUN=0 CADGER_ADMIN_BIN="$helper" doctor_fix 2>&1)"
+assert_contains "$out" 'REACHED_EXEC_ADMIN' "a helper that exists is handed over to"
+out="$(DRY_RUN=0 CADGER_ADMIN_BIN="$T/no-such-helper" doctor_fix 2>&1)"
+assert_not_contains "$out" 'REACHED_EXEC_ADMIN' "no helper: nothing to cross to"
+assert_contains "$out" 'skipped' "and the skip is said out loud"
 
 # --- 'recent' must be bounded, and must say what it is ------------------------------
 # The section asked journalctl for the last 200 lines with no time bound. On an idle machine

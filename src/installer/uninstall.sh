@@ -14,7 +14,7 @@
 #                                     /home/<caller>/cadger-models.bak
 #
 # It does NOT touch your own podman storage: the images you pulled for
-# 'cadger try' are yours (podman images / podman rmi).
+# a hold are yours (podman images / podman rmi).
 # =============================================================================
 set -uo pipefail
 
@@ -69,7 +69,7 @@ if [ -f "$STATE_DIR/created" ]; then
     CREATED_CALLER="$(sed -n 's/^caller=//p' "$STATE_DIR/created" 2>/dev/null | tail -1)"
 fi
 # The human whose memberships the installer granted. SUDO_USER is the usual answer, but
-# it is EMPTY (or 'root') when the caller reached us through `sudo cadger uninstall`: the
+# it is EMPTY (or 'root') when the caller reached us through `sudo the uninstaller`: the
 # CLI re-execs through sudo, which resets SUDO_USER. Without this fallback the per-user
 # step below never ran and the human stayed in 'systemd-journal' after an uninstall. The
 # installer now records WHO it added, so the revocation no longer depends on the caller's
@@ -88,7 +88,7 @@ if [ -n "$uid" ]; then
     systemctl --user -M "${LLM_USER}@.host" stop "$CONTROLLER_UNIT" "$LLM_UNIT" \
         cadger-provision.path cadger-provision.service 2>/dev/null || true
 fi
-# A 'cadger try' instance runs in the human's session, not the service account's.
+# A pre-refactor 'cadger try' instance ran in the human's session, not the account's.
 if [ "$CALLER" != root ]; then
     systemctl --user -M "${CALLER}@.host" stop cadger-try.service 2>/dev/null || true
 fi
@@ -191,7 +191,7 @@ if [ "$CALLER" != root ]; then
         gpasswd -d "$CALLER" "$GROUP" >/dev/null 2>&1 || true
         note "removed $CALLER from '$GROUP' (a membership cadger added)"
     fi
-    # The installer also added the caller to 'systemd-journal' (so 'cadger logs' needs
+    # The installer also added the caller to 'systemd-journal' (so journalctl needs
     # no sudo) - but ONLY when they were not already in it, and it records that. Undo
     # it only in that case: a membership the user already had is not ours to revoke.
     if [ "$ADDED_JOURNAL" = 1 ] && id -nG "$CALLER" 2>/dev/null | tr ' ' '\n' | grep -qx systemd-journal; then

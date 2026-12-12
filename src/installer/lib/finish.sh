@@ -36,7 +36,7 @@ installer_start_services() {
     # reading, so it is run once here rather than left for the user to discover.
     log_step "First diagnostic"
     DRY_RUN=0 doctor_run_all
-    doctor_summary || log_warn "the diagnostic above reported problems (details: cadger doctor)"
+    doctor_summary || log_warn "the diagnostic above reported problems (details: GET /doctor)"
 }
 installer_print_closing() {
     # What the model situation is, in one line the human can act on: downloaded and

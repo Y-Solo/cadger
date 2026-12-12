@@ -4,7 +4,7 @@
 # The API is how everything outside the machine talks to cadger: an
 # OpenAI-compatible endpoint on the LAN, plus the small control routes for status
 # and model selection. The CLI uses the same endpoints it documents, so a bug in
-# the documented interface shows up in `cadger status` rather than only in a
+# the documented interface shows up in `GET /health` rather than only in a
 # remote client.
 #
 # Everything here is curl, with a timeout on every call: a command that talks to

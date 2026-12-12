@@ -11,7 +11,7 @@
 # held — true while the GPU is wanted by someone else.
 held() {
     # ONLY the stop flag parks the engine. The other flag is its OPPOSITE: a caller asked for
-    # the engine ('cadger try'), so it keeps serving even while a human is here - and a
+    # the engine (a hold), so it keeps serving even while a human is here - and a
     # supervisor that treated a request as a stop would never serve on request at all.
     [ -e "$CADGER_STOP_FLAG" ]
 }

@@ -94,10 +94,10 @@ def refusal(key, value, desc):
     if key in _NEVER or key.startswith(_NEVER_PREFIX):
         return "would change how the shell or env behaves, or is cadger's own"
     if key in model_keys(desc):
-        return "names the model: set it with 'cadger pull' or POST /models/select"
+        return "names the model: set it with POST /models/select"
     if value is not None and not str(value).strip():
         return ("an empty value is not a setting: remove the key instead, with "
-                "{\"unset\":[\"%s\"]} (or 'cadger arg -%s')" % (key, key))
+                "{\"unset\":[\"%s\"]}" % key)
     for ch in (value or ""):
         if ch in "\r\n":
             return "a value cannot hold a line break"

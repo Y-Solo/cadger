@@ -66,6 +66,8 @@ _ROUTES = {
     "/engines":         {"GET": "_engines"},
     "/engines/update":  {"POST": "_engines_update"},
     "/provision":       {"GET": "_provision"},
+    "/doctor":          {"GET": "_doctor", "POST": "_request_doctor"},
+    "/doctor/fix":      {"POST": "_request_doctor_fix"},
 }
 
 # What the controller RELAYS to the engine, and NOTHING else. A path that is neither an own
@@ -398,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
         parked (the 4392a2e fix). It needs the STORE, not the engine - raising a marker is
         all it does - so parking does not gate it.
 
-        While a human (or 'cadger try') holds the GPU the supervisor never starts the
+        While a human (or a hold) holds the GPU the supervisor never starts the
         engine, and this does NOT clear that hold: a restart that fought the park would
         hand the GPU back to the LLM while its owner is using the machine. So the honest
         answer while parked is a no-op that says so - the request is recorded, the engine
@@ -422,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         self.ctx.idle.touch()   # an accepted request rearms the timer
         state = self.ctx.llm_state()
         if state == STATE_BUSY:
-            note = ("a human (or a 'cadger try') holds the GPU: the request is recorded but "
+            note = ("a human (or a hold) holds the GPU: the request is recorded but "
                     "the engine stays PARKED - it comes up with the current settings when the "
                     "GPU is released, and this does not take the machine back from the human")
         elif not engine.model_selected(self.ctx.models.read()):
@@ -462,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
 
         Its values are exported into the engine container verbatim, and the supervisor
         watches the file - so a change restarts the engine, which is what makes the new
-        value take effect. No root, and the same file 'cadger arg' edits by hand.
+        value take effect. No root, and the same file POST /engine/env edits by hand.
         """
         data = self._body_object()
         if data is None:
@@ -654,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
     def _set_engine_hold(self):
         """Ask THIS machine's engine to serve (or let it park again).
 
-        `cadger try` calls this. The engine, the store, the model and the settings are the
+        a hold calls this. The engine, the store, the model and the settings are the
         machine's own - what changes here is only whether it may run while a human is at the
         keyboard, which is the one thing a caller cannot arrange with the other routes. So
         there is no second engine, no copied workdir and no duplicated command line: what a
@@ -679,7 +681,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "hold": self.ctx.state.hold_requested(),
                          "changed": changed, "state": self.ctx.state.llm_state(),
                          "note": ("the engine is asked to serve now: it keeps running while "
-                                  "a human is logged in, until \"cadger try --stop\"")
+                                  "a human is logged in, until POST /engine/hold with "
+                                  "{\"on\":false} releases it")
                                  if want else
                                  ("the engine parks again as soon as a human is logged in")
                                  + ("" if asked else
@@ -871,6 +874,47 @@ class Handler(BaseHTTPRequestHandler):
         """The provisioning queue: what is in flight, and what the last run reported."""
         self._json(200, {"pending": provision.pending(self.ctx.config),
                          "last": provision.last_result(self.ctx.config)})
+
+    def _doctor(self):
+        """The last diagnostic run, and its full report.
+
+        Both halves come from the provisioner (it is the one that can run the checks):
+        the summary as a result, the text as a file beside it. A machine that never ran
+        one answers an empty report rather than an error - "nobody asked yet" is a fact.
+        """
+        cfg = self.ctx.config
+        report = ""
+        try:
+            with open(os.path.join(cfg.provision_dir, "doctor.txt"), "r",
+                      encoding="utf-8", errors="replace") as fh:
+                report = fh.read()[-20000:]
+        except OSError:
+            report = ""
+        last = provision.last_result(cfg)
+        self._json(200, {"last": last, "report": report})
+
+    def _doctor_run(self, action):
+        """Queue a diagnostic. A REQUEST, like an engine update: the checks need the host."""
+        if provision.pending(self.ctx.config):
+            self._json(409, {"ok": False, "requested": False,
+                             "note": "a provisioning request is already in flight"})
+            return
+        try:
+            ok = provision.submit(self.ctx.config, action)
+        except ValueError as exc:
+            self._json(400, {"ok": False, "note": str(exc)})
+            return
+        self.ctx.idle.touch()
+        self._json(202 if ok else 500,
+                   {"ok": ok, "requested": ok,
+                    "note": ("the machine will run its diagnostic - watch GET /doctor"
+                             if ok else "could not write the request")})
+
+    def _request_doctor(self):
+        self._doctor_run("doctor")
+
+    def _request_doctor_fix(self):
+        self._doctor_run("doctor-fix")
 
     # --- authentication -----------------------------------------------------
     def _authorized(self):

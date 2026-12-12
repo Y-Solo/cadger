@@ -24,7 +24,7 @@ installer_ensure_account() {
     else
         run useradd --create-home --shell /bin/bash "$CADGER_LLM_USER"
         log_ok "created"
-        # Record that WE created it, so 'cadger uninstall' can tell the difference
+        # Record that WE created it, so the uninstaller can tell the difference
         # between an account of ours and one that was already there.
         run install -d "$CADGER_STATE_DIR"
         run install -m 0644 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" /dev/null \
@@ -68,7 +68,7 @@ installer_ensure_group() {
         return 0
     fi
     # Membership of 'cadger' is what lets the human manage models and settings;
-    # 'systemd-journal' is what lets 'cadger logs' read the service account's
+    # 'systemd-journal' is what lets journalctl read the service account's
     # journal without sudo. Both are additive and reversible - but only the
     # memberships cadger actually ADDED are recorded, so uninstall never revokes
     # one the user already had.
@@ -85,7 +85,7 @@ installer_ensure_group() {
         if run usermod -aG systemd-journal "$CALLER"; then
             ADDED_JOURNAL=1
         else
-            log_warn "could not add $CALLER to 'systemd-journal': 'cadger logs' will need sudo"
+            log_warn "could not add $CALLER to 'systemd-journal': journalctl will need sudo"
         fi
     fi
     # Only the memberships ADDED this run are announced. The sentence used to name both
@@ -153,7 +153,7 @@ installer_ensure_state() {
     run install -d -m 2775 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" "$CADGER_ENGINES_DIR"
     run install -d -m 2770 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" "$CADGER_DATA_DIR"
     # The shared GGUF folder only makes sense for engines that declare it, but
-    # creating it unconditionally keeps 'cadger fetch' working before the first
+    # creating it unconditionally keeps POST /models/select working before the first
     # engine start — and it costs one empty directory.
     run install -d -m 2775 -o "$CADGER_LLM_USER" -g "$CADGER_GROUP" "$CADGER_GGUF_DIR"
     [ -e "$CADGER_KNOWN_LIST" ] || \
@@ -208,7 +208,7 @@ installer_ensure_state() {
 # Was this reference CHOSEN by somebody, or merely written into the file?
 #
 # known.list is the record of what this PC has been asked to serve: every selection made
-# through 'cadger pull' or POST /models/select appends to it (Models.select does), and
+# through POST /models/select appends to it (Models.select does), and
 # nothing else writes there. A reference that is NOT in it was therefore written by an
 # installer - the engine's own DEFAULT_MODEL, or the pre-write a fixed bug did before the
 # model question had even been asked. Treating that as "the human's choice" is how a
@@ -223,7 +223,7 @@ _ref_was_chosen() {  # _ref_was_chosen REF
 # Set REF/FAMILY/MODEL in models.conf, keeping the tuning (CONTEXT/KV/VISION).
 #
 # NEVER over an existing selection. A re-install must not change what the machine
-# serves: a human chose that, with 'cadger pull' or the API, and no install has the
+# serves: a human chose that, with POST /models/select or the API, and no install has the
 # standing to undo it in silence. Two callers used to write here unconditionally -
 # the download step ("the engine will serve this file") and the engine's
 # DEFAULT_MODEL - and a real install reverted a model a human had selected minutes

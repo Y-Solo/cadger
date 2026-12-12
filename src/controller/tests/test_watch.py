@@ -212,7 +212,7 @@ class TickOrderTests(unittest.TestCase):
 class HoldTests(unittest.TestCase):
     """A caller's request wins over the human check - and ends with the session.
 
-    'cadger try' raises the hold through the API, and the supervisor parks on the stop flag
+    a hold raises the hold through the API, and the supervisor parks on the stop flag
     alone, so this flag must never be read as a stop: it is the opposite of one.
     """
 

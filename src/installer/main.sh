@@ -47,8 +47,8 @@ Options:
   --dry-run               detect everything, change nothing
   -h, --help
 
-Both answers asked here can be changed later, without root:
-  cadger set engine <name>   cadger set idle <N>
+Both answers asked here can be changed later, without root, through the API:
+  POST /config {"engine":"<name>"}      POST /config {"idle_timeout":<N>}
 EOF
 }
 
@@ -95,7 +95,7 @@ installer_parse_args() {
     esac
     # Keep the engine this machine already runs. A re-install without --engine
     # must not quietly switch it back to the shipped default: settings.conf is
-    # what a human may have changed with 'cadger set engine', and the write below
+    # what a human may have changed with POST /config, and the write below
     # (installer_write_settings) would otherwise overwrite it - and
     # installer_set_model_ref would treat the change as an engine switch and
     # replace the model reference as well.
@@ -178,7 +178,7 @@ installer_ask_engine() {
     if engine_exists "$answer"; then ENGINE="$answer"; else
         log_warn "unknown engine '$answer' — keeping '$ENGINE'"
     fi
-    log_ok "engine -> $ENGINE  (change later: cadger set engine <name>)"
+    log_ok "engine -> $ENGINE  (change later: POST /config engine=<name>)"
 }
 
 # The idle delay: the second question, asked for the same reason. A gaming PC that
@@ -192,12 +192,12 @@ installer_ask_timeout() {
     default="${current:-$CADGER_IDLE_TIMEOUT_DEFAULT}"
     if [ "$ANSWER_ALL" = 1 ] || ! ui_tty_available; then
         IDLE_TIMEOUT_ARG="$default"
-        log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s (unattended; change later: cadger set idle <N>)"
+        log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s (unattended; change later: POST /config idle_timeout=<N>)"
         return 0
     fi
     answer="$(ui_ask_seconds "After how many seconds of inactivity (nobody logged in) should this PC power itself off? 0 = never" "$default")"
     IDLE_TIMEOUT_ARG="$answer"
-    log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s  (change later: cadger set idle <seconds>)"
+    log_ok "idle power-off after ${IDLE_TIMEOUT_ARG}s  (change later: POST /config idle_timeout=<seconds>)"
 }
 
 installer_main() {

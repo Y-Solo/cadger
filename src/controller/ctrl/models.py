@@ -25,13 +25,13 @@ _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")
 # for these families and silently runs as fp16 - is documentation only now, in
 # docs/Q8_KV.md. cadger presets no KV format, and only ONE path refuses a value: a
 # selection rejects q4_0 outright (kv_error below), because upstream runs it as fp16 without
-# saying so. Where cadger does not check - `cadger arg KV=`, POST /engine/flags - the trap is
+# saying so. Where cadger does not check - `POST /engine/env KV=`, POST /engine/flags - the trap is
 # written down, not pre-empted. Anything else here would be a comment claiming a guard that
 # does not exist.)
 # NOTHING is preset, on purpose. A selection used to write a context window and a KV
 # quantisation as defaults; both are choices about how the model RUNS, and the engine's
 # own default is the right answer until somebody asks for another one - through POST
-# /models/select, 'cadger set context', POST /engine/flags, or the engine's own settings.
+# /models/select, POST /engine/env, POST /engine/flags, or the engine's own settings.
 # cadger's job is to say what is IN FORCE (GET /models, GET /engine), not to decide it.
 # The one thing a selection does write is VISION: not a preference but an invariant, and
 # select() explains why.
@@ -225,7 +225,7 @@ def is_model_file(name):
         is ONE model, and it is served through its engine's own name, not through
         one of its parts.
 
-    'cadger fetch' applies the same rule in shell before it registers anything, and a
+    POST /models/select applies the same rule in shell before it registers anything, and a
     remote agent's own relay needs it too. Three copies, by necessity - so this
     docstring is the definition, and each copy is pinned by a test.
     """
@@ -406,7 +406,7 @@ class Models:
         human reading the file does.
         """
         cfg.pop("REF", None)   # rewritten here, in canonical position
-        lines = ["# Managed by cadger - change with: cadger pull <model>", "",
+        lines = ["# Managed by cadger - change with: POST /models/select", "",
                  "REF=%s" % ref]
         for key in _PREFERRED:
             value = cfg.pop(key, "")

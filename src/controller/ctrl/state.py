@@ -5,7 +5,7 @@ one a shell can read too.
 
 /ctrl/stop means "a human is at the keyboard, give the GPU back": the supervisor parks the
 engine while it exists. /ctrl/hold means the opposite - a caller ASKED for the engine
-('cadger try' raises it, and it is the flag a test instance used to plant) - so the engine
+(a hold raises it, and it is the flag a test instance used to plant) - so the engine
 keeps serving even with a human here, and the supervisor is told to park on the stop flag
 alone. Only the stop flag makes X-LLM-State report "busy", because only it means the LLM
 will not answer: a hold is the LLM being used.
@@ -75,7 +75,7 @@ class State:
             return False
 
     def hold_requested(self):
-        """True while a caller has asked for the engine ('cadger try')."""
+        """True while a caller has asked for the engine (a hold)."""
         return os.path.exists(self._try)
 
     def ensure_hold(self):

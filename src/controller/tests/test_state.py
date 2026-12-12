@@ -43,7 +43,7 @@ class StateTests(unittest.TestCase):
         self.assertFalse(self.state.hold_requested())
 
     def test_hold_flag_mode_is_group_writable(self):
-        # 'cadger try' raises it from the human's shell, without root: group write is what
+        # a hold raises it from the human's shell, without root: group write is what
         # makes that possible, the same reason the stop flag has it.
         self.state.ensure_hold()
         mode = stat.S_IMODE(os.stat(os.path.join(self.dir, "try")).st_mode)

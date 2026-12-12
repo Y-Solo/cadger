@@ -101,7 +101,7 @@ rm -f "$CADGER_GGUF_DIR/mmproj-BF16.gguf"
 : > "$CADGER_MODELS_CONF"
 out="$(installer_fetch_vision 2>&1)"
 assert_contains "$out" "did not finish" "the failure is warned about"
-assert_contains "$out" "cadger vision on" "with the command that finishes it later"
+assert_contains "$out" "POST /models/select" "with the call that turns it on later"
 assert_not_contains "$(cat "$CADGER_MODELS_CONF")" "VISION=yes" \
     "and VISION is NOT set over a reader that is not there (that is a start loop)"
 

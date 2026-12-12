@@ -62,7 +62,7 @@ def _tick(ctx, power, no_human, said_busy=False):
     # so cadger decides nothing there - and on both sides of the sleep this holds.
     if human_session_present(ctx.config):
         # A human is here, so the GPU is normally theirs. But if one ASKED for the engine -
-        # `cadger try` raises that flag, and the supervisor parks on the stop flag alone -
+        # a hold raises that flag, and the supervisor parks on the stop flag alone -
         # then the engine is what they asked for: it keeps serving, and any stop left over
         # from an earlier moment is cleared so that it starts.
         if ctx.state.hold_requested():

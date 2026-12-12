@@ -28,30 +28,34 @@ what gets written on the host and by whom.
   containers as `/ctrl` (read-only for the engine, read-write for the controller).
 - **systemd units** — the Quadlets in `systemd/cadger-*.container.in` become the
   service account's user units `cadger-controller.service` and `cadger-llm.service`.
-  There is **no per-user unit**: `cadger try` asks the controller, through the API, so
-  the engine it serves is this one.
-- **CLI** — `src/cli/` assembled into the single file `/usr/local/bin/cadger`, plus
-  the root-only helper `/usr/local/libexec/cadger-admin`.
+  Beside them a **plain** user unit pair — `cadger-provision.path` and
+  `cadger-provision.service` — is the provisioning queue: the path unit watches
+  `<state>/provision/request` and starts the oneshot, which is the only thing that runs
+  podman. There is **no per-user unit**: nothing runs in a human's session.
+- **No local CLI and no privileged helper.** `src/cli/` and `src/admin/` are gone: the
+  API is the whole surface, and the only program in `/usr/local` is the uninstaller.
 
 ## The path of a request
 
 ```
-LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(loopback)──▶ engine ──▶ streamed back
+LAN client ──(HTTP, bearer token)──▶ controller ──(loopback)──▶ engine ──▶ streamed back
 ```
 
-1. The client reaches the controller on `PROXY_PORT`. There is **no client
-   authentication**: the API is open to anything that can reach the port, which on a home
-   LAN means the LAN. This was decided after an outage: the address allowlist it used to
-   enforce refused a client whose DHCP lease had moved, and from that client's side a
-   refusal is indistinguishable from "still starting up" — so it retried, then reported a
-   failure that was really a changed address. An optional token would have had to be
-   delivered through a conversation, which hands the secret to a third-party model.
+1. The client reaches the controller on `PROXY_PORT`, and **every route sits behind one
+   bearer token**: a request without it is `401`, answered **before any routing**, so an
+   unauthenticated caller learns nothing — not even which routes exist. The token is
+   generated at install (32 random bytes), kept 0600 in the container environment, and
+   **kept across re-installs** (a rotation would lock the client out). There is no
+   per-address allowlist: it was removed on purpose after an outage, when it refused a
+   client whose DHCP lease had moved — and from that client's side a refusal is
+   indistinguishable from "still starting up".
 2. An accepted request **rearms the idle clock** (`IdleClock`). A refused request does
    not — a `413` for a body too large cannot keep the machine alive.
 3. `GET /health` is answered directly (no timer rearm), and so is the control API:
    `GET /version`, `GET|POST /config`, `POST /models/select`, `GET /models`,
    `GET|POST /engine/flags`, `POST /engine/env`, `GET /engine`, `GET /host`,
-   `POST /engine/restart`. Everything else is
+   `POST /engine/restart`, `GET|POST /config` for the engine list, `POST /engines/update`,
+   `GET|POST /doctor`, `POST /doctor/fix`, `GET /engines`, `GET /provision`. Everything else is
    **routed before** any
    parking decision: `/v1/*`, `/props`, `/metrics` and `/engine/settings` are relayed (so a
    parked engine answers them `503`), a known path with the wrong verb is `405`, and a path
@@ -68,15 +72,16 @@ LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(l
    unreachable, the client gets `503`.
 5. **Every** response — including the framework's own parse errors and the streaming
    relay — carries an `X-LLM-State` header: `free` (engine may serve) or `busy` (the
-   stop flag is set — a human is logged in). A `cadger try` hold is the **opposite** of
-   busy: the engine is serving the caller who asked, so the state stays `free`. A client
-   can always tell busy from free.
+   stop flag is set — a human is logged in). A **hold** is the **opposite** of busy:
+   the engine is serving the caller who asked, so the state stays `free`. A client can
+   always tell busy from free.
 
 The relay path is exercised by the controller's own Python suite
-(`src/controller/tests/`, which mounts the real server against a fake upstream);
-the shell `tests/integration` suite covers the CLI. A bug in the documented
-interface is meant to show up in `cadger status`, which calls the same endpoints
-the remote client does.
+(`src/controller/tests/`, which mounts the real server against a fake upstream), and
+every own route — authentication included, as a refusal and as a pass — is covered
+there too. The shell `tests/integration` suite covers the installer and the supervisor;
+the provisioner is exercised through `tools/assemble.sh`. A bug in the documented
+interface shows up in the same calls the remote client makes.
 
 ## The path of a model change
 
@@ -85,21 +90,22 @@ A model is one opaque reference string interpreted by the active engine
 `file:<name.gguf>` for something already fetched). There are two ways to set it, and
 they write the **same file**:
 
-- **`cadger pull <model>`** validates the reference, then rewrites `models.conf`
-  atomically (keeping the tuning), and appends to `known.list`. It needs no root and
-  no restart.
-- **`POST /models/select {family, model}`** validates the names against the controller's
-  charset and writes `models.conf` through the same atomic path.
+- **`POST /models/select {family, model}`** is the only door, and it writes `models.conf`
+  through one atomic path: it validates the names against the controller's charset,
+  keeps the tuning, and appends to `known.list`. It needs no root and no restart. The
+  local CLI used to be a second door onto the same file; it is gone, so there is one
+  implementation of this rule instead of two that can drift.
 
 Either way, the supervisor's main loop takes a **fingerprint** of `models.conf` and
 `engine.env` (`conf_snapshot`). When that fingerprint changes, it stops and restarts
 the engine with the new model — a few seconds later, no root, no reboot. The engine
 then does its own download at start (or loads the local `.gguf`).
 
-Changing the **engine** itself is a different, install-time event: `cadger engine
-<name>` writes `ENGINE` into `settings.conf` and tells you to `cadger restart`
-(which recreates the engine from the new descriptor; it needs the privileged
-helper). For a fresh install of that engine the descriptor's own `DEFAULT_MODEL` is the
+Changing the **engine** itself is an install-time event: `POST /config
+{"engine":"name"}` writes `ENGINE` into `settings.conf`, but the IMAGE an engine runs is
+baked into its unit, so a *different* engine means re-running the installer (`sudo
+./install.sh --engine <name>`). Refreshing the images an ALREADY-installed engine pins is
+the provisioner's job (`POST /engines/update`). For a fresh install of that engine the descriptor's own `DEFAULT_MODEL` is the
 selection - unless that install DOWNLOADED a model, in which case the downloaded one wins
 (it is the one actually on disk; the default may not be there at all).
 
@@ -184,12 +190,11 @@ and the power-off decisions read that one answer, so they cannot disagree.
   machine off under its owner. The supervisor sees the flag and stops the engine (TERM,
   then KILL after `CADGER_STOP_GRACE` seconds so a wedged engine cannot hold the GPU).
   `X-LLM-State` becomes `busy`.
-- **A `cadger try` hold -> the engine serves instead.** `POST /engine/hold` (with
-  `{"on":true}`) raises `<state>/try`, the same file the human's request has always
-  raised. The supervisor parks on `<state>/stop` **alone**, so this flag never stops the
-  engine: the watch loop clears a stop it finds and the engine comes up, which is what
-  lets a caller ask a machine whose human is sitting at the keyboard. There is no second
-  engine, nothing is copied, and `{"on":false}` (or `cadger try --stop`) releases it.
+- **A hold -> the engine serves instead.** `POST /engine/hold` (with `{"on":true}`)
+  raises `<state>/try`. The supervisor parks on `<state>/stop` **alone**, so this flag
+  never stops the engine: the watch loop clears a stop it finds and the engine comes up,
+  which is what lets a caller ask a machine whose human is sitting at the keyboard. There
+  is no second engine and nothing is copied; `{"on":false}` releases it.
 - **The human logs out -> the LLM returns.** After `CADGER_HUMAN_CLEAR_POLLS` polls
   with no session, the controller removes `stop`; the supervisor starts the engine
   again. No reboot. A logout is the only thing that hands the GPU back — and it drops the
@@ -224,17 +229,16 @@ This is the whole footprint. If a file is not here, cadger does not create it.
 | `/home/llm/.config/cadger/cadger.env` | `llm` `0600` | installer | container environment (holds `API_KEY`, the token the engine expects) |
 | `/home/llm/.config/cadger/build/` | `llm` | installer | rootless build contexts |
 | `/home/llm/.config/containers/systemd/cadger-*.container` | `llm` | installer | the two Quadlets |
-| `/home/llm/.config/cdi/nvidia.yaml` | `llm` | installer, `doctor --fix` (as `llm`) | GPU CDI spec, in the account's home, not `/etc` |
+| `/home/llm/.config/cdi/nvidia.yaml` | `llm` | installer, the diagnostic's repair (as `llm`) | GPU CDI spec, in the account's home, not `/etc` |
+| `/home/llm/.config/systemd/user/cadger-provision.{service,path}` | `llm` | installer | the provisioning queue: a **plain** systemd user unit pair, not a Quadlet |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | `root` `0644` | installer | the one privilege grant |
 | `/etc/systemd/network/50-cadger-wol.link` | `root` | installer | **fallback only**, if NetworkManager cannot be used |
-| `/usr/local/bin/cadger` | `root` `0755` | installer | the CLI |
-| `/usr/local/libexec/cadger-admin` | `root` `0755` | installer | the privileged helper (not on `PATH`) |
-| `/usr/local/libexec/cadger/uninstall.sh` | `root` `0755` | installer | the uninstaller |
-| `~/.config/containers/systemd/cadger-try.container`, `~/.config/cadger/try.env`, `~/.local/share/cadger/try/` | the human | **an older `cadger try`** | leftovers: `cadger try` and the uninstaller remove them |
+| `/usr/local/libexec/cadger/uninstall.sh` | `root` `0755` | installer | the uninstaller — the one program in `/usr/local` |
+| an older install's `/usr/local/{bin,libexec}/cadger*` | `root` | **a pre-refactor installer** | removed by the uninstaller too, so an old CLI cannot linger on a machine |
 | the NetworkManager profile's `wake-on-lan` | system config | installer (`nmcli`) | **no new file**; left as-is on uninstall |
 
 The uninstaller removes every row above except the NetworkManager setting (which is
-the machine's own, and reverting it could be the opposite of what the user wants).
-`cadger try` starts nothing now, so it needs no image of its own; an older version ran a
-container in the human's session, and any image that carried over lives in the **human's**
-podman storage, which the uninstaller leaves alone.
+the machine's own, and reverting it could be the opposite of what the user wants). It
+reports what it skipped as well as what it removed, and it removes the `/usr/local`
+programs an OLDER install left behind. The images a pre-refactor `cadger try` pulled live
+in the **human's** podman storage, which the uninstaller leaves alone.
