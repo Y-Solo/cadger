@@ -1492,5 +1492,72 @@ class KvRemovalTests(ServerTestCase):
         self.assertNotIn("MTP", json.loads(body)["env"], "the key is gone")
 
 
+class EnginesTests(ServerTestCase):
+    """GET /engines is pure; POST /engines/update is a REQUEST, never an action."""
+
+    def _write_engine(self, name, body):
+        d = os.path.join(self.ctrl, "engines")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name + ".conf"), "w", encoding="utf-8") as fh:
+            fh.write(body)
+
+    def test_engines_lists_descriptors_and_names_the_active_one(self):
+        self.start(idle=None)
+        self.write_settings("ENGINE=llamacpp\nIDLE_TIMEOUT=60\n")
+        self._write_engine("llamacpp",
+                           "NAME=llamacpp\nTITLE=llama.cpp\n"
+                           "IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda13@sha256:aa\n")
+        self._write_engine("polystrata",
+                           "NAME=polystrata\nTITLE=PolyStrata\nIMAGE=\n"
+                           "BUILD_URL=https://github.com/simplexai-labs/PolyStrata\n"
+                           "BUILD_REF=latest\n")
+        with open(os.path.join(self.ctrl, "engines", "polystrata.built"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("ref=v0.2.20-poly.10\ncommit=deadbeef\n")
+        status, _, body = self.request("GET", "/engines")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertEqual("llamacpp", data["active"])
+        by = {e["name"]: e for e in data["engines"]}
+        self.assertEqual(sorted(by), ["llamacpp", "polystrata"])
+        self.assertTrue(by["llamacpp"]["current"])
+        self.assertFalse(by["polystrata"]["current"])
+        self.assertEqual("v0.2.20-poly.10", by["polystrata"]["installed_ref"])
+        self.assertEqual("", by["llamacpp"]["installed_ref"])
+
+    def test_an_update_is_queued_as_a_file_not_run(self):
+        self.start()
+        status, _, body = self.request("POST", "/engines/update")
+        self.assertEqual(202, status)
+        self.assertTrue(json.loads(body)["requested"])
+        req = os.path.join(self.ctrl, "provision", "request")
+        self.assertTrue(os.path.exists(req), "the request is a file the path unit watches")
+        self.assertIn("engines-update", open(req, encoding="utf-8").read())
+
+    def test_a_second_update_while_one_is_in_flight_is_409(self):
+        # One at a time: a second write to the same path is one trigger and two intentions.
+        self.start()
+        self.assertEqual(202, self.request("POST", "/engines/update")[0])
+        status, _, _ = self.request("POST", "/engines/update")
+        self.assertEqual(409, status)
+
+    def test_provision_reports_the_queue_and_the_last_result(self):
+        self.start()
+        status, _, body = self.request("GET", "/provision")
+        self.assertEqual(200, status)
+        data = json.loads(body)
+        self.assertIsNone(data["pending"])
+        self.assertIsNone(data["last"])
+        self.request("POST", "/engines/update")
+        os.makedirs(os.path.join(self.ctrl, "provision"), exist_ok=True)
+        with open(os.path.join(self.ctrl, "provision", "result"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"ok": True, "action": "engines-update", "note": "done"}, fh)
+        status, _, body = self.request("GET", "/provision")
+        data = json.loads(body)
+        self.assertEqual("engines-update", data["pending"])
+        self.assertTrue(data["last"]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

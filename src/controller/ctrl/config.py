@@ -63,6 +63,7 @@ class Config:
     engine_env_path: str
     stop_path: str
     try_path: str
+    provision_dir: str
     max_body: int
     poweroff_backend: str
     poll_secs: int
@@ -107,6 +108,9 @@ class Config:
             engine_env_path=os.path.join(ctrl_dir, "engine.env"),
             stop_path=os.path.join(ctrl_dir, "stop"),
             try_path=os.path.join(ctrl_dir, "try"),
+            # Where a request to change the machine (rebuild/pull an engine) is left for
+            # the systemd path unit. A directory, so `PathExists=` watches one name.
+            provision_dir=os.path.join(ctrl_dir, "provision"),
             max_body=_int(env, "CADGER_MAX_BODY", DEFAULT_MAX_BODY, 1),
             poweroff_backend=backend,
             poll_secs=_int(env, "CADGER_POLL_SECS", 3, 1),

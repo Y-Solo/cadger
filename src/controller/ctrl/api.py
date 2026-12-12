@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from . import engine
+from . import engines
+from . import provision
 from . import proxy
 from .models import kv_error, set_key, valid_context, valid_file_name, valid_name, valid_vision
 from .state import STATE_BUSY, STATE_FREE
@@ -61,6 +63,9 @@ _ROUTES = {
     "/engine/hold":     {"GET": "_engine_hold", "POST": "_set_engine_hold"},
     "/engine/settings": {"GET": "_engine_settings", "POST": "_engine_settings"},
     "/models/select":   {"POST": "_select_model"},
+    "/engines":         {"GET": "_engines"},
+    "/engines/update":  {"POST": "_engines_update"},
+    "/provision":       {"GET": "_provision"},
 }
 
 # What the controller RELAYS to the engine, and NOTHING else. A path that is neither an own
@@ -830,6 +835,42 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "family": family, "model": model,
                          "vision": vision or "no", "context": cfg.get("CONTEXT", ""),
                          "kv": cfg.get("KV", "")})
+
+    # --- engines ------------------------------------------------------------
+    def _engines(self):
+        """The engines this machine can run, and which one is active.
+
+        Pure: it reads the descriptor directory, nothing else. Each entry names the image
+        it pins or the source ref it builds from, and what a source build recorded.
+        """
+        self._json(200, engines.listing(self.ctx.config, self.ctx.engine()))
+
+    def _engines_update(self):
+        """Ask the machine to refresh its engine images. A REQUEST, not an action.
+
+        The controller has no podman and no service-account home, so nothing is built
+        here: the request is a file a systemd path unit picks up. Answers 202 + whether it
+        was queued; GET /provision says what happened.
+        """
+        if provision.pending(self.ctx.config):
+            self._json(409, {"ok": False, "requested": False,
+                             "note": "a provisioning request is already in flight"})
+            return
+        try:
+            ok = provision.submit(self.ctx.config, "engines-update")
+        except ValueError as exc:
+            self._json(400, {"ok": False, "note": str(exc)})
+            return
+        self.ctx.idle.touch()   # a caller asking for work is a caller using the machine
+        self._json(202 if ok else 500,
+                   {"ok": ok, "requested": ok,
+                    "note": ("the machine will refresh its engines - watch GET /provision"
+                             if ok else "could not write the request")})
+
+    def _provision(self):
+        """The provisioning queue: what is in flight, and what the last run reported."""
+        self._json(200, {"pending": provision.pending(self.ctx.config),
+                         "last": provision.last_result(self.ctx.config)})
 
     # --- authentication -----------------------------------------------------
     def _authorized(self):
