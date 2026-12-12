@@ -69,9 +69,15 @@ socket.** That is the smallest surface this problem has.
   exists — **active, idle, locked, or suspended.** A locked screen is not "away" and a
   sleeping session is not an abandonment: both still hold the card, and cadger will
   **never** power the machine off under a session, sleeping or not.
-- **You log out** → after a couple of polls, so a fast logout/login does not flap the
+- **You log out** — after a couple of polls, so a fast logout/login does not flap the
   GPU, the flag is cleared and the engine comes back. **No reboot, no re-login.** A
   logout is the only thing that hands the GPU back.
+- **What stays running, and why.** Your login stops the *engine*: its process, its weights
+  and the VRAM are gone the moment the stop flag appears, so the expensive part of this
+  machine is entirely released. What remains is the **controller** — a few megabytes
+  of Python, no GPU, no model — and it has to remain: it is the thing that notices
+  your logout and brings the engine back. Stopping it too would need a second watcher of
+  the same size, which is the same cost under a different name.
 - **While the LLM serves, the machine does not nap.** Nobody logged in means the login
   screen is the only thing on the display, and GNOME's own power daemon suspends that screen
   after fifteen idle minutes — a resume being exactly what can leave a login screen unable to

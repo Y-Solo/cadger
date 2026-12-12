@@ -204,6 +204,13 @@ and the power-off decisions read that one answer, so they cannot disagree.
   (D-Bus `PowerOff`, `systemctl` as fallback, with bounded backoff on failure). `0`
   disables automatic power-off. A session present means the host is **never** powered
   off, in any state.
+- **What the cut does NOT stop, and why it cannot.** A login releases everything
+  expensive: the supervisor stops the engine, so its process, its weights and its VRAM
+  are gone. The CONTROLLER stays, at a few megabytes, because it is the only thing that
+  can see the logout that brings the engine back. Stopping it as well would require a
+  second always-on process to watch for that logout — the same cost, moved. This is
+  a design decision, not an omission, and it is why the machine's idle footprint while a
+  human is at the keyboard is a controller, not a model.
 - **Boot.** Both flags are cleared at controller start, and the supervisor waits up
   to 30 seconds for a stale flag, leaving the engine **parked** while one is still
   set — the controller clears it the moment the machine is free. A flag left by a
