@@ -1,0 +1,114 @@
+name: images
+
+# Builds the engine images that have no registry of their own and publishes them to
+# GHCR, DIGEST-PINNED. The point: a target machine then does NO compilation. It pulls a
+# digest, and a build that is bad simply never gets adopted - the descriptor keeps
+# pointing at the last good one.
+#
+# Deliberately NOT on every push: a CUDA build is half an hour of runner time for an
+# image that changes once per upstream release. It runs on a release tag and on demand.
+#
+# llama.cpp needs nothing here: it is already a registry image, digest-pinned in its own
+# descriptor. This workflow exists for the SOURCE-BUILT engines (Polystrata today).
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: "engine descriptor to build (engines/<name>.conf)"
+        required: true
+        default: polystrata
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write   # publish to ghcr.io
+
+jobs:
+  build-engine:
+    name: build + publish an engine image
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # Pinned to a full commit SHA, never a moving tag (the convention every workflow
+      # here follows): a moving tag could change what runs without this repo changing.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve the descriptor
+        id: desc
+        run: |
+          set -eu
+          name="${{ github.event.inputs.engine || 'polystrata' }}"
+          conf="engines/$name.conf"
+          [ -r "$conf" ] || { echo "no descriptor: $conf" >&2; exit 1; }
+          get() { sed -n "s/^$1=//p" "$conf" | tail -1; }
+          url="$(get BUILD_URL)"; repo="$(get BUILD_REPO)"; df="$(get BUILD_DOCKERFILE)"
+          arch="$(get CUDA_ARCH_DEFAULT)"
+          [ -n "$url" ] || { echo "$name has no BUILD_URL: it is not a source engine" >&2; exit 1; }
+          [ -n "$df" ] || df="Dockerfile"
+          # The newest release of the engine's own upstream, unless the descriptor pins a
+          # tag. 'latest' is resolved to a CONCRETE tag here, and the commit with it, so
+          # what was built is always nameable.
+          ref="$(get BUILD_REF)"
+          if [ "$ref" = "latest" ] || [ -z "$ref" ]; then
+            ref="$(curl -fsSL -m 30 -H 'Accept: application/vnd.github+json' \
+                    "https://api.github.com/repos/$repo/releases/latest" \
+                    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+          fi
+          [ -n "$ref" ] || { echo "could not resolve the newest release of $repo" >&2; exit 1; }
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$df" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "arch=${arch:-89}" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the engine's sources at that ref
+        run: |
+          set -eu
+          git clone --depth 1 --branch "${{ steps.desc.outputs.ref }}" \
+            "${{ steps.desc.outputs.url }}" src
+          echo "commit=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        id: src
+
+      - name: Build it (no GPU needed to BUILD, only to run)
+        id: build
+        run: |
+          set -eu
+          owner="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$owner/cadger-${{ steps.desc.outputs.name }}"
+          podman build \
+            -f "src/${{ steps.desc.outputs.dockerfile }}" \
+            --build-arg "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04" \
+            --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
+            --build-arg "CUDA_ARCHITECTURES=${{ steps.desc.outputs.arch }}" \
+            --build-arg "STRATA_COMMIT=${{ steps.src.outputs.commit }}" \
+            -t "$image:${{ steps.desc.outputs.ref }}" \
+            -t "$image:latest" src
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Publish, then report the DIGEST the descriptor must pin
+        run: |
+          set -eu
+          image="${{ steps.build.outputs.image }}"
+          podman push "$image:${{ steps.desc.outputs.ref }}"
+          podman push "$image:latest"
+          digest="$(podman inspect --format '{{index .RepoDigests 0}}' "$image:latest")"
+          {
+            echo "## cadger engine image published"
+            echo ""
+            echo "- engine : \`${{ steps.desc.outputs.name }}\`"
+            echo "- ref    : \`${{ steps.desc.outputs.ref }}\` (commit \`${{ steps.src.outputs.commit }}\`)"
+            echo "- pull   : \`$digest\`"
+            echo ""
+            echo "Pin it in \`engines/${{ steps.desc.outputs.name }}.conf\`:"
+            echo ""
+            echo '```'
+            echo "IMAGE=$digest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+# NOTE: this workflow is the design; it has not been exercised against a live GHCR push
+# in this repository yet. Until it has, the descriptor references are unchanged and an
+# install still builds the source engine locally.

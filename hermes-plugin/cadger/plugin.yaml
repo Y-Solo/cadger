@@ -1,0 +1,36 @@
+name: cadger
+label: cadger
+kind: plugin
+version: "1.0.0"
+manifest_version: 2
+requires_hermes: ">=0.23.6"
+description: >
+  Drive a cadger box from Hermes: the API's status, the models the machine holds, the
+  engine it runs, and an engine-image update - plus a Wake-on-LAN button for a machine
+  that sleeps. Everything goes through cadger's own HTTP API; nothing is installed on
+  the target from here.
+author: Hermes Agent
+provides_tools:
+  - cadger_status
+  - cadger_host
+  - cadger_models
+  - cadger_select_model
+  - cadger_engines
+  - cadger_update_engines
+  - cadger_provision
+  - cadger_config
+  - cadger_hold
+  - cadger_wake
+optional_env:
+  - name: CADGER_URL
+    description: "Base URL of the cadger API (e.g. http://192.168.10.204:8090)"
+    prompt: "cadger URL"
+    password: false
+  - name: CADGER_TOKEN
+    description: "The API token cadger printed at install (CADGER_API_KEY on that machine)"
+    prompt: "cadger token"
+    password: true
+  - name: CADGER_MAC
+    description: "The target machine's MAC address, for Wake-on-LAN"
+    prompt: "MAC address"
+    password: false

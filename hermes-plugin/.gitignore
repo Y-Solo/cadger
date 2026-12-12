@@ -1,0 +1,4 @@
+# The plugin is Python: importing it (to validate it, or by Hermes) writes bytecode.
+# None of it belongs in the tree.
+__pycache__/
+*.pyc

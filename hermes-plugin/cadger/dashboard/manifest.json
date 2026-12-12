@@ -1,0 +1,9 @@
+{
+  "name": "cadger",
+  "label": "cadger",
+  "description": "Status, models, engines and engine updates for a cadger box",
+  "version": "1.0.0",
+  "icon": "Server",
+  "tab": { "hidden": false },
+  "api": "plugin_api.py"
+}
