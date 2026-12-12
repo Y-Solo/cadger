@@ -45,24 +45,13 @@ installer_start_services() {
     doctor_summary || log_warn "the diagnostic above reported problems (details: GET /doctor)"
 }
 installer_print_closing() {
-    # What the model situation is, in one line the human can act on: downloaded and
-    # selected, or still to be chosen.
-    local model_line file ref
-    file="$(installer_suggestion SUGGEST_FILE)"
+    # What the model situation is, in one line the human can act on. This install
+    # decides NOTHING about models: it deploys no engine, so there is nothing to serve
+    # one, and a model is chosen later from the agent (POST /models/select).
+    local model_line ref
     ref="$(kv_get "$CADGER_MODELS_CONF" REF)"
-    if [ "${MODEL_CHOICE:-no}" = yes ] && [ -n "$file" ]; then
-        # The download is selected only when the machine had no model of its own to
-        # keep (installer_set_model_ref preserves an existing choice on the same engine).
-        if [ "$ref" = "file:$file" ]; then
-            model_line="$file  (downloaded, and selected for the engine)"
-        else
-            model_line="$file  (downloaded; the machine still serves ${ref:-its own default})"
-        fi
-    elif [ -n "$ref" ]; then
-        model_line="$ref"
-    else
-        model_line="none yet — choose one from the Hermes plugin"
-    fi
+    model_line="${ref:-none — the agent chooses one (POST /models/select)}"
+
     # What the closing paragraph may CLAIM. The installer adds the human to 'cadger' and to
     # 'systemd-journal' - but only the memberships it actually added, and only when there was
     # a human to add (SUDO_USER). The sentence below used to be printed unconditionally, so a

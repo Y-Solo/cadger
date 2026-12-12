@@ -23,6 +23,5 @@ src/installer/lib/checks.sh
 src/installer/lib/account.sh
 src/installer/lib/deploy.sh
 src/installer/lib/images.sh
-src/installer/lib/model.sh
 src/installer/lib/finish.sh
 src/installer/main.sh
