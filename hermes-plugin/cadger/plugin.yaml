@@ -1,6 +1,6 @@
 name: cadger
 label: cadger
-kind: plugin
+kind: standalone
 version: "1.0.0"
 manifest_version: 2
 requires_hermes: ">=0.23.6"
