@@ -6,6 +6,7 @@ client's real address; the trusted LAN, not the bind address, is what keeps it
 private. Every response - including the framework's own parse errors - carries
 X-LLM-State, so a client can always tell busy from free.
 """
+import hmac
 import json
 import os
 import shutil
@@ -830,8 +831,35 @@ class Handler(BaseHTTPRequestHandler):
                          "vision": vision or "no", "context": cfg.get("CONTEXT", ""),
                          "kv": cfg.get("KV", "")})
 
+    # --- authentication -----------------------------------------------------
+    def _authorized(self):
+        """Does this request carry the API token? (constant-time compare)
+
+        The token is the ONE credential of this API. It is empty when the installer
+        never ran, and an empty token serves NOBODY - fail closed, never "no auth
+        required", because the failure mode of a missing secret must be "no access",
+        not "every access".
+        """
+        token = self.ctx.config.api_token
+        if not token:
+            return False
+        given = self.headers.get("Authorization", "") or ""
+        if not given.startswith("Bearer "):
+            return False
+        try:
+            return hmac.compare_digest(given[len("Bearer "):].strip(), token)
+        except (TypeError, ValueError):
+            # compare_digest raises on a non-ASCII str; a header sent by a fuzzer must
+            # read as a refusal, not as a 500.
+            return False
+
     # --- dispatch -----------------------------------------------------------
     def _dispatch(self, method):
+        # The token FIRST: routing, parking and relaying all sit behind it, so an
+        # unauthenticated caller learns nothing - not even which routes exist.
+        if not self._authorized():
+            return self.send_error(401, "missing or wrong API token",
+                                   headers={"WWW-Authenticate": "Bearer"})
         path = urlsplit(self.path).path
         # One spelling per route: a trailing slash and nothing else is the same path, so
         # /models/ and /models are the same route and the table needs them once.

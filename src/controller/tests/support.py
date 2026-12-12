@@ -116,11 +116,15 @@ class ServerTestCase(unittest.TestCase):
         self.upstream = _UpstreamServer().start()
         self.addCleanup(self.upstream.stop)
 
+        # The API token every route now sits behind. A distinct one per test, so a
+        # test that forgets the header cannot pass on a stale default.
+        self.token = "test-" + os.urandom(12).hex()
         env = {
             "CADGER_CTRL": self.tmp,
             "LLM_HOST": "127.0.0.1",
             "LLM_PORT": str(self.upstream.port),
             "CADGER_POWEROFF_BACKEND": backend,
+            "CADGER_API_KEY": self.token,
         }
         if max_body is not None:
             env["CADGER_MAX_BODY"] = str(max_body)
@@ -140,18 +144,33 @@ class ServerTestCase(unittest.TestCase):
         self.port = self.app.port
 
     # --- client helpers -----------------------------------------------------
-    def request(self, method, path, headers=None, body=None):
+    def request(self, method, path, headers=None, body=None, auth=True):
+        h = dict(headers or {})
+        # The token rides on every request unless the caller is testing its absence.
+        # An explicit Authorization in `headers` wins, so a wrong-token test works.
+        if auth and not any(k.lower() == "authorization" for k in h):
+            h["Authorization"] = "Bearer " + self.token
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            conn.request(method, path, body=body, headers=headers or {})
+            conn.request(method, path, body=body, headers=h)
             resp = conn.getresponse()
             data = resp.read()
             return resp.status, dict(resp.getheaders()), data
         finally:
             conn.close()
 
-    def raw(self, data):
-        """Send raw bytes and read the whole reply, for malformed requests."""
+    def raw(self, data, auth=True):
+        """Send raw bytes and read the whole reply, for malformed requests.
+
+        `auth` injects the token right after the request line, so a malformed-request
+        test still reaches the rule it means to exercise (a bad Content-Length must
+        answer 400, not 401).
+        """
+        if auth:
+            nl = data.find(b"\r\n")
+            if nl != -1:
+                data = (data[:nl] + b"\r\nAuthorization: Bearer " +
+                        self.token.encode() + data[nl:])
         import socket
         with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
             sock.sendall(data)

@@ -4,9 +4,12 @@ The README shows the shape of it. This is the fine print, for whoever writes the
 client: every endpoint, what it promises, and the two or three traps worth knowing
 before you find them at three in the morning.
 
-Nothing here needs a credential. CADGER trusts your LAN, which is deliberate — see
-*Security* in the README — and it never calls out. The only direction it knows is
-inbound.
+Every request must carry the API token: `Authorization: Bearer <token>` (or the request is
+`401`, answered **before any routing** — so an unauthenticated caller learns nothing, not
+even which routes exist). The controller reads it from `CADGER_API_KEY`: the installer
+generates 32 random bytes, keeps them 0600 in the container environment, and prints them at
+the end of the install. The LAN is the boundary, and the token keeps a device that is not
+yours out of it. CADGER still never calls out — the only direction it knows is inbound.
 
 ## Talking to the machine
 
@@ -200,10 +203,11 @@ inbound.
   which the caller would never see. Two keys are refused **with their reason**: the API port
   and the auth mode, because the engine's container fixes both — a value accepted here would
   be a promise this machine does not keep. And there is deliberately **no client list to
-  widen**: this port answers everything that can reach it and keeps no credential at all.
-  That is the boundary, chosen with open eyes (docs/ARCHITECTURE.md records the outage that
-  removed the allowlist cadger used to have); a caller who needs a narrower one puts a firewall
-  rule or a tunnel in front of the port, not a setting inside it.
+  widen**: this port answers everything that can reach it and keeps no client list to widen: ONE token (`CADGER_API_KEY`) is generated at install and gates
+  every route. There is no per-address allowlist — that was removed on purpose
+  (docs/ARCHITECTURE.md records the outage it caused: a client whose DHCP lease moved was
+  refused, and from its side a refusal is indistinguishable from "still starting up"). Needs
+  a narrower boundary still? Put a firewall rule or a tunnel in front of the port.
 
 - **`POST /engine/restart`** — **CHANGES STATE.** Restart the engine now, through exactly
   the marker `POST /engine/flags` raises. The controller is **not** the engine's parent, so

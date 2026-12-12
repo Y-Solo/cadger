@@ -52,6 +52,7 @@ class Config:
     llm_host: str
     llm_port: int
     upstream_key: str
+    api_token: str
     idle_timeout: int
     non_human_users: frozenset
     ctrl_dir: str
@@ -88,6 +89,10 @@ class Config:
             llm_host=env.get("LLM_HOST") or DEFAULT_LLM_HOST,
             llm_port=_int(env, "LLM_PORT", DEFAULT_LLM_PORT, 1, 65535),
             upstream_key=(env.get("API_KEY") or "").strip(),
+            # The ONE credential of this API: every caller must present it as
+            # `Authorization: Bearer <token>`. Empty means NOBODY is served
+            # (fail closed), never "no auth required".
+            api_token=(env.get("CADGER_API_KEY") or "").strip(),
             idle_timeout=DEFAULT_IDLE_TIMEOUT,
             non_human_users=_csv(env.get("NON_HUMAN_USERS") or DEFAULT_NON_HUMAN),
             ctrl_dir=ctrl_dir,

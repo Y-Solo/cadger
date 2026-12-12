@@ -11,41 +11,54 @@ from ctrl import api, engine
 from tests.support import ServerTestCase
 
 
-class OpenApiTests(ServerTestCase):
-    """No client authentication, by design, on a LAN that is not exposed to the internet.
+class AuthTests(ServerTestCase):
+    """Every route sits behind the API token - the one credential of this API.
 
-    This used to filter by IP address, and optionally by token. Both were removed on
-    purpose. The address list broke whenever a client's lease moved - and from the
-    client's side a refused identity is indistinguishable from "still starting up", so it
-    retries and then reports a failure that is really a moved host (a real relay spent five
-    minutes on a 403 and concluded it needed a token that did not exist). The token could
-    only have reached that client through a conversation, which hands the secret to a
-    third-party model. Neither control was worth the failure it caused.
+    The LAN is the boundary, but a device that is not yours must not drive the control
+    plane. The token is read from CADGER_API_KEY (the installer generates 32 random bytes
+    and keeps them 0600 in the container environment). It is checked BEFORE routing, so an
+    unauthenticated caller learns nothing - not even which routes exist.
     """
 
-    def test_a_client_from_anywhere_is_served(self):
+    ROUTES = [("GET", "/health"), ("GET", "/config"), ("GET", "/models"),
+              ("GET", "/v1/models"), ("POST", "/models/select"), ("POST", "/v1/chat")]
+
+    def test_a_request_without_a_token_is_401(self):
         self.start()
-        for method, path in [("GET", "/health"), ("GET", "/config"),
-                             ("GET", "/models"), ("GET", "/v1/models"),
-                             ("POST", "/models/select"), ("POST", "/v1/chat")]:
-            status, headers, _ = self.request(method, path, body=b"{}")
-            self.assertNotIn(status, (401, 403), "%s %s" % (method, path))
+        for method, path in self.ROUTES:
+            status, headers, _ = self.request(method, path, body=b"{}", auth=False)
+            self.assertEqual(401, status, "%s %s" % (method, path))
+            # Even a refusal carries the state header: a client can always tell busy
+            # from free, auth or not.
             self.assertIn("X-LLM-State", headers)
 
-    def test_a_bogus_credential_changes_nothing(self):
-        # Nothing to get wrong: an Authorization header is simply not consulted.
+    def test_a_wrong_token_is_401(self):
         self.start()
         status, _, _ = self.request("GET", "/config",
                                     headers={"Authorization": "Bearer nope"})
-        self.assertEqual(200, status)
+        self.assertEqual(401, status)
 
-    def test_a_non_ascii_header_does_not_crash_the_handler(self):
-        # The old token comparison encoded this by hand, because compare_digest() raises on
-        # a non-ASCII str. The rule is gone; the robustness it needed must not be.
+    def test_a_non_ascii_token_does_not_crash_the_handler(self):
+        # compare_digest() raises on a non-ASCII str; a fuzzed header must answer 401,
+        # never 500.
         self.start()
         status, _, _ = self.request("GET", "/health",
                                     headers={"Authorization": "Bearer \xff\xfe"})
-        self.assertEqual(200, status)
+        self.assertEqual(401, status)
+
+    def test_an_empty_token_serves_nobody(self):
+        # Fail closed: a machine whose installer never ran has no token, and an empty
+        # token must mean "no access", not "every access".
+        self.start(extra={"CADGER_API_KEY": ""})
+        status, _, _ = self.request("GET", "/config", auth=False)
+        self.assertEqual(401, status)
+
+    def test_the_right_token_is_served_on_every_route(self):
+        self.start()
+        for method, path in self.ROUTES:
+            status, headers, _ = self.request(method, path, body=b"{}")
+            self.assertNotIn(status, (401, 403), "%s %s" % (method, path))
+            self.assertIn("X-LLM-State", headers)
 
 
 class HealthTests(ServerTestCase):
@@ -422,7 +435,8 @@ class ProxyTests(ServerTestCase):
         self.start()
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            conn.request("GET", "/v1/stream")
+            conn.request("GET", "/v1/stream",
+                          headers={"Authorization": "Bearer " + self.token})
             resp = conn.getresponse()
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.getheader("X-LLM-State"), "free")
@@ -1299,6 +1313,7 @@ class EngineRestartRouteTests(ServerTestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.putrequest("POST", "/engine/restart")
+            conn.putheader("Authorization", "Bearer " + self.token)
             conn.endheaders()
             resp = conn.getresponse()
             resp.read()

@@ -71,34 +71,32 @@ installer_print_closing() {
     else
         GROUPS_PARAGRAPH="  Nothing was added to your groups: yours already are what cadger needs."
     fi
+    local ip
+    ip="$(ip -4 -o addr show dev "${PC_IFACE:-}" 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | head -1)"
+    [ -n "$ip" ] || ip="<LAN IP of this machine>"
     cat <<EOF
 
 ${C_OK}  +-------------------------------------------------------------+${C_OFF}
 ${C_OK}  |   All set. Your on-demand AI server is ready.                |${C_OFF}
 ${C_OK}  +-------------------------------------------------------------+${C_OFF}
 
-  ${C_STEP}Try it:${C_OFF}
-    cadger engines                which engines are installed
-    cadger pull <model>           pick a model — no root, downloads on first start
-    cadger try [<model>]          run it in YOUR session, on the GPU
-    cadger try --engine <name>    compare another engine (--env for any setting)
-    cadger status                 what the controller reports (JSON)
-    cadger ls                     what is stored on disk, and what it weighs
-    cadger rm <name>              delete a stored model (no root)
-    cadger doctor                 check the whole installation (--root for more)
-    cadger logs                   follow the engine + controller log
-    cadger restart                restart the engine and the controller
-    cadger uninstall              remove cadger from this PC
+  ${C_STEP}cadger API — enter this in Hermes (once):${C_OFF}
+    URL   : http://$ip:$PROXY_PORT
+    Token : ${CADGER_API_TOKEN:-<generated at install>}
+    MAC   : ${PC_MAC} on ${PC_IFACE}   (sent to wake this machine)
+    The token is a secret — it is also in $CADGER_ENV_DIR/cadger.env (0600).
+
+  ${C_STEP}Nothing else is done on this PC.${C_OFF} Everything is configured from the
+  Hermes plugin; when you log in here, cadger stops and the GPU is yours.
 
   ${C_STEP}One-time finish:${C_OFF} log out and back in (or reboot).
 $GROUPS_PARAGRAPH
 
-  Wake-on-LAN : ${PC_MAC} on ${PC_IFACE} (the way to wake this machine)
-  Logs        : cadger logs
+  Wake-on-LAN : ${PC_MAC} on ${PC_IFACE}
   Environment : $CADGER_ENV_DIR/cadger.env (container settings, 0600)
-  State       : $CADGER_STATE_DIR (one directory; 'cadger uninstall' removes it)
+  State       : $CADGER_STATE_DIR  (one directory)
   Model       : ${model_line}
-  Uninstall   : cadger uninstall   (or: sudo $CADGER_UNINSTALL_PATH)
+  Uninstall   : sudo $CADGER_UNINSTALL_PATH
 
 EOF
 }

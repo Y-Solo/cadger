@@ -23,7 +23,35 @@ installer_deploy_env() {
     # read and edit, and which always wins.
     run install -m 0600 -o "$CADGER_LLM_USER" -g "$CADGER_LLM_USER" \
         "$SELF/config/cadger.env" "$CADGER_ENV_DIR/cadger.env"
+    installer_deploy_api_token
     log_ok "$CADGER_ENV_DIR/cadger.env (0600)"
+}
+
+# The client token: ONE credential for the whole API, read by the controller from
+# CADGER_API_KEY. Generated once and KEPT across re-installs - a rotation would
+# silently lock the Hermes plugin out of the machine it was told to drive.
+installer_new_token() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 32
+    else
+        od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+    fi
+}
+
+installer_deploy_api_token() {
+    local deployed="$CADGER_ENV_DIR/cadger.env" token
+    token="$(sed -n 's/^CADGER_API_KEY=//p' "$deployed" 2>/dev/null | tail -1 || true)"
+    if [ -z "$token" ]; then
+        token="$(installer_new_token)"
+        {
+            printf '\n# --- Client authentication ---\n'
+            printf '# The token every API caller must present: "Authorization: Bearer *** # Generated once, kept across re-installs, 0600. The ONE credential of this API.\n'
+            printf 'CADGER_API_KEY=%s\n' "$token"
+        } >> "$deployed"
+        chown "$CADGER_LLM_USER:$CADGER_LLM_USER" "$deployed" 2>/dev/null || true
+        chmod 0600 "$deployed" 2>/dev/null || true
+    fi
+    CADGER_API_TOKEN="$token"
 }
 
 # The substitution table, in ONE place: the Quadlets and the polkit rule are
