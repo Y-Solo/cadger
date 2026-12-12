@@ -154,7 +154,7 @@ second="$(engine_pid)"
 assert_ne "$first" "$second" "a NEW engine process is running (not the old one)"
 
 t_begin "a hold does NOT stop the engine (the flag is a request, not a stop)"
-# 'cadger try' raises this flag through the API to say a caller ASKED for the engine, and
+# a hold (POST /engine/hold) raises this flag through the API to say a caller ASKED, and
 # the supervisor parks on the stop flag ALONE. A machine that stopped here would cancel the
 # very request it is meant to serve - and could never serve one at all.
 third="$(engine_pid)"

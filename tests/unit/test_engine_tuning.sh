@@ -23,7 +23,7 @@ export CADGER_ENV_DIR="$T/env"
 # shellcheck source=/dev/null
 . src/shell/engine.sh
 
-# The CMD the supervisor and 'cadger try' run, with the placeholders filled exactly as
+# The CMD the supervisor runs, with the placeholders filled exactly as
 # they would be. It is written for the container's /data, so the store prefix is
 # rewritten to this test's temporary tree - the only change made to it.
 D="$T/data"

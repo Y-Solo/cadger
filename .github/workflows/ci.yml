@@ -22,6 +22,12 @@ jobs:
           persist-credentials: false
       - name: Syntax-check every part
         run: make check
+      - name: Nothing points at what was removed
+        # The consistency gate: every mention of the local CLI or the privileged
+        # helper is either current or marked historical. It is the check that keeps
+        # the documentation and the code saying the same thing.
+        run: sh tools/verify.sh --stale-only
+
       - name: shellcheck
         run: |
           sudo apt-get update -qq

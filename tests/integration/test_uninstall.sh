@@ -186,7 +186,7 @@ else
 fi
 
 # --- 5. the membership is revoked for the caller the INSTALLER recorded -------------
-# `sudo cadger uninstall` re-execs through sudo, which resets SUDO_USER to root: the
+# Reaching the uninstaller through the CLI re-execs through sudo, which resets SUDO_USER: the
 # uninstaller then could not tell whose memberships to revoke, skipped the per-user step
 # and left the human in 'systemd-journal' for ever. The installer records WHO it added and
 # the uninstaller reads it back, so the revocation no longer depends on the caller's

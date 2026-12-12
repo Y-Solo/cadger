@@ -4,7 +4,7 @@
 # The first real install succeeded end to end and then died in its last act, printing
 # "api_port: commande introuvable": the shared diagnostic engine calls a helper that
 # lives in a library the installer never loaded. Nothing caught it because the CLI has
-# that library, so 'cadger doctor' worked perfectly on the machine it had just built.
+# that library, so the diagnostic worked perfectly on the machine it had just built.
 #
 # So this test loads exactly what install.sh loads and runs exactly what install.sh
 # runs. Any helper the installer forgot to bring shows up here.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # The diagnostic's own honesty.
 #
-# The first version of this test drove the whole `cadger doctor` and asserted on its output.
+# The first version of this test drove the whole diagnostic and asserted on its output.
 # It passed on a machine where cadger is installed and failed on a CI runner where it is not
 # - for what looked like a mystery and turned out to be obvious: the doctor stops early on a
 # bare machine (no account, no state), so the sections under test were never reached. A test
@@ -234,7 +234,8 @@ assert_not_contains "$out" 'REACHED_EXEC_ADMIN' "the helper is not reached under
 assert_contains "$out" 'dry-run' "it says what it would have handed over instead"
 # ...and only when there IS a helper. An API-only install has none: the repairs that
 # need root are skipped and SAID SO, rather than crossing to a command that is not there.
-helper="$T/cadger-admin"; printf '#!/bin/sh\nexit 0\n' > "$helper"; chmod +x "$helper"
+# A helper that EXISTS at CADGER_ADMIN_BIN: the one case where the repair crosses to it.
+helper="$T/privileged-helper"; printf '#!/bin/sh\nexit 0\n' > "$helper"; chmod +x "$helper"
 out="$(DRY_RUN=0 CADGER_ADMIN_BIN="$helper" doctor_fix 2>&1)"
 assert_contains "$out" 'REACHED_EXEC_ADMIN' "a helper that exists is handed over to"
 out="$(DRY_RUN=0 CADGER_ADMIN_BIN="$T/no-such-helper" doctor_fix 2>&1)"

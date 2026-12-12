@@ -15,7 +15,7 @@ DIST          := dist
 ASSEMBLE      := sh tools/assemble.sh --base .
 SHELLCHECK    := $(shell command -v shellcheck 2>/dev/null)
 
-.PHONY: help build check lint test test-unit test-integration install uninstall dist clean
+.PHONY: help build check lint test test-unit test-integration verify install uninstall dist clean
 
 help: ## show this help
 	@printf 'cadger %s\n\n' "$(VERSION)"
@@ -50,6 +50,9 @@ test-integration: build ## integration tests in a sandbox tree (no root, no podm
 
 test-controller: ## unit tests of the controller package (stdlib unittest)
 	@python3 -m unittest discover -s src/controller/tests -t src/controller
+
+verify: ## the whole consistency cycle: syntax, build, suites, no stale references
+	@sh tools/verify.sh
 
 test-one: build ## one test file while iterating: make test-one F=tests/unit/test_flags.sh
 	@test -n "$(F)" || { echo "usage: make test-one F=tests/unit/test_x.sh"; exit 2; }

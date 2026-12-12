@@ -98,7 +98,7 @@ done
 
 t_begin "no placeholder in a descriptor is unknown to the renderer"
 # The renderer's list must contain every {placeholder} a descriptor uses (this is
-# also checked at runtime by 'cadger doctor', on the installed descriptors).
+# also checked at runtime by GET /doctor, on the installed descriptors).
 # Comments and the IMAGE line are excluded: a comment may MENTION a placeholder to
 # document it, and {flavor}/{digest} on the IMAGE line belong to the image
 # resolver, not to render().
@@ -112,7 +112,7 @@ for ph in $(grep -v -e '^#' -e '^IMAGE=' engines/*.conf | grep -o '{[a-z_]*}' | 
 done
 
 t_begin "both renderers know the same placeholders"
-# A descriptor is executed by the CLI (cadger try) AND by the supervisor (the
+# A descriptor is executed by the supervisor (the
 # background session). A placeholder one of them does not know stays literal in the
 # command it builds — that is how PolyStrata's source URL would have been fetched
 # from "{commit}.tar.gz" in the background session while working fine interactively.

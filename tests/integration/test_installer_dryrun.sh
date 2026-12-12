@@ -21,7 +21,7 @@ assert_status 0 "$rc" "exit 0"
 assert_contains "$out" 'Dry run' "it says it changed nothing"
 assert_contains "$out" 'Distribution:' "it identified the distribution"
 assert_contains "$out" 'Detecting the GPU' "it looked at the GPU"
-assert_contains "$out" 'SETUP TASK' "it printed the agent setup prompt"
+assert_contains "$out" 'cadger API' "it printed the connection details"
 assert_contains "$out" 'Wake-on-LAN' "it checked wake-on-lan"
 # The address is whatever this machine has (a runner has no 192.168.x.y), so the
 # assertion is about the prompt carrying the SAME address in both places.
@@ -108,7 +108,7 @@ assert_contains "$(cat "$T2/state/models.conf")" 'REF=file:Qwen3.6-35B-A3B-UD-IQ
     "and leaves the state it read exactly as it found it"
 
 t_begin "the help is honest about the two questions"
-assert_contains "$(./install.sh --help 2>&1)" 'cadger set engine' "how to change the engine later"
+assert_contains "$(./install.sh --help 2>&1)" 'POST /config {"engine"' "how to change the engine later"
 assert_contains "$(./install.sh --help 2>&1)" '--idle-timeout' "the unattended idle option"
 
 t_summary
