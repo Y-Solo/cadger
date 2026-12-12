@@ -73,9 +73,12 @@ jobs:
       - name: Fetch the engine's sources at that ref
         run: |
           set -eu
+          # NOT 'src': cadger has a src/ of its own, and checkout has already put it
+          # there - "destination path 'src' already exists and is not an empty
+          # directory". The two trees must not share a name.
           git clone --depth 1 --branch "${{ steps.desc.outputs.ref }}" \
-            "${{ steps.desc.outputs.url }}" src
-          echo "commit=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            "${{ steps.desc.outputs.url }}" engine-src
+          echo "commit=$(git -C engine-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
         id: src
 
       - name: Build it (no GPU needed to BUILD, only to run)
@@ -85,13 +88,13 @@ jobs:
           owner="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/$owner/cadger-${{ steps.desc.outputs.name }}"
           podman build \
-            -f "src/${{ steps.desc.outputs.dockerfile }}" \
+            -f "engine-src/${{ steps.desc.outputs.dockerfile }}" \
             --build-arg "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04" \
             --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
             --build-arg "CUDA_ARCHITECTURES=${{ steps.desc.outputs.arch }}" \
             --build-arg "STRATA_COMMIT=${{ steps.src.outputs.commit }}" \
             -t "$image:${{ steps.desc.outputs.ref }}" \
-            -t "$image:latest" src
+            -t "$image:latest" engine-src
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
       - name: Publish, then report the DIGEST the descriptor must pin
