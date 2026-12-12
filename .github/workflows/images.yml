@@ -53,7 +53,13 @@ jobs:
           # what was built is always nameable.
           ref="$(get BUILD_REF)"
           if [ "$ref" = "latest" ] || [ -z "$ref" ]; then
-            ref="$(curl -fsSL -m 30 -H 'Accept: application/vnd.github+json' \
+            # AUTHENTICATED on purpose. An unauthenticated call to api.github.com from a
+            # runner is rate-limited by IP - shared with every other job on that host -
+            # and answers 403 rather than 200. That is how this step failed its first
+            # real run: the token is free here and the limit is not.
+            ref="$(curl -fsSL -m 30 \
+                    -H 'Accept: application/vnd.github+json' \
+                    -H "Authorization: Bearer ${{ github.token }}" \
                     "https://api.github.com/repos/$repo/releases/latest" \
                     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
           fi

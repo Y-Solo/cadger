@@ -54,7 +54,13 @@ jobs:
           mkdir -p /tmp/rel && tar xzf dist/cadger.tar.gz -C /tmp/rel
           cd /tmp/rel/cadger
           make build >/dev/null
-          dist/cadger version
+          # The artifacts this release can assemble. 'dist/cadger version' used to be
+          # here: there is no local CLI any more, so what is tested is what DOES ship -
+          # the supervisor (POSIX sh, for an engine image with no bash) and the
+          # provisioner.
+          test -x dist/supervise.sh
+          test -x dist/cadger-provision
+          sh -n dist/supervise.sh
           sudo ./install.sh --dry-run >/dev/null
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
