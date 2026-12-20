@@ -12,7 +12,8 @@
 # engine with the same need is one line there, not another Dockerfile.
 #
 # It is installed on top of the engine image in place, so the tag the installer
-# uses ("localhost/engine-<name>:latest") refers to the finished result.
+# uses ("localhost/cadger-engine-<name>:latest") refers to the finished result
+# once the supervisor layer is built on top.
 # =============================================================================
 ARG ENGINE_IMAGE
 FROM ${ENGINE_IMAGE}

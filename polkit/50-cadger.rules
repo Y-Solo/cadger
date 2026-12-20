@@ -1,67 +1,63 @@
-// cadger — the single privilege grant cadger installs outside the service
-// account's own home: /etc/polkit-1/rules.d/50-cadger.rules.
+// cadger — the single privilege grant cadger installs:
+// /etc/polkit-1/rules.d/50-cadger.rules.
 //
-// Two authorizations live here, and NOTHING else:
+// Everything is granted to ONE account, the unprivileged system service account
+// "cadger" (@@CADGER_USER@@), and nothing else:
 //
-//   (a) the "llm" service account may POWER THIS MACHINE OFF. That account has no
-//       physical session, so login1 refuses it otherwise, and this is what makes
-//       the controller's automatic power-off (when nobody is at the keyboard)
-//       possible.
+//   (a) the three power-off actions of logind, so the controller can power the
+//       PC gaming off after the idle timeout. logind picks the action by what
+//       stands in the way, and refuses the whole call when the matching one is
+//       not granted:
+//         power-off                    the plain case;
+//         power-off-multiple-sessions  when more than one session exists;
+//         power-off-ignore-inhibit     when an inhibitor is registered (GNOME
+//                                      holds a sleep inhibitor while logged in).
 //
-//   (b) members of the human "cadger" group may manage EXACTLY the two cadger
-//       units — nothing else, and only to start / stop / restart them. That is
-//       what makes "restart after a model switch" possible with no root. The unit
-//       name is checked HERE, in the rule: granting the group
-//       org.freedesktop.systemd1.manage-units outright would let any member
-//       restart ANY service on the machine, which is not what was asked for.
+//   (b) the sleep inhibitor (block mode), so systemd-inhibit --what=sleep works
+//       for a service account that has no login session: the machine must not
+//       suspend while the engine holds the GPU. Shutdown is NOT inhibited, so
+//       cadger's own idle power-off keeps working.
 //
-// WHY THREE POWER-OFF ACTIONS AND NOT ONE. logind picks the action by what stands
-// in the way, and refuses the whole call when the matching one is not granted:
+//   (c) manage-units on EXACTLY cadger-engine-*.service, and only
+//       start / stop / restart. The unit name is checked HERE, in the rule:
+//       granting the account manage-units outright would let it restart ANY
+//       service on the machine.
 //
-//   power-off                    the plain case;
-//   power-off-multiple-sessions  asked for when more than one session exists — and
-//                                the service account's own lingering session is one
-//                                of them, on every install;
-//   power-off-ignore-inhibit     asked for whenever an inhibitor is registered,
-//                                which is the NORMAL state of a desktop: GNOME
-//                                holds a sleep inhibitor for as long as somebody is
-//                                logged in.
+// No human user is a member of any cadger group and no human needs any of
+// this: models, settings and engines are managed through the API.
 //
-// Granting only the first is what left an idle machine awake all night: logind
-// answered "requires interactive authentication", the controller logged the
-// refusal and tried again later, and the desktop's own auto-suspend took over.
-// No reboot: nothing in cadger reboots this machine. systemd ships an example rule
-// granting this family to root; this grants less, to one account.
-//
-// polkitd IGNORES a rule file that fails to parse — silently, and then none of the
-// grants above apply. A missing '//' or one stray brace is enough. This file shipped
-// that way once; tests/unit/test_polkit_rule.sh now parses it, so keep it valid.
+// polkitd IGNORES a rule file that fails to parse — silently, and then none of
+// the grants above apply. Keep this file valid JavaScript.
 //
 // Installed by the installer (idempotent), removed by the uninstaller.
 
 polkit.addRule(function(action, subject) {
-    // (a) Power-off, from the service account only.
-    if (subject.user === "@@LLM_USER@@") {
-        if (action.id === "org.freedesktop.login1.power-off" ||
-            action.id === "org.freedesktop.login1.power-off-multiple-sessions" ||
-            action.id === "org.freedesktop.login1.power-off-ignore-inhibit") {
-            return polkit.Result.YES;
-        }
+    if (subject.user !== "@@CADGER_USER@@") {
+        return;
     }
 
-    // (b) Our own two units, for the human group — and only these two verbs.
-    // Narrow ON PURPOSE, and never widened: this is the only grant that reaches a
-    // human session, so it names the units it applies to.
-    //
-    // Honest note: today nothing exercises this path — 'cadger restart' goes through
-    // 'sudo cadger-admin restart', which polkit never sees. The grant is what a
-    // no-root restart would use, and it is here so that changing that needs no rule
-    // change. It is NOT known to work yet, and it is not claimed to.
-    if (action.id === "org.freedesktop.systemd1.manage-units" &&
-        subject.isInGroup("@@GROUP@@")) {
+    var id = action.id;
+
+    // (a) Power-off, from the service account only.
+    if (id === "org.freedesktop.login1.power-off" ||
+        id === "org.freedesktop.login1.power-off-multiple-sessions" ||
+        id === "org.freedesktop.login1.power-off-ignore-inhibit") {
+        return polkit.Result.YES;
+    }
+
+    // (b) Sleep inhibitor (block mode only; shutdown is not inhibited).
+    if (id === "org.freedesktop.login1.inhibit-block-sleep" ||
+        id === "org.freedesktop.login1.inhibit-delay-sleep") {
+        return polkit.Result.YES;
+    }
+
+    // (c) Our own engine units — and only these verbs.
+    if (id === "org.freedesktop.systemd1.manage-units") {
         var unit = action.lookup("unit");
         var verb = action.lookup("verb");
-        if ((unit === "@@LLM_UNIT@@" || unit === "@@CONTROLLER_UNIT@@") &&
+        if (typeof unit === "string" &&
+            unit.indexOf("cadger-engine-") === 0 &&
+            unit.slice(-8) === ".service" &&
             (verb === "start" || verb === "stop" || verb === "restart")) {
             return polkit.Result.YES;
         }

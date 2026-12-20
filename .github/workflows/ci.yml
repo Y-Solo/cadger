@@ -1,8 +1,8 @@
 name: ci
 
-# Runs on every push and pull request. Nothing here needs root, a GPU or podman:
-# that is a property of the project, and the test suite is written so it can be
-# checked on a plain runner (and on the machine it is installed on).
+# Runs on every push and pull request. Nothing here needs a GPU: the controller
+# state machine is tested against a fake systemd host and a fake upstream engine,
+# and the supervisor against a temporary control directory.
 on:
   push:
   pull_request:
@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  shell:
-    name: shell (syntax + lint)
+  test:
+    name: python + supervisor (syntax, lint, tests)
     runs-on: ubuntu-latest
     steps:
       # Actions are pinned to a full commit SHA: a moving tag could change what
@@ -21,74 +21,35 @@ jobs:
         with:
           persist-credentials: false
       - name: Syntax-check every part
-        run: make check
+        run: |
+          python3 --version
+          make check
       - name: shellcheck
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
           make lint
-      - name: The artifacts must assemble
+      - name: The supervisor must assemble
         run: |
           make build
-          test -x dist/cadger
-          test -x dist/cadger-admin
+          test -f dist/supervise.sh
           test -x dist/supervise.sh
-          dist/cadger version
-          # The supervisor runs inside an engine image that may have no bash at
-          # all, so its syntax is checked as POSIX sh, not as bash.
-          sh -n dist/supervise.sh
-
-  test:
-    name: tests (no root, no GPU)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Unit + integration tests
+      - name: Test suite
         run: make test
-      - name: The installer's dry run
-        # Runs the real detection path as an ordinary user and must change nothing.
-        # pipefail: without it, 'tee' succeeds and the step is green even when the
-        # installer itself exited non-zero. The next step greps the log for one string,
-        # which a failing but chatty run could still contain.
-        run: |
-          set -o pipefail
-          sudo ./install.sh --dry-run | tee /tmp/dryrun.log
-      - name: The dry run documented a usable endpoint
-        run: grep -q 'SETUP TASK' /tmp/dryrun.log
-      - name: The uninstaller removes only what it created
-        # 'reversible' is the whole promise, and the uninstaller (userdel, rm -rf of
-        # the store, group removal) needs root to run at all, so it is exercised here
-        # rather than in the rootless suite - which skips it.
-        run: sudo bash tests/integration/test_uninstall.sh
 
-  controller:
-    name: controller (python)
+  dry-run-install:
+    name: installer dry run (Ubuntu, podman)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Unit tests of the controller package
-        # Standard library only, so there is nothing to install and no version to
-        # pin: the same command works on a runner and inside the image.
+      - name: Install podman
         run: |
-          # The directory is in-tree; a gate that passes when it is missing is a gate
-          # that can go green while running nothing at all.
-          test -d src/controller/tests
-          python3 -m unittest discover -s src/controller/tests -t src/controller -v
-
-  image:
-    name: controller image builds
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Build it (podman is preinstalled on the runner)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq podman
+      - name: Dry run changes nothing
         run: |
-          podman build -t cadger-controller:ci src/controller
-          podman run --rm --entrypoint /usr/bin/python3 cadger-controller:ci -c "
-          import ctrl.config as c
-          print('controller imports cleanly')"
+          sudo ./install.sh --dry-run
+          test ! -e /var/lib/cadger
+          test ! -e /etc/cadger

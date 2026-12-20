@@ -1,0 +1,57 @@
+# =============================================================================
+# systemd/cadger-engine.container.in — the engine container (one quadlet per engine).
+#
+# Rendered by the installer / cadger-admin engine add into
+#   /etc/containers/systemd/cadger-engine-<name>.container
+# (system quadlet, ROOTFUL podman). It is never enabled: the controller starts
+# it (systemctl start cadger-engine-<name>.service) only while cadger serves.
+# Stopping the unit stops the container and removes it (Quadlet default), so
+# while a human is at the PC there is no engine container, process, GPU or RAM
+# left behind.
+#
+# The engine runs as the unprivileged "cadger" system uid (PodmanArgs --user),
+# with no capability, no-new-privileges, a read-only root filesystem, no home
+# and no access to the system bus. Its only door is loopback:8080, reached by
+# the controller's OpenAI-compatible API.
+#
+# Placeholders: @@ENGINE@@ @@STATE_DIR@@ @@LLM_PORT@@ @@CADGER_UID@@
+#               @@CADGER_GID@@ @@GPU_QUADLET@@
+# =============================================================================
+[Unit]
+Description=cadger engine @@ENGINE@@ (PC gaming AI engine, isolated)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=cadger-engine-@@ENGINE@@
+Image=localhost/cadger-engine-@@ENGINE@@:latest
+EnvironmentFile=@@STATE_DIR@@/run/@@ENGINE@@.env
+Environment=HOME=/data
+
+# GPU via CDI (from the engine descriptor's GPU_QUADLET)
+@@GPU_QUADLET@@
+
+# Loopback only - never the LAN.
+PublishPort=127.0.0.1:@@LLM_PORT@@:8080
+
+# Model store (writable) + control/state directory (read-only).
+Volume=@@STATE_DIR@@/data:/data
+Volume=@@STATE_DIR@@:/ctrl:ro
+
+# --user: the engine is the unprivileged cadger system uid on the host.
+# --shm-size / memlock for the inference engines; --init = tiny PID 1
+# (signal forwarding + zombie reaping) so the POSIX supervisor works on any
+# engine image; --umask keeps what the engine writes in /data group-readable.
+PodmanArgs=--shm-size 2g --ulimit memlock=-1:-1 --umask=0002 --init --user @@CADGER_UID@@:@@CADGER_GID@@
+
+# --- Hardening ---------------------------------------------------------------
+SecurityLabelDisable=true
+DropCapability=ALL
+NoNewPrivileges=true
+ReadOnly=true
+Tmpfs=/tmp
+Tmpfs=/run
+
+[Service]
+Restart=no
+TimeoutStopSec=120

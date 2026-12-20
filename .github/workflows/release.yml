@@ -48,13 +48,14 @@ jobs:
 
       - name: Smoke-test the tarball the release will publish
         # The tarball is what users actually download: if it cannot assemble its
-        # own commands, publishing it would be a mistake.
+        # supervisor or run its installer dry-run, publishing it would be a mistake.
         run: |
           set -eu
           mkdir -p /tmp/rel && tar xzf dist/cadger.tar.gz -C /tmp/rel
           cd /tmp/rel/cadger
           make build >/dev/null
-          dist/cadger version
+          test -f dist/supervise.sh
+          python3 -c 'import sys; sys.path.insert(0, "src/controller"); from ctrl import cli, admin, install; print("imports ok")'
           sudo ./install.sh --dry-run >/dev/null
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3

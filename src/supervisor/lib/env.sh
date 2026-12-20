@@ -4,7 +4,7 @@
 # Two sources feed it, and they do not have the same authority:
 #   * the descriptor's MODEL_ENV / MODEL_ENV_LOCAL, TUNING_ENV, DEFAULT_ENV,
 #     ENV_STORE - space-separated KEY=VALUE pairs, rendered first;
-#   * /ctrl/engine.env, written by the human (the CLI's `arg` command).
+#   * /ctrl/engine.env, written through the API (PUT /api/v1/engine/env).
 # engine.env WINS: where both set a key, the descriptor's pair is dropped, so
 # `env` never gets the last word against the human. engine.env values are
 # exported VERBATIM (they may contain spaces) instead of going through the
@@ -54,10 +54,11 @@ read_user_env() {
         case "$k" in [A-Za-z_]*) ;; *) cadger_warn "engine.env: ignoring a key that is not a shell name: '$k'"; continue ;; esac
         case "$k" in *[!A-Za-z0-9_]*) cadger_warn "engine.env: ignoring a key with odd characters: '$k'"; continue ;; esac
         # A handful of names would change how the shell or `env` itself behaves - and
-        # CADGER_* are OURS: engine.env is host-written and group-writable, so a line
-        # there could otherwise point the stop flag at a decoy and leave the GPU
-        # borrowed forever, or set the poll interval to zero and spin.
-        case "$k" in PATH|HOME|PWD|IFS|ENV|SHELL|USER|LOGNAME|LD_*) continue ;; esac
+        # CADGER_* are OURS: engine.env is host-written, so a line there could
+        # otherwise point the supervisor at a decoy or set the poll interval to zero.
+        # API_KEY is the loopback key the controller presents to the engine: it comes
+        # from the controller's EnvironmentFile, never from engine.env.
+        case "$k" in PATH|HOME|PWD|IFS|ENV|SHELL|USER|LOGNAME|LD_*|API_KEY) continue ;; esac
         case "$k" in CADGER_*) cadger_warn "engine.env: '$k' is cadger's own - ignoring"; continue ;; esac
         if is_model_key "$k"; then
             cadger_warn "engine.env: '$k' names the model - set it with models.conf (the pull command), ignoring"

@@ -1,0 +1,48 @@
+# =============================================================================
+# systemd/cadger-controller.service.in — the controller (system service).
+#
+# Rendered by the installer into /etc/systemd/system/cadger-controller.service.
+# A native Python service running as the unprivileged system account "cadger":
+# API entry, state machine, boot latch, power-off. It is the ONLY cadger
+# component that runs while a human is at the PC, and it touches nothing of the
+# human's session: no lingering, no user manager, no group membership.
+#
+# Placeholders: @@CADGER_USER@@ @@CADGER_GROUP@@ @@ENV_FILE@@ @@LIB_DIR@@
+#               @@PYTHON@@ @@STATE_DIR@@
+# =============================================================================
+[Unit]
+Description=cadger controller (PC gaming: API, state machine, power-off)
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@@CADGER_USER@@
+Group=@@CADGER_GROUP@@
+EnvironmentFile=@@ENV_FILE@@
+Environment=PYTHONPATH=@@LIB_DIR@@
+ExecStart=@@PYTHON@@ -m ctrl
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# --- Hardening ---------------------------------------------------------------
+# No privilege at all: the controller is a plain user process. The few actions
+# that need authority go through systemd/polkit for exactly this account
+# (power-off, sleep inhibitor, start/stop of cadger-engine-*.service).
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=@@STATE_DIR@@
+
+[Install]
+WantedBy=multi-user.target

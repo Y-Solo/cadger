@@ -2,17 +2,18 @@
 # =============================================================================
 # tools/assemble.sh — build one runnable script from its parts.
 #
-# cadger's sources are split per concern (paths, logging, one file per command),
-# but what gets installed is a SINGLE file: fewer moving pieces in /usr/local,
-# nothing that can go missing after an upgrade, and one artifact to review or
-# sign. This script is the whole build system: POSIX sh, no dependency, so it
-# also runs on the target machine during install.
+# The engine supervisor is split per concern (logging, control files, rendering,
+# environment, engine process, main loop), but what is copied into the engine
+# image is a SINGLE file (dist/supervise.sh): the image has no interpreter to
+# install, and there is one artifact to review. This script is the whole build
+# system: POSIX sh, no dependency, so it also runs on the target machine while
+# the installer or cadger-admin stages the supervisor.
 #
-#   sh tools/assemble.sh --manifest src/cli/MANIFEST --out dist/cadger \
-#                        --syntax bash --shebang '#!/usr/bin/env bash'
+#   sh tools/assemble.sh --manifest src/supervisor/MANIFEST --base . \
+#                        --out dist/supervise.sh --syntax sh --shebang '#!/bin/sh'
 #
 # Every part is syntax-checked before it is assembled, and the assembler fails
-# on the first broken one: a bad build must never reach /usr/local/bin.
+# on the first broken one: a bad build must never reach an engine image.
 # =============================================================================
 set -eu
 

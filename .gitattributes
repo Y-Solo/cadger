@@ -1,0 +1,3 @@
+# cadger is a Linux project: keep LF line endings in the working tree on every OS,
+# so the POSIX supervisor, systemd units, descriptors and config files never carry a \r.
+* text=auto eol=lf
