@@ -1,240 +1,222 @@
 # Architecture
 
-cadger lets an always-on machine borrow a gaming PC's GPU while nobody is using it.
-This document describes the pieces, the path a request and a model change take, the
-state machine that decides who has the GPU, and — the part worth auditing — exactly
-what gets written on the host and by whom.
+cadger is a small set of cooperating pieces around one state machine. This
+document says what each piece owns, how the PC gaming hands its GPU back to a
+human, and where every file lives.
 
 ## Components
 
-- **Controller** (`cadger-controller`) — one container, the only thing on the LAN.
-  It is a small Python package (`src/controller/ctrl/`) and it does four jobs:
-  serve the HTTP entry point, relay requests to the
-  engine with streaming, watch who is at the keyboard, and power the machine off
-  when it is idle. It runs with `Network=host` so it can see the client's real IP,
-  and it is the **only** container wired to the system bus.
-- **Supervisor** (`cadger-llm`) — one container, PID 1 is a strict **POSIX sh**
-  script (`src/supervisor/`) assembled into a single file (`dist/supervise.sh`). It
-  starts the active engine, watches the control files for changes, and stops or
-  starts the engine according to the cut flags. It knows nothing about any specific
-  engine: it renders the descriptor's `CMD` and runs it through `/bin/sh`.
-- **Engine descriptors** — an engine is nothing but a file,
-  `<state>/engines/<name>.conf`, a set of `KEY=VALUE` lines (`engines/llamacpp.conf`,
-  `engines/polystrata.conf`). Nothing about an engine is hard-coded. The CLI and the
-  supervisor read the same format.
-- **State directory** — `/var/lib/cadger`, owned by the service account, group
-  `cadger`, mode `2770`. It holds the model store (`data/`), the engine descriptors,
-  the key/value control files, and the two cut flags. It is mounted into the
-  containers as `/ctrl` (read-only for the engine, read-write for the controller).
-- **systemd units** — the Quadlets in `systemd/cadger-*.container.in` become the
-  service account's user units `cadger-controller.service` and `cadger-llm.service`.
-  There is **no per-user unit**: `cadger try` asks the controller, through the API, so
-  the engine it serves is this one.
-- **CLI** — `src/cli/` assembled into the single file `/usr/local/bin/cadger`, plus
-  the root-only helper `/usr/local/libexec/cadger-admin`.
-
-## The path of a request
-
 ```
-LAN client ──(HTTP, trusted LAN: no credential)──▶ controller ──(loopback)──▶ engine ──▶ streamed back
+             LAN (token)                       loopback (no token)
+ Hermes / any client ──► cadger-controller.service ──► /api/v1/* (CLI, local)
+  (Bearer token)          native Python, user cadger
+                          │  HTTP proxy /v1/* (streamed)
+                          ▼
+                         127.0.0.1:8080  cadger-engine-<name>.service
+                                         rootful podman quadlet (root)
+                                         container runs as cadger uid:
+                                         supervisor (POSIX sh) + engine
 ```
 
-1. The client reaches the controller on `PROXY_PORT`. There is **no client
-   authentication**: the API is open to anything that can reach the port, which on a home
-   LAN means the LAN. This was decided after an outage: the address allowlist it used to
-   enforce refused a client whose DHCP lease had moved, and from that client's side a
-   refusal is indistinguishable from "still starting up" — so it retried, then reported a
-   failure that was really a changed address. An optional token would have had to be
-   delivered through a conversation, which hands the secret to a third-party model.
-2. An accepted request **rearms the idle clock** (`IdleClock`). A refused request does
-   not — a `413` for a body too large cannot keep the machine alive.
-3. `GET /health` is answered directly (no timer rearm), and so is the control API:
-   `GET /version`, `GET|POST /config`, `POST /models/select`, `GET /models`,
-   `GET|POST /engine/flags`, `POST /engine/env`, `GET /engine`, `GET /host`,
-   `POST /engine/restart`. Everything else is
-   **routed before** any
-   parking decision: `/v1/*`, `/props`, `/metrics` and `/engine/settings` are relayed (so a
-   parked engine answers them `503`), a known path with the wrong verb is `405`, and a path
-   outside both sets is answered `404` in both states. This ordering is why a `503` now
-   means "this route exists and needs the engine" and nothing else — relaying EVERY unknown
-   path made an absent route and a parked one indistinguishable, the trap a remote agent
-   fell into.
-4. For a relay, the controller strips hop-by-hop headers, adds its upstream
-   `Authorization` if configured, and opens a loopback connection to the engine
-   (`127.0.0.1:8080`). It then **re-frames** the response as HTTP/1.1 chunked
-   encoding and flushes after every piece, so an SSE stream reaches the client as it
-   is produced rather than after the whole reply is buffered. A status with no body
-   (204, 304) is sent with no body and no `Transfer-Encoding`. If the engine is
-   unreachable, the client gets `503`.
-5. **Every** response — including the framework's own parse errors and the streaming
-   relay — carries an `X-LLM-State` header: `free` (engine may serve) or `busy` (the
-   stop flag is set — a human is logged in). A `cadger try` hold is the **opposite** of
-   busy: the engine is serving the caller who asked, so the state stays `free`. A client
-   can always tell busy from free.
+### `cadger-controller.service`
+System systemd unit (`/etc/systemd/system/cadger-controller.service`), native
+Python package `/usr/local/lib/cadger/ctrl`, runs as the system account `cadger`
+(no home, nologin, no lingering). It is the **single source of truth**:
 
-The relay path is exercised by the controller's own Python suite
-(`src/controller/tests/`, which mounts the real server against a fake upstream);
-the shell `tests/integration` suite covers the CLI. A bug in the documented
-interface is meant to show up in `cadger status`, which calls the same endpoints
-the remote client does.
+- the state machine (`ctrl/controller.py`) and the per-boot latch (`ctrl/state.py`);
+- the human-session probe (`ctrl/sessions.py`: logind over `busctl`/`loginctl`);
+- the API (`ctrl/api.py`: `/api/v1/*`, SSE, relay) and the proxy (`ctrl/proxy.py`);
+- settings/models/engine files (`ctrl/settings.py`, `models.py`, `engine.py`);
+- power-off and the sleep inhibitor (`ctrl/power.py`);
+- operations: benchmark (driven by the tick) and model fetch (background thread);
+- last-good settings restore (`ctrl/lastgood.py`).
 
-## The path of a model change
+It talks to systemd through `ctrl/host.py` (`systemctl start|stop|is-active|show
+cadger-engine-<name>.service`, boot id). Every side effect on the host goes
+through that small interface, which is why the whole state machine is testable
+against a fake host.
 
-A model is one opaque reference string interpreted by the active engine
-(`family/size` for a catalogue engine, `repo[:quant]` for Hugging Face, or
-`file:<name.gguf>` for something already fetched). There are two ways to set it, and
-they write the **same file**:
+The unit is hardened (`ProtectSystem=strict`, `ReadWritePaths=/var/lib/cadger`,
+no capabilities, `NoNewPrivileges`, `ProtectHome`, …). The only actions needing
+authority go through polkit for the account `cadger` alone (power-off, sleep
+inhibitor, start/stop/restart of `cadger-engine-*.service`).
 
-- **`cadger pull <model>`** validates the reference, then rewrites `models.conf`
-  atomically (keeping the tuning), and appends to `known.list`. It needs no root and
-  no restart.
-- **`POST /models/select {family, model}`** validates the names against the controller's
-  charset and writes `models.conf` through the same atomic path.
+### `cadger-engine-<name>.service`
+One **system quadlet** per engine:
+`/etc/containers/systemd/cadger-engine-<name>.container`. It has no `[Install]`
+section and is never enabled: only the controller starts it while cadger
+serves. `Restart=no`; `TimeoutStopSec=120`. Stopping the unit stops the
+container and removes it (Quadlet default).
 
-Either way, the supervisor's main loop takes a **fingerprint** of `models.conf` and
-`engine.env` (`conf_snapshot`). When that fingerprint changes, it stops and restarts
-the engine with the new model — a few seconds later, no root, no reboot. The engine
-then does its own download at start (or loads the local `.gguf`).
+The image `localhost/cadger-engine-<name>:latest` is the engine image wrapped
+with cadger's supervisor (`src/supervisor/`, strict POSIX sh, assembled by
+`tools/assemble.sh`). The container:
 
-Changing the **engine** itself is a different, install-time event: `cadger engine
-<name>` writes `ENGINE` into `settings.conf` and tells you to `cadger restart`
-(which recreates the engine from the new descriptor; it needs the privileged
-helper). For a fresh install of that engine the descriptor's own `DEFAULT_MODEL` is the
-selection - unless that install DOWNLOADED a model, in which case the downloaded one wins
-(it is the one actually on disk; the default may not be there at all).
+- runs as the unprivileged `cadger` uid/gid (`PodmanArgs=… --user <uid>:<gid>`),
+  `DropCapability=ALL`, `NoNewPrivileges=true`, `ReadOnly=true`,
+  `SecurityLabelDisable=true`, no system bus, no home;
+- mounts `/var/lib/cadger` read-only at `/ctrl` (descriptors, models.conf,
+  engine.env, settings.conf, engine.env) and `/var/lib/cadger/data` read-write at
+  `/data` (model store, engine state, `.cadger/` supervisor records);
+- gets its minimal environment from `/var/lib/cadger/run/<name>.env`
+  (`CADGER_ENGINE=<name>`, `API_KEY=<loopback key>`);
+- publishes `127.0.0.1:8080` only.
 
-## A tuning that cannot start is taken back
+The supervisor reads `/ctrl`, renders the descriptor's `CMD` and environment,
+captures the engine's `--help` once, starts the engine as its child, records
+`started`/`died` in `/data/.cadger/last-start`, restarts it when `models.conf`
+or `engine.env` changes, and stops the engine's whole process tree on SIGTERM.
+It does **not** decide whether the engine should run — systemd and the
+controller do.
 
-The controller writes the settings; the ENGINE decides whether they start. When they do not,
-the machine would sit there refusing every attempt while the person who changed them reads
-logs that mention nothing — which is the state this exists to prevent. So cadger keeps the
-settings that **served** — `models.conf`, `engine.env`, and the engine's own recorded run
-config, the file that makes a start fast rather than a full setup — under `last-good/`, and
-puts them back when the supervisor reports a start that **died** younger than that snapshot.
+### CLI, admin, installer
+All Python (stdlib): `ctrl/cli.py` (`cadger`), `ctrl/admin.py` (`cadger-admin`),
+`ctrl/install.py` (called by `install.sh`), shared helpers in `ctrl/util.py`,
+`ctrl/layout.py`, `ctrl/provision.py`, `ctrl/download.py`, `ctrl/doctor.py`.
 
-Three details keep it honest rather than merely automatic. It acts **once per death** (the
-death's own timestamp is remembered, so a controller restart does not restore in a loop); it
-never acts on a death **older than what served** (a crash, a machine switched off at the wall
-is a different story, and putting old settings over a change nobody has tested would be cadger
-inventing an opinion); and it puts **nothing back when the live files already match**, so a
-crash the settings had nothing to do with gets no spurious restart. The verdict itself comes
-from the supervisor, the only component that can tell a start that is still coming up from one
-that exited — and a **park is not a death**, so a human taking the GPU back never undoes
-anybody's tuning.
+## The state machine
 
-What makes both halves possible is the engine's OWN file name. For the model cadger ships, it
-writes `terminal/strata-<its-family-and-pack>.json` where cadger would have derived
-`strata-<family>-<model>.json`, so every finder tries the derived name and then reads the
-folder for the file that ends with the pack. Before that second try the descriptor never
-recognised the model as already set up, so **every start re-ran a full setup** — re-hashing a
-20.5 GB model — that any interruption (a human logging in, a park) left unfinished: a machine
-that looked like it refused to start, with nothing on either side saying why. The controller's
-lookup was missing it too, which is why `GET /engine` reported the last launch's args as
-empty, its own `log_tail` as empty, and `POST /engine/flags` answered 404 for the active local
-model.
-
-## The GPU state machine
-
-Only one thing ever holds the GPU: a process. The question "who?" is answered by the
-two cut flags, checked by the supervisor in its loop. The controller asks the other
-question - **is a human session present?** - exactly once per pass, and both the park
-and the power-off decisions read that one answer, so they cannot disagree.
+Phases (`ctrl/controller.py`): `booting`, `idle`, `starting`, `serving`,
+`draining`, `human`, `off`, `benchmarking`, `powering_off`.
 
 ```
-              nobody logged in (flag cleared)
-   +--------------------------------------------------+
-   |                                                  |
-   v                                                  |
-[ engine serves ] -- human logs in --> stop flag --> [ engine stopped ]
-   ^                     written by         |              |
-   |                     the controller     |              | logout
-   |                                        |              v
-   |                                        |       [ engine serves again ]
-   +----------------------------------------+       (after 2 clear polls)
-
-   nobody logged in AND idle > IDLE_TIMEOUT --> controller powers the host off
+ boot (new boot_id)                       human appears
+ ─────────────────► booting ──► idle ──► starting ──► serving ──┐
+                     │           ▲            │            │       │
+              human  │           │ restart    │ engine     │ human │ stop timeout
+                     ▼           │            ▼ died       ▼       ▼
+                   human ◄── draining ◄── (draining)    draining ──► human
+                     │           ▲            ▲
+             human   │           │ bench      │ power-off due (idle)
+             leaves  ▼           │            │
+                     off ────────┴──► powering_off ◄── (engine stopped)
 ```
 
-- **No session -> the engine serves.** No `stop`, no `try`: the supervisor
-  keeps the engine running.
-- **While it serves, the machine still has a screen, and the screen is a display user.** No
-  session means the login screen, and the login screen needs the card to draw. So the
-  descriptor leaves it a share (`VRAM_RESERVE`, 700 MiB by default — the engine's own Linux
-  default, said out loud), because a card with nothing left cannot produce a login screen,
-  and a machine nobody can log in to is a machine whose GPU nobody can take back. It is the
-  one value cadger sets that is not about the model, and it is the only reason the state
-  below can be left at all.
-- **While it serves, the machine does not suspend.** The engine is up *because* nobody is
-  logged in, and the login screen has a power daemon of its own (GNOME's, inside the `gdm`
-  session) whose packaged default is to suspend after fifteen idle minutes. That timer is the
-  one thing that can end a serving machine in a state it may not come back from: a resume
-  brings the display and the engine back together, and on the machine this was written for one
-  such resume left the login screen unable to draw again - 26,445 aborted frames against 196
-  memory errors, for ten hours - while another deadlocked inside `nvidia_resume` and ended in a
-  hard power-off. So the watch loop holds a logind **sleep** inhibitor for as long as the engine
-  may serve and releases it the moment a human session parks the engine. It inhibits `sleep`,
-  never `shutdown`: the idle power-off below is cadger's own decision and must keep working. The
-  lock is a child process, not a file - nothing is written anywhere, and a controller that dies
-  takes its lock with it.
-- **A human session exists -> the cut.** The controller's watch loop detects a seated,
-  non-`gdm`, non-`llm` session and writes `<state>/stop`. The session counts in ANY
-  state - active, idle, locked, or suspended in sleep - because logind still lists it
-  and a sleep is the desktop's decision, not an abandonment; the incident that made
-  this the rule read a locked (hence sleeping) session as "nobody here" and powered the
-  machine off under its owner. The supervisor sees the flag and stops the engine (TERM,
-  then KILL after `CADGER_STOP_GRACE` seconds so a wedged engine cannot hold the GPU).
-  `X-LLM-State` becomes `busy`.
-- **A `cadger try` hold -> the engine serves instead.** `POST /engine/hold` (with
-  `{"on":true}`) raises `<state>/try`, the same file the human's request has always
-  raised. The supervisor parks on `<state>/stop` **alone**, so this flag never stops the
-  engine: the watch loop clears a stop it finds and the engine comes up, which is what
-  lets a caller ask a machine whose human is sitting at the keyboard. There is no second
-  engine, nothing is copied, and `{"on":false}` (or `cadger try --stop`) releases it.
-- **The human logs out -> the LLM returns.** After `CADGER_HUMAN_CLEAR_POLLS` polls
-  with no session, the controller removes `stop`; the supervisor starts the engine
-  again. No reboot. A logout is the only thing that hands the GPU back — and it drops the
-  hold with it, because a flag with nobody behind it would hold the engine up for nobody.
-- **No session at all, idle and empty -> the host powers off.** With **no session** and
-  no request for `IDLE_TIMEOUT` seconds, the controller asks the host to power off
-  (D-Bus `PowerOff`, `systemctl` as fallback, with bounded backoff on failure). `0`
-  disables automatic power-off. A session present means the host is **never** powered
-  off, in any state.
-- **Boot.** Both flags are cleared at controller start, and the supervisor waits up
-  to 30 seconds for a stale flag, leaving the engine **parked** while one is still
-  set — the controller clears it the moment the machine is free. A flag left by a
-  crash never makes the engine hold the GPU.
+- **booting**: the controller has just started for this boot.
+- **idle**: no human, latch armed, engine not up (no model selected, or waiting
+  for a retry). When a model is selected the next tick writes
+  `run/<engine>.env` and runs `systemctl start cadger-engine-<engine>.service`.
+- **starting**: waiting for the engine to answer `GET /v1/models` on loopback
+  (any HTTP answer counts). If the unit is not active, the controller consults
+  `lastgood`: if a newer tuning killed the start, the settings that last served
+  are put back and it retries; otherwise it waits 30 s before retrying.
+- **serving**: requests to `/v1/*` are relayed with streaming. While the engine
+  answers, the settings are snapshotted in `last-good/` (keep). The idle timer
+  runs from the last accepted request end; an in-flight request blocks the
+  power-off.
+- **draining**: `systemctl stop` was issued; the controller waits until the unit
+  is inactive and the loopback port silent (bounded by 130 s), then goes to the
+  target: `human`, `poweroff`, `restart` (→ `idle` → start), `bench` (→
+  `benchmarking`) or `idle`.
+- **human**: a seated non-greeter session exists. The engine unit is stopped and
+  its container removed; the machine's own sleep decisions are back; cadger
+  never powers off under a human.
+- **off**: retired for this boot (a human was seen since boot). The engine is
+  never started until a new boot; the idle countdown still leads to a clean
+  power-off after the human leaves.
+- **benchmarking**: see below.
+- **powering_off**: `PowerManager` calls logind `PowerOff` (with bounded
+  retry/backoff); the PC gaming goes down.
 
-## What is written on the host, and by whom
+### The boot latch (`state.json`)
 
-This is the whole footprint. If a file is not here, cadger does not create it.
+`BootState` stores `{"boot_id", "retired"}` in `/var/lib/cadger/state.json`.
 
-| Path | Owner / mode | Written by | Notes |
-|------|--------------|-----------|-------|
-| `/var/lib/cadger` | `llm:cadger` `2770` | installer | the one state directory; `setgid` so atomic replaces keep the group |
-| `/var/lib/cadger/models.conf` | `llm:cadger` `0664` | controller (API), CLI (`pull`), installer | active model + tuning |
-| `/var/lib/cadger/settings.conf` | `llm:cadger` `0664` | CLI (`set`), installer | engine, idle timeout, port |
-| `/var/lib/cadger/engine.env` | `llm:cadger` `0664` | CLI (`arg`) | extra per-engine settings |
-| `/var/lib/cadger/known.list` | `llm:cadger` `0664` | controller, CLI | models already asked for |
-| `/var/lib/cadger/stop` | `llm:cadger` `0664` | **controller** (watch loop) | the cut: a human session exists — active, idle, locked or suspended |
-| `/var/lib/cadger/try` | `llm:cadger` `0664` | **controller** (`POST /engine/hold`) | a caller asked for the engine: it serves even while a human is here |
-| `/var/lib/cadger/data/` | `llm:cadger` | the engine (as `llm`) | model store, mounted `/data`; deleted by CLI `rm` |
-| `/var/lib/cadger/engines/*.conf` | `llm:cadger` `0664` | installer | engine descriptors, refreshed each install |
-| `/var/lib/cadger/engines/<name>.built` | `llm:cadger` `0664` | installer | ref + commit of a source-built engine |
-| `/var/lib/cadger/gpu.driver` | `llm:cadger` | installer, `doctor --fix` | driver version the CDI spec was made from |
-| `/home/llm/.config/cadger/cadger.env` | `llm` `0600` | installer | container environment (holds `API_KEY`, the token the engine expects) |
-| `/home/llm/.config/cadger/build/` | `llm` | installer | rootless build contexts |
-| `/home/llm/.config/containers/systemd/cadger-*.container` | `llm` | installer | the two Quadlets |
-| `/home/llm/.config/cdi/nvidia.yaml` | `llm` | installer, `doctor --fix` (as `llm`) | GPU CDI spec, in the account's home, not `/etc` |
-| `/etc/polkit-1/rules.d/50-cadger.rules` | `root` `0644` | installer | the one privilege grant |
-| `/etc/systemd/network/50-cadger-wol.link` | `root` | installer | **fallback only**, if NetworkManager cannot be used |
-| `/usr/local/bin/cadger` | `root` `0755` | installer | the CLI |
-| `/usr/local/libexec/cadger-admin` | `root` `0755` | installer | the privileged helper (not on `PATH`) |
-| `/usr/local/libexec/cadger/uninstall.sh` | `root` `0755` | installer | the uninstaller |
-| `~/.config/containers/systemd/cadger-try.container`, `~/.config/cadger/try.env`, `~/.local/share/cadger/try/` | the human | **an older `cadger try`** | leftovers: `cadger try` and the uninstaller remove them |
-| the NetworkManager profile's `wake-on-lan` | system config | installer (`nmcli`) | **no new file**; left as-is on uninstall |
+- On controller start (or whenever a tick sees a different `boot_id`), a new
+  boot is detected → the latch is cleared and the idle clock restarts.
+- The first time a human session is seen in a boot, `retired` is persisted and
+  the engine unit is stopped. It survives controller restarts, logout, and
+  suspend/resume (same `boot_id`).
+- Only a new boot (cold boot, reboot, power-off + Wake-on-LAN) re-arms cadger.
+- An unreadable `boot_id` is treated as a new boot only when it cannot prove it
+  is the same one; an unreadable session table counts as a human.
 
-The uninstaller removes every row above except the NetworkManager setting (which is
-the machine's own, and reverting it could be the opposite of what the user wants).
-`cadger try` starts nothing now, so it needs no image of its own; an older version ran a
-container in the human's session, and any image that carried over lives in the **human's**
-podman storage, which the uninstaller leaves alone.
+### Human sessions
+`human_session_present()` lists logind sessions (`busctl` JSON, fallback
+`loginctl`). A session with a seat (`seat0`, `seat1`, …) whose user does not
+start with `gdm` is human, in **any** state: active, idle, locked, suspended. A
+session without a seat (SSH, background manager) or the greeter is not.
+
+### Idle power-off
+When nobody is logged in, `IDLE_TIMEOUT` seconds have passed since the last
+accepted request ended, nothing is in flight and no benchmark is running:
+`PowerManager` performs a logind power-off (`busctl … PowerOff false`, fallback
+`systemctl poweroff`). In `serving` this drains the engine first. In `off` (or
+`idle` with no model) the engine is already stopped. `IDLE_TIMEOUT=0` disables
+it. A failing power-off is retried with backoff (5, 10, 30, 60 s); `none` or
+`log` backends exist for installs without polkit and for tests.
+
+While the engine may serve, cadger holds `systemd-inhibit --what=sleep
+--mode=block` (a child process) so the machine does not suspend under it;
+shutdown is not inhibited. In `human`/`off` the inhibitor is released: the PC
+gaming's own sleep policy is its owner's again.
+
+## API and operations
+
+Routes and payloads are documented in [AGENT.md](AGENT.md). Design rules:
+
+- `/api/v1/*` is answered in **every** phase (it only touches files and the
+  controller). `/v1`, `/v1/*`, `/props`, `/metrics` are relayed only while
+  `serving`; otherwise `503` with `{phase, retry_after, retryable}`.
+- Long operations return `202` + `operation_id`; handlers never block on a
+  build, a benchmark or a download.
+  - **bench**: tick-driven inside the controller. Stop engine (if any) → drop
+    files matching the descriptor's `BENCH_RESET` globs → write
+    `BENCH_ENV=<mode>` into `engine.env` → start unit → wait for the engine to
+    answer (bounded by `CADGER_BENCH_TIMEOUT`, 3600 s). The previous value is
+    restored on failure/abort.
+  - **fetch**: a background thread streams to `<data>/gguf/<name>.part`,
+    verifies sha256/size, renames. Progress is in the operation record.
+- `GET /api/v1/events` is SSE with a bounded per-client queue (slow clients
+  drop events, not publishers) and a 10 s heartbeat.
+- Errors: `{"error": {"code", "message", "details"}}`; `X-LLM-State` on every
+  response; unknown paths are `404` regardless of phase.
+
+## Files on the host
+
+| Path | Owner / mode | Role |
+|---|---|---|
+| `/var/lib/cadger/` | cadger:cadger 0750 | state directory |
+| `…/settings.conf` | cadger 0640 | `IDLE_TIMEOUT`, `ENGINE` (re-read live) |
+| `…/models.conf`, `known.list`, `engine.env` | cadger 0640 | model, history, extra env |
+| `…/engines/<name>.conf` (+ `.built`) | cadger 0640 | engine descriptors and build records |
+| `…/data/` (`gguf/`, `.cadger/`, engine state) | cadger 0750 | model store and supervisor records |
+| `…/run/<name>.env` | cadger 0600 | quadlet `EnvironmentFile` |
+| `…/state.json` | cadger 0640 | boot latch |
+| `…/last-good/` | cadger 0750 | snapshot of what last served |
+| `…/host`, `…/gpu.driver` | cadger 0640 | GPU record for `GET /host` / `GET /doctor` |
+| `…/build/` | root 0700 | image build cache (engine clone, supervisor stage) |
+| `/etc/cadger/cadger.env` | root:cadger 0640 | controller environment (port, backend, state dir) |
+| `/etc/cadger/api-token` | root:cadger 0640 | Bearer token / OpenAI API key |
+| `/etc/systemd/system/cadger-controller.service` | root 0644 | controller unit (enabled) |
+| `/etc/containers/systemd/cadger-engine-<name>.container` | root 0644 | engine quadlet (never enabled) |
+| `/etc/polkit-1/rules.d/50-cadger.rules` | root 0644 | the one privilege grant |
+| `/usr/local/lib/cadger/` | root 0644/0755 | Python package `ctrl/` + assets |
+| `/usr/local/bin/cadger` | root 0755 | CLI wrapper |
+| `/usr/local/libexec/cadger-admin`, `…/cadger/uninstall.sh` | root 0755 | root-only helper / uninstaller |
+| `/etc/cdi/nvidia.yaml` | root | NVIDIA CDI spec (regenerated by `doctor --fix`) |
+| `/etc/systemd/network/50-cadger-wol.link` | root 0644 | Wake-on-LAN fallback only (no NetworkManager) |
+
+No human session gets a cadger group, a lingering user manager or a systemd user
+unit: the only daemon is the system controller, and the engine container exists
+only while cadger serves.
+
+## Why these choices
+
+- **System units instead of rootless user units + linger**: nothing of cadger
+  lives in a human's `loginctl` or user manager. Rootful podman + the quadlet
+  give one obvious place for the engine lifecycle, while the container itself
+  runs as the unprivileged `cadger` uid.
+- **The controller is native Python**: ~20 MiB instead of a container runtime
+  around it, direct access to systemd/polkit/logind, one stdlib dependency
+  (python3), and no second image to build or keep updated.
+- **Boot latch rather than logout detection**: after a human used the PC gaming,
+  it must be able to power off and be woken by Wake-on-LAN with a fresh boot;
+  restarting at logout would fight the human and the desktop's sleep policy.
+- **No `try`/`hold`**: there is no second "manual" way to hold the GPU. While a
+  human is at the PC gaming, cadger is absent; a remote caller uses the API and
+  the latch.
+- **Only PolyStrata is shipped**: llama.cpp was removed from the package. An
+  engine is data (`engines/template.conf` + [ENGINES.md](ENGINES.md)); adding
+  one is a descriptor file, `sudo cadger-admin engine add <name>`, and a
+  `POST /api/v1/engine`.

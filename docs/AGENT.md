@@ -1,360 +1,275 @@
-# The agent's side of the wire
+# The agent's side of the wire (HTTP API)
 
-The README shows the shape of it. This is the fine print, for whoever writes the
-client: every endpoint, what it promises, and the two or three traps worth knowing
-before you find them at three in the morning.
+Everything a remote agent (Hermes on the NAS, any OpenAI-compatible client)
+needs. The controller never calls out; the only direction is inbound.
 
-Nothing here needs a credential. CADGER trusts your LAN, which is deliberate — see
-*Security* in the README — and it never calls out. The only direction it knows is
-inbound.
+## Authentication
 
-## Talking to the machine
+- **Loopback** (`127.0.0.1`, `::1`): trusted, no token. That is the local CLI.
+- **Every other address**: `Authorization: Bearer <token>`, where `<token>` is
+  the one printed by the installer (`/etc/cadger/api-token`, 0640 root:cadger).
+  The same value is the OpenAI API key for `/v1/*`. Missing/wrong → `401`
+  (`{"error": {"code": "unauthorized", ...}}`, `WWW-Authenticate: Bearer`).
 
-- **`GET /health`** → `200 ok` as soon as the controller is up. It is a **liveness
-  probe only** and deliberately does **not** rearm the idle timer: polling it in a
-  loop is how you keep a sleeping PC awake all night. Don't.
+## Conventions
 
-  **`ok` is not availability.** Two axes, two questions: liveness ("the controller is
-  up and can talk to you", what this route is for) and state ("is a human holding the
-  GPU right now"). The state rides on every answer's `X-LLM-State` header — `free` means
-  serve away, `busy` means a human has the machine and the engine is parked. So `/health`
-  answering `ok` while `GET /models` says `state: busy` is both true at once: the API is
-  up, and it is not going to serve you. Read availability off `X-LLM-State == free`.
+- Every response carries **`X-LLM-State: free|busy`**. `busy` means the engine is
+  stopped on purpose (a human is at the PC gaming, cadger is retired, a benchmark
+  is running, or the PC gaming is powering off / draining); `free` otherwise.
+- Every error has one shape:
 
-- **`GET /version`** → `{"version": "<stamp>"}` — the build this API is. Read-only, one
-  key, and answered by the controller **alone** (never relayed), so it names the
-  deployment while the engine is parked — the moment a caller otherwise cannot tell which
-  build it reached. `<stamp>` is the release the installer built (the same `version` file
-  the CLI is stamped from); a build whose stamp cannot be read honestly answers
-  `"unknown"`, never an empty string and never an invented number.
+  ```json
+  {"error": {"code": "bad_request", "message": "human readable", "details": {}}}
+  ```
 
-- **`GET /models`** → three lists, and only one of them is a menu:
-  - `active` — the model this PC is set to serve, with the context window it was
-    asked for, the cache format, and whether it reads images (all empty if nobody has
-    asked, which is the honest answer: that value is the engine's choice, not cadger's).
-    `vision` is the one that can make a start FAIL: `"yes"` makes the engine load a
-    picture reader it must find in the store, and a reader is a second file no cadger
-    route fetches — if it is empty, images are off, and only somebody AT the PC can
-    change that (`cadger vision on`);
-  - `available` — everything the store **holds**, in a shape you can select right
-    now: an inventory of the folder, so a file fetched a minute ago is already in it.
-    A model made of several files is here as ONE entry, under the reference the engine's
-    own descriptor gives it (`MODEL_n_REF` — for these engines the first shard, which is
-    exactly what a client selects for the set), and only when every one of its files is
-    present. Its parts are never listed separately, and a set missing a shard is not
-    offered at all: half a model is a choice that cannot start;
-  - `known` — everything ever asked for, including what the disk no longer has.
+- Unknown route → `404 not_found` in both states; known path, wrong verb → `405`
+  with an `Allow` header.
+- Long work (benchmark, model download) is an **operation**: the POST answers
+  `202 {"ok": true, "operation_id": "...", "operation": {...}}`; poll
+  `GET /api/v1/operations/{id}` until `state != "running"`.
+- Accepted requests (`/v1/*` relay, settings, model, engine env/flags/bench,
+  fetch, restart, wake) rearm the idle timer; `GET /api/v1/state`, `/health` and
+  `/doctor` do not.
 
-  **Offer `active` plus `available`.** Never offer `known`; never offer a picture
-  reader (`mmproj*`) as a chat model; and never offer the parts of a split model
-  (`…-NNNNN-of-NNNNN.gguf`) — the parts are one model, and offering a third of one
-  is offering a model that cannot load.
+## Phases
 
-- **`POST /models/select`** with `{"family":"...","model":"..."}` switches the
-  active model. Add `"context":N` to set the window in the same breath, `"kv":"q8_0"` to set the
-  cache format (any well-formed format name is passed through; `q4_0` alone is refused here,
-  with the reason, because upstream silently runs it as `fp16` — and this format
-  is what the window COSTS in VRAM), and `"vision":"yes"` when the
-  model should read pictures — the engine is told to load
-  a picture reader only while it sets a model up, so **omitting `vision`** (the
-  default) is what keeps a stale "yes" from meeting the next text-only model and
-  costing you a refused start.
+| Phase | Meaning |
+|---|---|
+| `booting` | controller just started for this boot, first decision pending |
+| `idle` | nobody is at the PC gaming, cadger is armed, engine not up yet (no model selected, or waiting to start) |
+| `starting` | engine unit started, waiting for the engine to answer on loopback |
+| `serving` | engine answers: `/v1/*` is relayed to it |
+| `draining` | engine unit is being stopped (target: human, poweroff, restart, bench, idle) |
+| `human` | a human session is open: the GPU is theirs, no engine container exists |
+| `off` | **retired for this boot**: a human was seen since boot; no engine until a new boot (power-off + Wake-on-LAN / reboot) |
+| `benchmarking` | a benchmark is running (setup/tuning with the chosen mode) |
+| `powering_off` | the PC gaming is being powered off after the idle timeout |
 
-  `"kv": null` **removes** the cache format, which is a setting like any other and the one an
-  engine with a faster self-chosen mode needs (PolyStrata's BasinKV engages only while no
-  format is named). It is NOT the same request as `"kv": ""`: an empty **string** is refused,
-  because that is what a client sends by accident, and because a bare `KV=` in `engine.env` is
-  what hands the engine a `--kv` with nothing after it — the option then eats the next
-  argument and the start dies. The answer reports `kv` as `""` when no format is set, in the
-  same spirit as `context`.
+## `/v1/*` — OpenAI-compatible relay
 
-- **`/v1/*`** — the OpenAI-compatible API, streamed. A request here rearms the idle
-  timer **when it arrives and again when it ends**, and it is **never** cut short:
-  the machine powers itself off only once the delay has run out with nothing asked
-  *and nothing being served*. A long generation, or a long prompt being read, is
-  left to finish — however long it takes.
+`/v1`, `/v1/*`, `/props`, `/metrics` are relayed **only while `phase == "serving"`**,
+streamed chunk by chunk (SSE works). The controller replaces `Authorization`
+with its loopback key; the client's token is not forwarded.
 
-- **`GET /host`** — which machine is serving you: CPU and cores, RAM total and
-  available, load, uptime, the disk behind the store, and the graphics card with its
-  VRAM and driver. The controller shares this machine's kernel, so the first ones
-  come from `/proc`; the **card** comes from a record the installer wrote, because
-  the device is mounted only into the engine's container. Every field is optional on
-  purpose: no card, or no record yet, is an answer rather than an error.
+In **any other phase** the same path answers **`503`**:
 
-- **`GET /engine`** — what the engine **is**: the descriptor that declares it, the
-  tuning in force (*and which half of it the descriptor actually hands over* —
-  `tuning_forwarded`), the options a person set on this model, **the arguments the engine
-  generated for itself** (`engine_args`, i.e. what it was last STARTED with — the nearest
-  thing to a measurement that exists while it sleeps), and the tail of the engine's own
-  log, where a start that failed says why.
+```json
+{
+  "error": {"code": "engine_not_ready", "message": "...", "details": {"phase": "starting"}},
+  "phase": "starting",
+  "retry_after": 5,
+  "retryable": true
+}
+```
 
-  Read the two option lists together and they mean different things: `engine_args` is what
-  ran, `flags` is what the person asked for on top. And a prompt length in `log_tail` is
-  not a window — it is the biggest prompt anybody has sent.
+| phase | `error.code` | `retryable` | `retry_after` | what to do |
+|---|---|---|---|---|
+| `booting` | `engine_not_ready` | true | 3 | retry |
+| `idle` | `engine_not_ready` | true | 5 | retry (cadger starts the engine if a model is selected) |
+| `starting` | `engine_not_ready` | true | 5 | retry; a cold start takes minutes |
+| `draining` | `engine_not_ready` | true | 5 | retry |
+| `benchmarking` | `benchmarking` | true | 30 | retry later |
+| `serving` | `engine_unreachable` | true | 5 | the engine did not answer: check `/api/v1/engine/logs` |
+| `human` | `human_present` | **false** | `null` | **stop retrying**: a human is using the PC gaming |
+| `off` | `retired` | **false** | `null` | **stop retrying**: cadger is retired for this boot; it returns after a power-off + Wake-on-LAN |
+| `powering_off` | `powering_off` | **false** | `null` | stop retrying |
 
-  The **environment** comes in two halves and the field names say which is which. `env` is
-  `engine.env`, the one file a caller may write (`POST /engine/env`). It is **not** the whole
-  environment: the tuning reaches the engine through the descriptor's own `MODEL_ENV` /
-  `TUNING_ENV` / `ENV_STORE`, which `env_from_descriptor` renders from models.conf
-  (engine.env wins where both name a key, which is why a key it already sets is left out
-  there). So `VISION=yes` shows up in `env_from_descriptor`, not in `env` — and `vision` in
-  `tuning` with `vision: true` in `tuning_forwarded` becomes a claim you can **check**
-  against it rather than trust.
+A request accepted while serving is held **in flight** until it finishes; the
+idle power-off never cuts a generation or a slow request.
 
-  `log_tail` is a **tail** — the last 40 lines. `log_tail_truncated` says the log held more
-  than that, so a short tail is never mistaken for the whole log: the error a start failed
-  with is often older than the last few lines.
+## Control routes (`/api/v1`)
 
-  `launch_tail` is the other half, and the one to read FIRST when the engine is **down**:
-  the output of the last launch, as CADGER itself saw it, truncated at every start so it
-  describes this launch rather than a pile. The engine writes its own log (the `log_tail`
-  above), and a start that dies before writing a line of it leaves a caller with nothing to
-  read — which is exactly the case worth reading, because the words that explain the death
-  went to the supervisor's stderr, where no route could reach them. A machine that refused
-  every `--mtp` start showed a log holding nothing but the engine's `--help` and no reason
-  at all; that reason is here. Read from the store (`.cadger-launch.log`), with the engine's
-  key taken out like any other answer.
+### `GET /api/v1/health`
+`{"ok": true, "version": "..."}` — liveness only, does not rearm the idle timer.
 
-  `last_start` is the supervisor's own verdict on that launch, and the shortest answer to
-  "why will it not come up": `{"result":"started","at":…,"pid":…}` or
-  `{"result":"died","at":…,"rc":2}`. It comes from the component that actually started the
-  thing, so it tells "still loading" apart from "refused and exited" — which no log can. It is
-  also what the controller uses to put back the settings that last served, so a start that
-  dies is answered within a poll rather than at the next install.
+### `GET /api/v1/state`
+The whole picture:
 
-- **`GET /engine/flags`** reads the options a person has set on the model in force — the
-  same list `GET /engine` reports, under the route a caller would guess — **and what the
-  engine says IT takes**: `accepted` is every option name the engine's own `--help` named,
-  captured by the supervisor at start and served from here, which is the point (a caller
-  writing while the engine is parked cannot ask it anything). `accepted` is **null** until
-  the engine has been asked, and that is not the same as `[]`: null means "cannot validate",
-  and a caller that treats it as "no options" would be guessing. `accepted_at` says when the
-  answer was taken, and `accepted_from` says where it is kept — in the engine's **store**
-  (`STORE`), not in the control directory, because the engine's container mounts the control
-  directory read-only on purpose (that is what stops a broken engine from editing what cadger
-  believes). A descriptor that names no store, or no way to ask, gets no catalogue at all:
-  `null`, honestly, rather than a guess.
+```json
+{
+  "version": "0.6.29",
+  "phase": "serving",
+  "llm_state": "free",
+  "boot_id": "…",
+  "retired": false,
+  "human": false,
+  "engine": "polystrata",
+  "engine_running": true,
+  "running_engine": "polystrata",
+  "model_selected": true,
+  "model": {"ref": "file:…gguf", "family": "file", "model": "…gguf",
+            "context": "", "kv": "", "vision": "no"},
+  "idle_timeout": 300,
+  "idle_seconds": 12.3,
+  "inflight": 0,
+  "benchmark": null,
+  "poweroff_enabled": true,
+  "proxy_port": 8081,
+  "capabilities": {"openai_proxy": "/v1", "events": "/api/v1/events",
+                   "bench": true, "bench_values": ["quick", "thorough"],
+                   "fetch": true, "operations": true, "auth": "…"},
+  "updated_at": "2026-…Z"
+}
+```
 
-- **`POST /engine/flags`** with `{"set":["--option","value"]}` and/or
-  `{"clear":["--option"]}` — writes those options into the store the engine keeps as
-  **the person's own**. Its setup does not eat them, and it applies them over what it
-  generated, at every start. That file is found by the model it **names**, not by a name
-  cadger derives: its name is the engine's own (its family and pack —
-  `strata-qwen4-qwen4-35b-a3b-ud-iq4_xs.json` while the reference is a `.gguf` file name),
-  so the folder is read for the config that names the model in force. Options its own
-  launcher writes (`--model`, `--api-key`, `--host`, `--port`…) are refused, with that
-  reason. A request carrying one bad
-  option writes nothing at all. Writing here also asks the supervisor to restart the engine,
-  so what you set takes effect in a few seconds rather than at some later start: those
-  options live in the engine's own run config, which IT rewrites every time it sets a model
-  up, so the request travels through a marker cadger owns (watching the engine's file would
-  restart for ever). `GET /engine` carries the tail of the log if that start fails.
+### `GET /api/v1/events` (SSE)
+Server-Sent Events. Sends an initial snapshot and then every state transition:
 
-  The answer says what a **clear** actually did: an option that is not the person's own —
-  the engine's setup wrote it into the **base args** — has nothing here to drop, and is
-  reported under `not_cleared` with the `note` naming it. `--no-draft` is the case that
-  exists: clearing it changes nothing, and the engine's own `--mtp on` (see
-  `POST /engine/env` below) is what writes the base args without it.
+```
+event: state
+data: {"seq": 12, "type": "state", "state": {… same shape as GET /state …}}
+```
 
-- **`POST /engine/env`** with `{"set":{"KEY":"value"}}` and/or `{"unset":["KEY"]}` —
-  the one file a caller may write for an engine, with no root. The supervisor watches
-  it, so a change restarts the engine and the new value takes effect. A key the
-  supervisor would refuse — not a shell name, `PATH`, `LD_*`, `CADGER_*`, or one that
-  names the model — is refused here too, **all or nothing**: a setting that is
-  accepted is a setting that lands.
+`: ping` comment every 10 s. On a slow client the oldest pending events are
+dropped; re-read `GET /api/v1/state` after reconnecting.
 
-  A value that is **empty** is refused as well, and that is not pedantry: these lines are
-  exported verbatim and the engine reads several of them as a flag's value, so `KV=` hands it
-  a bare `--kv` that eats the next argument and dies. A machine was locked out exactly that
-  way — the setting looked removed in the file, the engine refused every start, and every
-  start re-asked for the same empty value. To go back to the engine's own default, REMOVE the
-  key: `{"unset":["KV"]}`, or `cadger arg -KV`.
+### `GET /api/v1/engines`
+List of installed descriptors: `name`, `title`, `gist`, `homepage`, `active`,
+`capabilities` (`bench`: `{env, values, reset}` or null; `flags`: bool),
+`built` (`ref`, `commit`, `image`, `built`), `problems` (static validation).
 
-  Two of the engine's own choices are **setup** options, and the shipped descriptor
-  translates them for you: `MTP` (`on`/`off` — the draft layer, the one lever that changes
-  this engine's speed materially) and `DRAFTER` (`mtp`, `dflash2`, `dfly2` — which drafter it
-  uses). Unlike the tuning, these are handed to the engine's own setup on **every** run, so
-  a value set once holds and `off` takes it back. That is deliberate: the recorded config
-  outranks everything an API caller can write into the engine's file, and the base args it
-  wrote — `--no-draft` — could be turned off and never on again. A word the descriptor does
-  not know is not passed, and it says so in the engine's own log, where a start explains
-  itself. Whether it took is readable: `GET /engine` shows the engine's launch line.
+### `GET /api/v1/engine`
+What the active engine is: descriptor headline (`descriptor`,
+`descriptor_other_keys`), `tuning` + `tuning_forwarded`, `env` (engine.env),
+`env_from_descriptor`, `flags`, `engine_args`, `engine_args_from`,
+`flags_path`, `log_tail` + `log_tail_truncated`, `launch_tail` +
+`launch_tail_truncated`, `last_start`, `capabilities`, `paths`, and
+`runtime` (`phase`, `unit`, `running`).
 
-  The third key the shipped descriptor knows is **not about the model at all**: `VRAM_RESERVE`
-  (MiB, digits only) is the share of the card the engine leaves free, passed as
-  `--vram-reserve-mib`. It exists because while this engine serves, the machine's only display
-  user is the **login screen** — the controller counts no `gdm` session as a human — and a card
-  with nothing left is a login screen that cannot draw: a machine nobody can log in to, and
-  therefore a GPU nobody can take back. Left unset, the engine's own default stands, which on
-  Linux is **700 MiB**; its setup tip names 1500 instead, but that figure was measured on
-  Windows, where WDDM stalls the GPU once the desktop's programs want memory, and its 3072 is
-  for an AMD desktop living BESIDE a full expert cache. Ask for another value only from a
-  measurement. A reserve the engine's own recorded args already name is left alone — that file
-  is the person's, and this knob will not silently outrank it.
+### `POST /api/v1/engine`
+`{"name": "polystrata"}` — switch the active engine (an installed descriptor).
+Applies immediately when serving (engine restarts) or at the next boot
+otherwise. `400 no_such_engine` for an unknown name.
 
-- **`POST /config`** with `{"idle_timeout":N}` and/or `{"engine":"name"}` — cadger's own
-  runtime settings, and the only two a caller may change from here. `idle_timeout` is
-  seconds with nobody logged in and nothing being served (`0` = never power off); the
-  controller re-reads it within seconds, so nothing restarts. `engine` must be an installed
-  descriptor — a machine told to run one it does not have is a start that cannot work,
-  which the caller would never see. Two keys are refused **with their reason**: the API port
-  and the auth mode, because the engine's container fixes both — a value accepted here would
-  be a promise this machine does not keep. And there is deliberately **no client list to
-  widen**: this port answers everything that can reach it and keeps no credential at all.
-  That is the boundary, chosen with open eyes (docs/ARCHITECTURE.md records the outage that
-  removed the allowlist cadger used to have); a caller who needs a narrower one puts a firewall
-  rule or a tunnel in front of the port, not a setting inside it.
+### `GET /api/v1/engine/env` · `PUT /api/v1/engine/env`
+`GET` → `{engine, env, path}`.
 
-- **`POST /engine/restart`** — **CHANGES STATE.** Restart the engine now, through exactly
-  the marker `POST /engine/flags` raises. The controller is **not** the engine's parent, so
-  it starts nothing itself: it asks the **supervisor**, which fingerprints that marker
-  (`conf_snapshot`), stops the engine it holds and starts it again. Use it when nothing
-  else would restart the engine — a change to an option the engine keeps in its own run
-  config, or a plain deterministic restart of the campaign. No body; the answer is the
-  flags route's own shape: `ok`, `state`, `note`, and the `accepted` / `accepted_from` /
-  `accepted_at` trio.
+`PUT` body: `{"set": {"KEY": "value"}}` and/or `{"unset": ["KEY"]}` (all or
+nothing). Refused with `400`: keys that would change the shell/supervisor
+(`PATH`, `HOME`, `LD_*`, `CADGER_*`, `API_KEY`), keys that name the model
+(`FAMILY`, `MODEL`, `MODEL_PATH`), empty values (remove the key instead), line
+breaks, non-shell names. The engine restarts within seconds when cadger is
+serving. `KV=` is refused as an empty value; use `{"unset": ["KV"]}`.
 
-  **While the engine is parked** (the stop flag is set — a human at the keyboard) this is a
-  **no-op that says so**: the supervisor never starts the engine while a hold is set, and
-  this does **not** clear the hold — a restart that fought the park would take the GPU back
-  from the person using it. The request is recorded, `state` is `busy`, `note` says the
-  engine stays parked, and it comes up with the current settings once the hold clears. Like
-  the other controls it is answered **while parked**; parking does not gate it, because it
-  needs the store (the marker), not the engine.
+PolyStrata knobs that live here: `CONTEXT`, `KV`, `VISION`, `TUNE`
+(`quick|thorough|skip`), `MTP` (`on|off`), `DRAFTER` (`mtp|dflash2|dfly2`),
+`VRAM_RESERVE` (MiB). The model itself comes from `models.conf`.
 
-  `accepted` is populated by the engine's own start — the supervisor captures its `--help`
-  then, which is what a restart makes happen: `null` until the engine has first been asked,
-  then the list of names it named. `accepted_at` is when that capture was taken, and it is
-  **not** a per-restart clock (the capture is skipped while it is newer than the
-  descriptor); for what a *specific* start actually ran, read `GET /engine` →
-  `engine_args`.
+### `GET /api/v1/engine/flags` · `PUT /api/v1/engine/flags`
+Reads/writes the options the engine keeps as the person's own (`user_args`) in
+its own run config (`ARGS_CONF`).
 
-- **`POST /engine/hold`** — **CHANGES STATE.** Ask **this machine's own engine** to serve
-  (`{"on":true}`) or let it park again (`{"on":false}`) — what `cadger try` calls. This is
-  the one thing the other routes cannot arrange: whether the engine may run while a human is
-  at the keyboard. It raises or drops the `hold` flag the supervisor watches, and the
-  supervisor parks on the **stop** flag *alone*, so a hold is the opposite of a stop — a
-  stale stop left over from a moment ago is cleared, and that is what lets the engine start.
+- `GET` → `{engine, flags, flags_path, accepted, accepted_from, accepted_at}`.
+  `accepted` is the option names the engine's own `--help` printed (captured by
+  the supervisor, `null` until asked).
+- `PUT` body: `{"set": ["--option", "value"]}` and/or `{"clear": ["--option"]}`.
+  Launcher options (`--model`, `--api-key`, `--host`, `--port`, ...) and
+  non-settings (`--help`, ...) are refused. The earlier file is kept as `.bak`;
+  what was written is read back and restored on failure. The answer reports
+  `not_cleared` for options that are the engine's own (base args), and `note`.
+  `404 not_found` until the engine has written its run config for this model.
 
-  There is **no second engine** behind it. The engine, the store, the model and the settings
-  are the machine's own; what a caller wants changed, it changes with the route that owns it
-  (`POST /engine/env`, `POST /engine/flags`, `POST /models/select`, `POST /config`) and then
-  asks for this. `cadger try` is a thin client over exactly those calls, and that is the
-  point: a test that reimplemented the command line, the workdir or the image would be a
-  second source of truth — reproducing the service, then competing with it for one GPU.
+Writing here restarts the engine within seconds while serving.
 
-  `hold` is `true`/`false`, `changed` says whether **this** call made the difference, and
-  `state` is `busy` only for a **stop**: a hold means the LLM is being *used*, so `/health`
-  and `/v1/models` keep answering — reporting `busy` here would 503 the caller who just
-  asked. The hold ends with `{"on":false}`, with a restart, or with the human session; a flag
-  left behind after a logout is dropped by the watch loop, so a stale hold can never keep the
-  engine up for nobody. Answered **while parked**, like the other controls: it needs the
-  store, not the engine.
+### `POST /api/v1/engine/bench`
+`{"mode": "quick"}` (modes come from the descriptor's `BENCH_VALUES`). Returns
+`202` with an operation. The operation:
 
-- **`/engine/settings`** — the engine's *own* settings view, relayed: `GET` lists what
-  it accepts and what each one means, `POST {"set":{…}}` changes them (checked
-  against that list, backed up, kept across starts). This is where an engine's
-  particularities live — **including the names it answers to**: set `aliases` and the
-  model appears in `/v1/models` under that name *as well as* its own, so the
-  dropdown on your always-on machine can say `Qwen4 35B` instead of a quantisation
-  string. Each alias gets its own id and an `alias_of`, so a client already pointed
-  at the old name is not broken by the new one.
+1. stops the engine if it is running;
+2. drops recorded configs matching the descriptor's `BENCH_RESET` globs (mapped
+   from engine paths);
+3. writes `BENCH_ENV=<mode>` into `engine.env` (e.g. `TUNE=quick`);
+4. starts the engine unit and waits until it answers (`bench_timeout`, 3600 s);
+5. `state: "done"` and the engine is `serving` with the choice persisted; or
+   `state: "failed"` with `message`, `log_tail`, `launch_tail` and the previous
+   `BENCH_ENV` value restored.
 
-  It is **not** `/config`. That path answers cadger's own four keys
-  (`idle_timeout`, `engine`, `proxy_port`, `auth`), and two things called `/config` is a name
-  collision a caller should not have to discover. The engine's `/settings` (the
-  sampling defaults every client gets) is reachable as itself.
+Refused with `409`: `human_present` (a human is at the PC gaming), `retired`
+(`off`), `powering_off`, `busy` (another benchmark), `no_model`, `not_ready`.
+`400`: `bench_unsupported` (descriptor declares no bench capability),
+`bad_mode`.
 
-## What works while the engine is parked
+### `GET /api/v1/engine/logs?lines=N`
+`lines` 1..500 (default 80): `{engine, lines, log_tail, log_tail_truncated,
+launch_tail, launch_tail_truncated, last_start}`. The upstream key is masked
+(`***`).
 
-A human at the keyboard stops the engine to give them the GPU, and everything **relayed** to
-it answers `503` with `state: busy`. That is the park, not a missing route — and it is why a
-caller that tries one route and concludes "the rest is out of reach" is wrong about half the
-surface. Measured with the engine down:
+### `GET /api/v1/models` · `POST /api/v1/model`
+`GET` → `{object: "list", engine, phase, active: {family, model, context, kv,
+vision}, model_selected, known, available, state}`. `available` lists the
+declared offers whose files are all present plus standalone `.gguf` files
+(`file:<name>`); parts and picture readers are never listed as models.
 
-| Route | Parked | What it is for |
-|---|---|---|
-| `GET /health`, `/version`, `/models`, `/config`, `/host`, `/engine` | **answers** | cadger's own view: which build, what is selected, and what the machine is |
-| `POST /models/select` | **answers** | the model, `context`, `kv`, `vision` |
-| `GET /engine/flags`, `POST /engine/flags` | **answers** | the engine's own launch options, per model — `--max-context`, `--kv`, and the rest |
-| `POST /engine/env` | **answers** | the environment the engine container receives |
-| `POST /engine/restart` | **answers** | **CHANGES STATE** — restart the engine; a no-op that says so while parked |
-| `POST /engine/hold` | **answers** | **CHANGES STATE** — ask this machine's engine to serve (`{"on":true}`) or park again (`{"on":false}`): no second engine, nothing copied |
-| `POST /config` | **answers** | `idle_timeout`, `engine` |
-| `GET /engine/settings`, `/props`, `/metrics`, `/v1/*` | `503` | the engine's own settings and its answers: these need it **up** |
-| `POST /engine/settings` | `503` | sampling (`temperature`, `top_p`, …) is the engine's to hold |
+`POST` body:
+- `{"family": "...", "model": "..."}` (or `file` + `<name>.gguf`) selects a
+  model; optional `context` (`131072` or `"128k"`, 4096..1048576), `kv` (format
+  name, or `null` to remove it; `q4_0` is refused with the reason), `vision`
+  (`yes|no|gpu|cpu`, default `no`);
+- settings only (`{"context": ...}`, `{"kv": ...}`, `{"vision": ...}`) tune the
+  model in force.
 
-Three things follow, and the middle one cost a careful caller a wasted probe:
+Restarts the engine within seconds while serving. `404 not_found` for an absent
+`file:` model.
 
-* a `503` means one thing only: **this route exists and it needs the engine**. Nothing
-  else answers `503` — cadger's own routes all answer while parked (the table above);
-* a path that is neither an own route nor one of the relayed ones above is answered
-  **`404` whether the engine is parked or up**. Routing happens **before** parking decides.
-  It used to be relayed to the engine, so with the engine down `/engine/bidule` and
-  `/nexistepas` answered the same `PAUSE` as a real route — and a careful agent concluded,
-  from that alone, that no restart route existed: then correct, since `/engine/restart` did
-  not yet exist, but for a reason that also covered routes that DID, so the reasoning was
-  only accidentally right. The absence — and now the presence — reads the same in both
-  states;
-* a known path reached with the **wrong verb** answers `405` with an `Allow` header, so
-  "wrong method" is told apart from "no route" — the two a relay could never separate,
-  because an engine answers `404` for both;
-* sampling is only tunable while the machine serves, so ask for it in the same breath as a
-  measurement — the machine is awake precisely when somebody is measuring.
+### `POST /api/v1/models/fetch`
+`{"url": "https://…", "name": "model.gguf", "sha256": "<optional>", "size":
+<optional bytes>}` → `202` + operation (`bytes_done`, `bytes_total`,
+`result: {name, path, bytes, sha256, ref}`). The URL must be http(s), the name a
+plain `.gguf` name; `409 file_exists` if the store already holds it. The
+download streams to `.part`, resumes when the server honours Range, verifies
+sha256 + size, then renames. It does not select the model: call `POST /model`.
 
-And one decision that has since changed, written down because it was once the opposite:
-**there is a `POST /engine/restart`**, and it is the route in this document that
-**changes state**. It was deliberately absent for a while, on the reasoning that anyone on
-the LAN could call it in a loop and thrash the engine — but the owner's own agent needs a
-deterministic restart (once per candidate setting) that does not require a human hand, and
-the trust here was never per-route anyway: the port is the boundary, not a token. The route
-reuses the mechanism `POST /engine/flags` already runs on (the supervisor's restart marker),
-starts nothing from the controller, and — because a restart needs only the store, not the
-engine — is answered while parked, where it is a no-op that reports the park. **Do not loop
-it**: nothing throttles a caller, and every accepted call restarts the engine.
+### `GET /api/v1/settings` · `PUT /api/v1/settings`
+`GET` → `{idle_timeout, engine, proxy_port}`. `PUT` accepts `idle_timeout`
+(whole seconds, `0` = never power off) and/or `engine` (installed descriptor).
+`proxy_port` is fixed at install (`/etc/cadger/cadger.env`), not settable here.
 
-And one precaution that is not obvious: **do not write `engine.env` or the flags while a run
-is in flight.** A change to `engine.env` restarts the engine within seconds, and the slot is
-single — a probe during a job kills the job.
+### `POST /api/v1/restart`
+Restart the engine with the current files (the controller stops then starts its
+unit). `200 {ok, phase, engine, note}`. No-op with an explanatory `note` while
+`human` or `off`; `409` while benchmarking.
 
-## cadger presets nothing
+### `POST /api/v1/wake`
+Ask cadger to serve now (clears a start retry delay, touches the idle timer).
+`200` with the state snapshot. Refused with `409`:
+- `human_present` — a human is using the PC gaming;
+- `retired` — cadger is retired for this boot: power off, then Wake-on-LAN;
+- `powering_off`, `no_model`.
 
-`models.conf` carries no context window and no KV format until somebody asks for
-one, and a descriptor then passes no tuning flag at all: **the engine's own recorded
-setup stands.** `GET /models` reports an empty `active.context` when nobody has
-chosen one — which is the honest answer, because that value is the engine's choice,
-not cadger's.
+### `GET /api/v1/doctor`
+`{ok, counts, checks: [{name, status, message, hint?}]}` with status
+`ok|warn|fail|info|skip`: controller, token, state dir, settings, descriptor,
+engine unit, model, bench, GPU record, disk (and a running benchmark).
 
-So if you want a window, ask for it, and say what you measured. The README's
-*Tuning this machine, from an AI* is the prompt for exactly that job.
+### `GET /api/v1/host`
+`{object: "host", hostname, cpu, memory, load, uptime_s, disk, gpu: {name,
+vram_mib, driver}, gpu_recorded_at}`. The GPU comes from the installer's record
+(the controller has no device).
 
-## The response header
+### `GET /api/v1/operations` · `GET /api/v1/operations/{id}`
+Recent operations (last 50), newest last. One operation: `{id, kind:
+"bench"|"fetch", state: "running"|"done"|"failed", started_at, finished_at,
+message, ...kind fields, log_tail?}`. `404 not_found` for an unknown id.
 
-**`X-LLM-State`** rides on every answer:
+## While the engine is not serving
 
-| Value | Means | What a client should do |
-|---|---|---|
-| `free` | nobody is on the PC; the LLM is loading or serving | carry on |
-| `busy` | a human session is open — active, idle, locked or suspended — so the engine is parked | **stop retrying**; try again later |
+All `/api/v1/*` routes answer in every phase (they read/write files, never need
+the engine). Only the relayed paths (`/v1`, `/v1/*`, `/props`, `/metrics`)
+depend on `phase == "serving"` and answer `503` otherwise, with the table
+above. `POST /api/v1/restart` and `PUT /engine/env|flags` while `human`/`off`
+answer `200` with a note that the change takes effect at the next boot.
 
-The header carries **only these two**. `no model` is not a header value at all: it is the
-`state` field of `GET /models`' JSON body, for the case where nobody is at the keyboard and
-no model has been selected yet. That answer's header is still `free` — the machine is fine,
-it just has nothing to serve.
+## A minimal client loop
 
-## And if there is no session at all...
+1. `GET /api/v1/state` (or subscribe to `/api/v1/events`).
+2. If `phase == "human"` or `"off"`: stop; optionally send a Wake-on-LAN magic
+   packet to the PC's MAC (from the installer summary / plugin settings).
+3. If `phase` is `idle`/`starting`/`booting`/`draining`: retry `/v1/*` after
+   `retry_after` seconds.
+4. If `phase == "serving"`: `POST /v1/chat/completions` with
+   `Authorization: Bearer <token>`; stream the answer.
+5. On `503`, read `retryable` / `retry_after` from the body and act accordingly:
+   never loop on `human_present` or `retired`.
 
-A session in ANY state — active, idle, locked, or suspended in sleep — is a human here:
-the engine stays parked and the machine is **never** powered off under it. A locked screen
-is not "away", and a sleep is the desktop's decision, not an abandonment. Only a **logout**
-gives the GPU back — so the power-off needs **no session at all**:
-
-...and no request arrives before the idle timeout, the PC powers itself off. That is
-the product working, not a fault. The PC never calls back — waking it again is a
-Wake-on-LAN packet from your side, which the setup prompt the installer prints has
-the MAC for.
-
-And while it serves, the machine does **not** suspend: cadger holds a logind sleep
-inhibitor for as long as the engine may run, and drops it when a human session parks the
-engine. So a caller never has to wake a sleeping PC, and the screens somebody comes back to
-are the ones they left. The idle power-off above is a different request and is unaffected.
+Do not write `engine.env`, flags or model settings while a generation is in
+flight: that restarts the engine within seconds and cuts the request.

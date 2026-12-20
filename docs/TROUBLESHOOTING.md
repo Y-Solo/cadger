@@ -1,236 +1,141 @@
 # Troubleshooting
 
-The failures below are the ones a machine that runs itself will actually produce.
-Each entry is **symptom -> likely cause -> the exact command that tells you**. Run
-`cadger doctor` first when in doubt: it runs every check in this file, read-only, as
-a plain user, and ends with a "To fix" list. Where a check needs root, doctor reports
-it as *skipped* (never as a failure) and tells you to run `cadger doctor --root`.
+Start with:
 
-Two journal incantations are used throughout:
-
-- the controller / watch loop:
-  `journalctl _SYSTEMD_USER_UNIT=cadger-controller.service -n 50 --no-pager`
-- the engine / supervisor:
-  `journalctl _SYSTEMD_USER_UNIT=cadger-llm.service -n 50 --no-pager`
-
-## 1. The controller does not answer
-
-**Symptom.** `cadger status` prints `controller: DOWN`, or a client gets connection
-refused / no reply on `PROXY_PORT`.
-
-**Likely cause.** The service is not running (crashed, or never started because
-linger is off), or it bound a different port than you are asking for.
-
-**Diagnose.**
 ```bash
-cadger status
-systemctl --user -M llm@.host status cadger-controller.service
-journalctl _SYSTEMD_USER_UNIT=cadger-controller.service -n 50 --no-pager
-cadger config                    # the effective PROXY_PORT
-cadger doctor --root             # service state + a look at the journal
+cadger doctor                 # controller-side checks (via loopback API)
+sudo cadger-admin doctor      # root checks: service, quadlet, image, polkit, token, state, CDI, WoL, journal
 ```
-If the port in `cadger config` is not the one your client uses, that is the problem —
-the effective port is the one in `settings.conf` (the containers' environment file
-carries no API port at all, only the engine's own `LLM_PORT`).
 
-## 2. The engine does not start
+Logs:
 
-**Symptom.** `cadger-llm.service` is inactive while nobody is logged in, or it exits
-almost immediately. The supervisor logs "refusing to start".
-
-**Likely cause.** A broken engine descriptor (missing `CMD`), or no image to run
-(neither a pinned `IMAGE` nor a `BUILD_URL`), or an image that is not in the service
-account's storage.
-
-**Diagnose.**
 ```bash
-cadger doctor                    # section 5: every descriptor is checked
-cadger engines                   # which engines exist, and what each one runs
-journalctl _SYSTEMD_USER_UNIT=cadger-llm.service -n 50 --no-pager
-cadger doctor --root             # section 12: images in the service account's storage
+journalctl -u cadger-controller.service -n 80 --no-pager     # controller
+journalctl -u cadger-engine-polystrata.service -n 80 --no-pager  # engine container
+cadger logs                                                   # engine + launch tail, last_start
 ```
-A descriptor with no `CMD` fails loudly at the top of `main.sh`; the log line names
-the missing file. A descriptor whose `IMAGE` pins `:latest` is refused by the
-installer, not started.
 
-## 3. The GPU is invisible inside the container
+## The controller API does not answer
 
-**Symptom.** The engine starts but fails with a device / CUDA / "no kernel image"
-error; `nvidia-smi` works on the host. This usually appears **after an OS update**.
-
-**Likely cause.** The driver was updated with the immutable OS, and the **CDI
-specification** the container uses was generated from the *old* driver. A container
-GPU runs through that spec, so a stale one is the single most likely way an update
-breaks cadger.
-
-**Diagnose.**
 ```bash
-cadger doctor                    # section 7 compares the recorded driver with the running one
-sudo cadger doctor --fix         # regenerate the CDI spec for the driver you have now
+systemctl status cadger-controller.service
+journalctl -u cadger-controller.service -n 80 --no-pager
 ```
-`--fix` regenerates the spec **in the service account's home**
-(`/home/llm/.config/cdi/nvidia.yaml`), records the new driver version, restarts the
-services, and then re-runs the read-only checks. It edits nothing in `/etc`. If
-`doctor --fix` says `nvidia-ctk is not installed`, install the NVIDIA Container
-Toolkit and run it again.
 
-## 4. The PC does not wake up
+- Service failed at start: `journalctl` names the reason (usually an invalid
+  variable in `/etc/cadger/cadger.env`). `sudo cadger-admin doctor --fix`
+  restarts it.
+- CLI says `cannot reach the controller`: check the port it uses
+  (`CADGER_PROXY_PORT`, default 8081) matches `CADGER_PROXY_PORT` in
+  `/etc/cadger/cadger.env`; the CLI reads the environment variable, not the
+  file, so export the same value if you changed the port at install.
+- Remote client gets `401 unauthorized`: send
+  `Authorization: Bearer <token>` (`sudo cadger-admin token-show`). Loopback
+  needs no token; the token file must be readable by `cadger`.
 
-**Symptom.** A Wake-on-LAN magic packet does not bring the machine back.
+## The engine does not start when nobody is logged in
 
-**Likely cause.** Wake-on-LAN is not armed — the NetworkManager profile does not carry
-it, or the persistent setting has not been applied since the last boot.
+1. First check the **phase**: `cadger status`. `human` or `off` (retired) means
+   cadger is doing its job: someone used this PC gaming since boot. Reboot, or
+   power off then Wake-on-LAN, to re-arm it.
+2. `idle` with `model_selected: false`: select a model
+   (`cadger models`, `cadger model <ref>`).
+3. `idle` with errors in the journal: `engine unit cadger-engine-... is not
+   installed` → `sudo cadger-admin engine add polystrata`; `not active` after
+   start → `cadger logs`, `GET /api/v1/engine` (`log_tail`, `launch_tail`,
+   `last_start`). If a new tuning killed the start, the controller puts back
+   the last settings that served automatically (once) and retries.
+4. `starting` for a long time: a cold start loads the model and may tune it;
+   `cadger logs --follow` shows progress.
 
-**Diagnose.**
+## The GPU is invisible inside the container
+
+Symptom: the engine exits with CUDA / device / "no kernel image" errors;
+`nvidia-smi` works. Usually after a driver update.
+
 ```bash
-cadger doctor                    # section 8: current WoL state + the persistent setting
-ip -o route get 1.1.1.1          # which interface carries the default route
-nmcli -g 802-3-ethernet.wake-on-lan connection show <profile>   # is it 'magic'?
-ethtool <iface>                  # 'Wake-on: g' means armed right now
+sudo cadger-admin doctor            # compares recorded driver with the running one
+sudo cadger-admin doctor --fix      # regenerates /etc/cdi/nvidia.yaml
 ```
-Re-arm it with `sudo ./install.sh` (adds it to the NetworkManager profile) or directly:
+
+## The PC gaming does not wake up (Wake-on-LAN)
+
 ```bash
-sudo nmcli connection modify <profile> 802-3-ethernet.wake-on-lan magic
+sudo cadger-admin doctor
+ethtool <iface>                     # 'Wake-on: g' means armed right now
+nmcli -g 802-3-ethernet.wake-on-lan connection show <profile>
 ```
-Note that a setting applied now may only take effect for real at the **next boot**;
-`ethtool` reports the "right now" state, which is not what you ultimately depend on.
 
-## 5. The PC never powers itself off
+Re-arm with `sudo ./install.sh` or
+`sudo nmcli connection modify <profile> 802-3-ethernet.wake-on-lan magic`.
+Some NICs only apply it after a full power cycle.
 
-**Symptom.** Nobody is logged in and no request arrives, but the machine stays on
-past `IDLE_TIMEOUT`.
+## The PC gaming never powers itself off
 
-**Likely cause.** One of four, in the order worth checking:
+In order of likelihood:
+1. someone is logged in (`human`) — cadger never powers off under a human;
+2. retired (`off`) but `IDLE_TIMEOUT` not reached yet, or a request is in flight
+   (the controller logs "power-off is due, held");
+3. `IDLE_TIMEOUT=0` in settings (`PUT /api/v1/settings {"idle_timeout": 300}`);
+4. the polkit rule is missing or refused: `ls
+   /etc/polkit-1/rules.d/50-cadger.rules`, `sudo cadger-admin doctor`, and
+   `journalctl -u cadger-controller.service | grep -i power`.
 
-1. **the polkit rule is missing** — the `llm` account may not power off at all;
-2. **the rule is installed but polkitd ignored it: it does not parse.** polkitd skips a
-   malformed rule file *in silence*, which takes every grant in the file down with it.
-   This is not hypothetical: the shipped rule was invalid for six releases, and the
-   symptom was exactly this one;
-3. **the rule is valid but does not grant the action logind picked.** logind chooses by
-   what stands in the way, so a rule granting `power-off` alone is refused on any machine
-   with more than one session (`power-off-multiple-sessions` — the service account's own
-   lingering session counts) or with any inhibitor registered
-   (`power-off-ignore-inhibit` — a logged-in GNOME desktop always holds one). The refusal
-   is not interactive: it just fails;
-4. **the idle timeout is misconfigured, or disabled.**
+## `/v1/*` answers 503
 
-**Diagnose.**
+Read the body: `phase`, `error.code`, `retryable`, `retry_after`.
+
+- `retryable: false` (`human_present`, `retired`, `powering_off`): stop
+  retrying. A human is at the PC gaming or cadger is retired for this boot.
+- `engine_not_ready` (`booting`, `idle`, `starting`, `draining`): retry after
+  `retry_after` seconds.
+- `benchmarking`: a benchmark is running; retry later.
+- `engine_unreachable` while `phase == "serving"`: the engine container is up
+  but its process did not answer; `cadger logs`.
+
+## A model or engine change did not take effect, or cut a request
+
+Writing `engine.env`, flags, model selection or the engine while a generation is
+in flight restarts the engine within seconds and cuts the request. Do not tune
+while serving a run. While `human`/`off`, changes are saved and apply at the
+next boot; `POST /api/v1/restart` is a no-op that says so.
+
+## The engine refuses a model
+
+`cadger logs` / `GET /api/v1/engine` → `log_tail`, `launch_tail`,
+`last_start`. The reference shape is engine-specific: `family/size` for
+PolyStrata catalogues, `file:<name>.gguf` for a file in the store. For a vision
+model, `VISION=yes` requires the picture reader (`mmproj-*.gguf`) in the store.
+
+## A benchmark fails
+
+`cadger bench quick` prints the operation message and the log tail on failure.
+The operation persists `TUNE=<mode>` in `engine.env` only on success; on failure
+the previous value is restored. Benchmarks are refused while a human session is
+open (`409 human_present`) and while retired (`409 retired`).
+
+## The screens came back black after a suspend
+
+While cadger serves it holds a sleep inhibitor so the PC gaming does not suspend
+under the engine. A desktop that suspends on its own idle policy while a human
+is present is the desktop's choice. If the display driver does not survive a
+suspend with a loaded model, let cadger (or the desktop) own the idle policy:
+`gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type
+'nothing'`.
+
+## Leftovers from an older cadger
+
+Old releases used a rootless `llm` account with linger and user quadlets
+(`~llm/.config/containers/systemd/cadger-*.container`) plus `cadger` and
+`systemd-journal` group memberships. This release does not use them. Remove the
+old install with the old `sudo ./uninstall.sh` before installing this one, or
+check `sudo cadger-admin doctor` (it reports legacy host files it knows about)
+and disable lingering manually (`sudo loginctl disable-linger llm`). The new
+installer removes old polkit rule names and a leftover
+`/var/lib/cadger/engines/llamacpp.conf`.
+
+## Uninstall / start over
+
 ```bash
-cadger config                    # IDLE_TIMEOUT: a number, or 0 = never
-cadger doctor                    # section 6 (settings) and section 3 (the polkit file)
-ls /etc/polkit-1/rules.d/50-cadger.rules
-journalctl _SYSTEMD_USER_UNIT=cadger-controller.service | grep -i power
+sudo ./uninstall.sh                 # KEEP_DATA=1 backs the model store up first
 ```
-The controller names the reason it was refused:
-```bash
-journalctl _SYSTEMD_USER_UNIT=cadger-controller.service | grep -i 'power-off attempt failed'
-```
-`Access denied … requires interactive authentication` is the polkit refusal; a message
-about **ignoring inhibitors** means the rule is there but too narrow (cause 3).
-
-If `settings.conf` shows `IDLE_TIMEOUT=0`, automatic power-off is disabled by
-configuration. If the polkit file is absent, re-run `sudo ./install.sh`; if polkit
-itself is not installed, the idle power-off cannot work at all and the installer
-warned you so at install time. In every polkit case the fix is the same: **re-install**.
-The current rule grants the three actions above, and the test suite now parses it, so a
-rule that polkitd would ignore cannot be shipped again.
-
-## 6. `cadger try` fails
-
-**Symptom.** `cadger try` stops with a message that your session does not carry the
-`cadger` group, or the container cannot reach the store.
-
-**Likely cause.** You were added to the `cadger` group but your **systemd session**
-does not have it yet. Membership in a shell is not membership in the user manager
-that starts the container. `newgrp` is **not** enough.
-
-**Diagnose.**
-```bash
-cadger doctor                    # section 2 checks both the shell and the session
-id -nG                           # is 'cadger' listed?
-```
-Fix it once by **logging out fully and back in** (or rebooting). The check in
-`cmd_try` reads the groups of the `systemd --user` process itself; if `cadger` is not
-there, no amount of re-running will help until you re-login.
-
-## 7. The engine refuses a model
-
-**Symptom.** The model is set, the engine restarts, and it exits complaining that the
-reference is unknown or invalid.
-
-**Likely cause.** The reference is for a model the active engine does not serve. The
-reference is interpreted by the engine, not validated by cadger against a fixed list,
-so the engine's own error is the honest one.
-
-**Diagnose.**
-```bash
-cadger current                   # engine + active model
-cadger logs                      # follow the engine while it fails
-journalctl _SYSTEMD_USER_UNIT=cadger-llm.service -n 80 --no-pager
-cadger try --engine <name> <model>   # reproduce in YOUR session, see the error directly
-```
-Remember the reference shape is engine-specific: `repo[:quant]` for llama.cpp,
-`family/size` for a catalogue engine, `file:<name.gguf>` for something already
-fetched.
-
-## 8. `cadger logs` says you may not read the journal
-
-**Symptom.** `cadger logs` exits with "cannot read the journal of 'llm'. You are
-probably not in the 'systemd-journal' group yet".
-
-**Likely cause.** You were added to `systemd-journal` at install time, but the group
-has not reached your current session.
-
-**Diagnose.**
-```bash
-id -nG | tr ' ' '\n' | grep -x systemd-journal
-```
-If it is missing, add it and **log out and back in**:
-```bash
-sudo usermod -aG systemd-journal "$USER"
-```
-Until then, either re-login or follow the journal directly with `sudo journalctl`.
-
-## 9. The screens came back black after a suspend
-
-**Symptom.** The machine went to sleep. Coming back, the displays stayed black. The
-machine may well answer on the network, and the keyboard may even be handled.
-
-**First, the thing worth knowing.** The machine is usually **fine**. Type
-`Ctrl+Alt+F3`: if a text console appears, the kernel and every service have been
-running the whole time and only the graphical session was lost. From there
-`systemctl restart gdm` gets your display back — no hard reset, no risk to the disk.
-
-**Likely cause.** The machine was suspended by the **desktop's own idle policy** while
-the engine still held the GPU — and it happened more than once. Five cycles in one
-afternoon was enough here. This is a conflict, not a coincidence: cadger is designed to
-**power the machine off** when nobody is at the keyboard, and a desktop that suspends on
-idle gets there first. Powering off is the safe outcome (a powered-off machine has no
-GPU state to restore); a suspend with a loaded model has a lot to lose, and on some
-NVIDIA systems the display driver does not survive it.
-
-**Diagnose.**
-```bash
-systemd-inhibit --list                       # who is inhibiting sleep right now
-journalctl -b -1 | grep -E 'PM: suspend entry|Failed to allocate NVKMS'
-journalctl -b -1 | grep -c 'Cursor update failed'
-```
-The NVKMS allocation failure, followed by the compositor's cursor errors, is the
-fingerprint.
-
-**Fix.** Let cadger own the idle policy:
-```bash
-gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
-```
-`cadger doctor` says so in section 6 while it is left on. And check section 5 of this
-document: a machine that never powers itself off is what lets the suspend happen at all
-— the two are usually one bug wearing two costumes.
-
-## Still stuck?
-
-`cadger doctor --fix` repairs what can be repaired safely (the GPU CDI spec,
-Wake-on-LAN, the permissions of the shared state files) and reports what it did. The
-repairs run through the privileged helper, so a fix is never a silent `sudo`. If you
-report a problem, attach the output of `cadger doctor --root` — it is the same
-diagnostic the maintainers will ask for.
