@@ -661,8 +661,15 @@ def main(argv=None):
 
     existing_settings = util.read_kv(os.path.join(paths.state_dir, "settings.conf"))
     old_engine = (existing_settings.get("ENGINE") or "").strip()
-    engine = args.engine or old_engine or DEFAULT_ENGINE
     shipped = shipped_engines(assets)
+    if args.engine:
+        engine = args.engine
+    elif old_engine and old_engine in shipped:
+        engine = old_engine
+    else:
+        if old_engine:
+            util.warn("engine '%s' is no longer shipped; switching to %s" % (old_engine, DEFAULT_ENGINE))
+        engine = DEFAULT_ENGINE
     if engine not in shipped:
         util.die("unknown engine: %s (shipped: %s)" % (engine, ", ".join(shipped) or "none"))
     desc = read_descriptor(os.path.join(assets, "engines"), engine)
