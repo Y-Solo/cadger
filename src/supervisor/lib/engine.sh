@@ -54,7 +54,7 @@ capture_flags() {
         cadger_warn "cannot keep the engine's option list in ${CF_STORE%/}/.cadger - leaving it unknown"
         return 0
     fi
-    if [ -s "$CF_PATH" ] && [ "$CF_PATH" -nt "$CF_DESC" ]; then
+    if [ -s "$CF_PATH" ] && [ -n "$(find "$CF_PATH" -newer "$CF_DESC" 2>/dev/null)" ]; then
         cadger_log "the engine's options are already known: $CF_PATH"
         return 0
     fi

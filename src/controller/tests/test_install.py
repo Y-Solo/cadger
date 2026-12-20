@@ -128,6 +128,37 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertEqual(engine.validate_descriptor(desc), [])
         self.assertEqual(engine.bench_capability(desc)["env"], "TUNE")
 
+    def test_parse_args_defaults(self):
+        args = install.parse_args([])
+        self.assertIsNone(args.engine)
+        self.assertEqual(args.poweroff_backend, "auto")
+        self.assertFalse(args.yes)
+        self.assertFalse(args.dry_run)
+        self.assertFalse(args.no_wol)
+        self.assertEqual(args.engine_ref, "")
+        args = install.parse_args(["--yes", "--download-model", "--idle-timeout", "0",
+                                   "--poweroff-backend", "none", "--dry-run"])
+        self.assertTrue(args.yes)
+        self.assertEqual(args.model_choice, "yes")
+        self.assertEqual(args.idle_timeout, "0")
+        self.assertTrue(args.dry_run)
+
+    def test_dry_run_changes_nothing_and_exits_zero(self):
+        root = tempfile.mkdtemp(prefix="cadger-dry-")
+        try:
+            out = []
+            with mock.patch.dict(os.environ, {"CADGER_ROOT": root, "PYTHONPATH": ""}), \
+                    mock.patch("ctrl.install.assets_base", return_value=REPO_ROOT):
+                with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+                    rc = install.main(["--dry-run"])
+            self.assertEqual(rc, 0)
+            self.assertFalse(os.path.exists(os.path.join(root, "var")))
+            self.assertFalse(os.path.exists(os.path.join(root, "etc")))
+            self.assertTrue(any("Dry run" in line for line in out))
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

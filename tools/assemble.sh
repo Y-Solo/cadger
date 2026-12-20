@@ -34,8 +34,14 @@ while [ $# -gt 0 ]; do
         *) printf 'assemble.sh: unknown option %s\n' "$1" >&2; exit 2 ;;
     esac
 done
-[ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || { echo "assemble.sh: no manifest $MANIFEST" >&2; exit 2; }
-[ -n "$OUT" ] || { echo "assemble.sh: no --out" >&2; exit 2; }
+if [ -z "$MANIFEST" ] || [ ! -f "$MANIFEST" ]; then
+    echo "assemble.sh: no manifest $MANIFEST" >&2
+    exit 2
+fi
+if [ -z "$OUT" ]; then
+    echo "assemble.sh: no --out" >&2
+    exit 2
+fi
 
 # Paths in a manifest are relative to --base (default: the manifest directory),
 # so a manifest can be read as a plain list of repository paths.

@@ -170,7 +170,6 @@ def parse_args(argv):
     parser.add_argument("--no-wol", action="store_true", help="do not configure Wake-on-LAN")
     parser.add_argument("--yes", "-y", action="store_true", help="unattended: never ask a question")
     parser.add_argument("--dry-run", action="store_true", help="detect everything, change nothing")
-    parser.add_argument("--help", "-h", action="help")
     args = parser.parse_args(argv)
     if args.idle_timeout is not None:
         if not args.idle_timeout.strip().isascii() or not args.idle_timeout.strip().isdigit():

@@ -25,7 +25,7 @@ set -eu
 
 SELF_DIR=""
 case "$0" in
-    */*) SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || SELF_DIR="" ;;
+    */*) SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || SELF_DIR="" ;;
 esac
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -54,6 +54,7 @@ if ! command -v tar >/dev/null 2>&1; then
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/cadger-install.XXXXXX")
+# shellcheck disable=SC2317  # run by the trap below
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
@@ -67,9 +68,9 @@ fi
 
 # The script may have arrived on stdin (curl ... | sudo bash), which is at EOF:
 # give the installer the real terminal so its questions can be answered. An
-# unattended run passes --yes and needs no terminal at all.
+# unattended run (CI, --yes) has no controlling terminal: plain stdin instead.
 rc=0
-if [ ! -t 0 ] && [ -r /dev/tty ]; then
+if [ ! -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
     PYTHONPATH="$TMP/cadger/src/controller" python3 -m ctrl.install "$@" < /dev/tty || rc=$?
 else
     PYTHONPATH="$TMP/cadger/src/controller" python3 -m ctrl.install "$@" || rc=$?
