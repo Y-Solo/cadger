@@ -1,207 +1,247 @@
 # cadger
 
-> **Cadges A Desktop GPU, Engine Rests** — your PC gaming, quietly moonlighting as an AI server.
+> **Your PC gaming is a server that sleeps.** cadger borrows it while nobody is using it.
 
-cadger turns a PC gaming into an on-demand local AI server. When nobody is using
-the PC gaming (for example, after a cold boot or a Wake-on-LAN), it starts an LLM
-engine on the GPU and exposes an OpenAI-compatible API on the LAN. The moment a
-human session appears, the engine is stopped, its container is removed, and
-cadger steps completely out of the way. After the human leaves, cadger stays
-retired for that boot, waits for the idle timeout, powers the PC gaming off, and
-serves again only on the next boot (typically a Wake-on-LAN).
+You already own the GPU. cadger lets Hermes Agent use it for local LLMs when you are not
+at the PC — at night, during a meeting, while you are away — and then lets the PC power
+itself off. No always-on server, no extra hardware, no idle power draw.
 
-Everything on the PC gaming side is driven by **Hermes Agent** installed on a NAS
-through the API. The Hermes plugin installs from the Hermes Plugins menu by
-pasting two GitHub URLs (see [Hermes Agent](#hermes-agent)).
+```
+  YOU ARE HERE   ──►  the PC gaming is yours: cadger is completely absent
+  NOBODY HERE    ──►  cadger gives the GPU to the LLM and serves the LAN
+  TASK DONE      ──►  engine stopped, container removed, PC powered off
+```
 
-## How it behaves
+## Why
 
-| Moment | What cadger does |
-|---|---|
-| PC gaming boots (S5 → on, or Wake-on-LAN) | nobody is logged in yet: `booting` → `idle` → `starting` → `serving`. The engine starts on its own if there is nobody at the seat. |
-| A human logs in during that boot | cadger **retires for the whole boot**: the engine unit is stopped, the container is removed (no process, GPU, VRAM or RAM left). `draining` → `human`. |
-| The human logs out, locks the screen, or the PC suspends and resumes | still retired: `off`. The engine is **not** started again, and the boot latch survives suspend and controller restarts. |
-| Nobody is logged in and `IDLE_TIMEOUT` elapsed with no request in flight | the engine is stopped cleanly, then the PC gaming powers off (`powering_off`). This works in `serving` and in the retired `off` state. |
-| A call arrives at `/v1/*` while the engine is not serving | `503` with the current `phase`, whether retrying makes sense, and `retry_after` — never a generic failure. |
-| Next cold boot / Wake-on-LAN | a new `boot_id` re-arms the latch; the cycle starts again. |
+Running open LLMs at home usually means buying a dedicated machine: a multi-GPU server,
+a Mac mini with Apple silicon, a 24/7 box… For personal use it is rarely worth it next to
+a cloud API, and it draws power even when idle.
 
-A **human session** is a logind session with a seat that is not a login screen
-(`gdm*`). It counts in every state: active, idle, locked or suspended. Sessions
-with no seat (SSH, background managers) do not count.
+Meanwhile, most geeks already have a **PC gaming** — and because we work, it is actually
+unused most of the day.
 
-## Architecture in one screen
+That is the whole idea:
 
-- **`cadger-controller.service`** — a native Python (stdlib only) systemd
-  service, running as the unprivileged system account `cadger` (nologin, no
-  home, no lingering). It is the single source of truth: state machine, boot
-  latch, API, streaming relay, power-off, benchmark/fetch operations. About
-  20 MiB of RAM; nothing else of cadger runs while a human is at the PC gaming.
-- **`cadger-engine-<name>.service`** — a rootful podman Quadlet
-  (`/etc/containers/systemd/cadger-engine-<name>.container`), never enabled.
-  Only the controller starts it (`systemctl start`, allowed by one polkit rule)
-  while cadger serves; stopping it stops and removes the container. Inside is
-  the engine image wrapped with cadger's tiny POSIX supervisor. It runs as the
-  unprivileged `cadger` uid, no capabilities, read-only root filesystem, no
-  system bus, loopback publication only.
-- **State** lives in one directory, `/var/lib/cadger` (owned by `cadger`):
-  `settings.conf`, `models.conf`, `known.list`, `engine.env`, `engines/`,
-  `data/` (model store + `.cadger/`), `run/<engine>.env`, `last-good/`,
-  `state.json` (boot latch), `host`, `gpu.driver`.
-- **Outside the state directory**: the Python package in
-  `/usr/local/lib/cadger`, the wrappers `cadger` (CLI) and `cadger-admin`
-  (root-only, in `/usr/local/libexec`), `/etc/cadger/cadger.env`,
-  `/etc/cadger/api-token` (0640 root:cadger), the controller unit, one polkit
-  rule, the engine quadlet(s), and — only if NetworkManager is absent — one
-  Wake-on-LAN `.link` file. `sudo ./uninstall.sh` removes all of it.
+- **Borrow the GPU you already own** instead of buying one that runs all day.
+- **Serve only when nobody is at the keyboard.** When a human session appears, the engine
+  is stopped, its container is removed, and cadger is gone from the session — no process,
+  no GPU memory, no RAM, no user unit, nothing in `/home`.
+- **Give the GPU to the LLM, not to a desktop.** While cadger serves, nobody is logged in:
+  no browser tabs, no compositor, no desktop session holding VRAM. The login screen stays
+  on, and the rest of the GPU is the engine's.
+- **Sleep when the work is done.** After the idle timeout cadger stops the engine cleanly
+  and powers the PC off. No idle server humming in the next room.
+- **Wake on demand.** Hermes Agent's scheduled tasks call `cadger_wake` (Wake-on-LAN), wait
+  for the engine, run their job, and the PC goes back to sleep on its own.
 
-More: [ARCHITECTURE](docs/ARCHITECTURE.md), [ENGINES](docs/ENGINES.md),
-[SECURITY](SECURITY.md), [AGENT / API](docs/AGENT.md),
-[COMPAT](docs/COMPAT.md), [TROUBLESHOOTING](docs/TROUBLESHOOTING.md),
-[Q8_KV](docs/Q8_KV.md).
+Typical night:
 
-## Requirements
+```
+02:00  Hermes cron job fires. The PC gaming is off.
+       Agent calls cadger_wake(wait=true)  ->  one Wake-on-LAN magic packet.
+02:01  The PC boots. Nobody logs in, so cadger starts PolyStrata on the GPU.
+       A cold boot plus model load takes a few minutes.
+02:05  Phase "serving". Hermes runs its task through the cadger model provider.
+02:25  Task done. No request in flight; IDLE_TIMEOUT (5 min by default) elapses.
+02:30  cadger stops the engine cleanly, removes its container, powers the PC off.
+```
 
-- Linux with **systemd** (system services, `loginctl`), **podman ≥ 4.4** with
-  its Quadlet generator (rootful), **python3**, and **polkit** for idle
-  power-off and engine start/stop.
-- **NVIDIA GPU** with the NVIDIA Container Toolkit (`nvidia-ctk`) for the
-  shipped PolyStrata engine (CUDA-only upstream). AMD/Intel work through an
-  engine descriptor that declares the matching image flavors.
-- For source-built engines (PolyStrata): `git` and `curl`; about 25 minutes of
-  one-time compilation inside the image.
-- **Wake-on-LAN** on the wired NIC for waking the PC gaming from power off.
+Now imagine you come back:
 
-See [docs/COMPAT.md](docs/COMPAT.md) for what is tested and what is expected.
+```
+08:00  You log in. cadger sees the human session within seconds:
+       engine stopped, container removed, cadger retires for this boot.
+       You have your PC gaming, all of it, until its next cold boot / Wake-on-LAN.
+```
 
-## Install (on the PC gaming) — one command
+## What cadger is — and is not
 
-Paste this in a terminal on the PC gaming. It downloads the **latest release**
-(a sealed snapshot, not a moving branch), runs the installer, then asks the
-usual questions (idle timeout, model to download):
+**It is** an on-demand OpenAI-compatible LLM endpoint (`/v1/*`) for your LAN, driven by
+Hermes Agent on another machine (NAS, mini-PC, laptop) through the cadger plugin.
+
+**It is not** a 24/7 server. If you use the PC all day, you do not get a server that day:
+that is the price of staying out of your way. A remote task that arrives while a human is
+at the PC (or after cadger retired for this boot) gets a clear, non-retryable `503` — Hermes
+knows to try again at the next scheduled wake.
+
+What it needs in exchange: a PC that wakes on **Wake-on-LAN**, and the acceptance that a
+cold boot takes minutes before the first token.
+
+## Quick start
+
+### 1. On the PC gaming — one command
 
 ```bash
 curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/install.sh | sudo bash
 ```
 
-That script is only a bootstrap: it fetches
-`…/releases/latest/download/cadger.tar.gz` into a temporary directory, runs the
-Python installer from it with the real terminal attached (so the questions are
-asked normally), and removes the temporary directory. Arguments pass straight
-through, e.g. fully unattended:
+This downloads the latest release, installs cadger and asks two questions (idle timeout,
+which model to download now). It prints three things — keep them:
+
+- the **API token** (the LAN password; also the OpenAI API key),
+- the **API URL** (`http://<PC-IP>:8081`),
+- the **Wake-on-LAN MAC** of the wired NIC.
+
+Reboot once (or power off, then wake the PC by Wake-on-LAN): cadger is armed on the next
+cold boot. While you are logged in right after the install, it is retired — that is expected.
+
+Fully unattended install:
 
 ```bash
 curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/install.sh | sudo bash -s -- --yes --download-model
 ```
 
-Without `--yes` it is interactive; with `--yes` it never asks and downloads no
-model unless `--download-model` is added.
+### 2. On the NAS — in Hermes Agent
 
-Other ways (equivalent, same installer):
+Hermes accepts one `kind` per plugin, so cadger ships as two installable URLs. In the
+Hermes Desktop/Webapp: **Plugins → Install from URL**, paste each URL:
 
-```bash
-# from a checkout
-git clone https://github.com/Y-Solo/cadger.git && cd cadger && sudo ./install.sh
+| Plugin | URL |
+|---|---|
+| **cadger** — tools + live pane | `https://github.com/Y-Solo/cadger-hermes/tree/main/plugin` |
+| **cadger-provider** — model picker | `https://github.com/Y-Solo/cadger-hermes/tree/main/provider` |
 
-# from the release tarball without the bootstrap
-curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/cadger.tar.gz | tar xz \
-  && cd cadger && sudo ./install.sh
+In **Settings → Plugins → cadger**, set the PC gaming **URL**, the **token** and the
+**Wake MAC**. For the provider plugin, paste the same token in Hermes' standard
+**Accounts / Auth** screen for the `cadger` provider (and set its **URL** too). Alternatively
+export `CADGER_URL` and `CADGER_TOKEN` in Hermes' environment.
+
+### 3. Schedule a task in Hermes
+
+Ask Hermes something like *"Every night at 02:00, wake the PC gaming, run … and let it
+sleep"*. The agent uses `cadger_wake(wait=true)`, then selects a model with `cadger_model`
+or the model picker, runs the task, and the PC powers off on its own.
+
+## What you get
+
+- **`/v1/*` OpenAI-compatible API** on the LAN, streamed, authenticated with the token,
+  with explicit `503 {phase, retry_after, retryable}` when the engine is not serving.
+- **Hermes tools**: `cadger_status`, `cadger_wake`, `cadger_models`, `cadger_model`,
+  `cadger_bench`, `cadger_logs`, `cadger_doctor`, `cadger_restart` — all async, non-blocking.
+- **A desktop pane** showing the live phase over SSE, with Wake, Restart, model selection,
+  benchmark buttons and logs.
+- **Model picker** through the `cadger` model provider (live list while the PC serves,
+  static fallback when it is off).
+- **Benchmark / auto-configuration** driven by the engine descriptor: `cadger bench quick`
+  or `cadger bench thorough` (runs the engine's own setup with `TUNE=<mode>`; refused while a
+  human is at the PC).
+- **Diagnostics**: `cadger doctor` (controller side) and `sudo cadger-admin doctor [--fix]`
+  (services, unit, image, polkit, token, state, GPU CDI, Wake-on-LAN, journal).
+
+## How it behaves
+
+| Moment | What cadger does |
+|---|---|
+| Cold boot (power button or Wake-on-LAN), nobody logged in | `booting` → `idle` → `starting` → `serving`: the engine runs on the GPU |
+| A human logs in during that boot | `draining` → `human`: engine unit stopped, container **removed**; cadger is **retired for the whole boot** |
+| Human logs out, locks the screen, or the PC suspends/resumes | still retired (`off`): the engine does **not** come back, and the latch survives suspend and controller restarts |
+| `IDLE_TIMEOUT` elapsed with nobody logged in and no request in flight | engine stopped cleanly, then the PC powers off (`powering_off`) — in `serving` as well as in the retired `off` state |
+| Next cold boot / Wake-on-LAN | a new boot re-arms cadger; the cycle starts again |
+
+A **human session** is a logind session with a seat that is not a login screen (`gdm*`),
+in any state: active, idle, locked or suspended. SSH sessions (no seat) do not count.
+While cadger serves, the login screen stays on and cadger holds a sleep inhibitor so the PC
+does not suspend under the engine; shutdown is not inhibited, so the idle power-off still
+works.
+
+Everything else (every phase, every route, payloads, errors): [docs/AGENT.md](docs/AGENT.md).
+
+## How it is built (one screen)
+
+```
+  Hermes Agent on the NAS                         PC gaming
+  ┌───────────────────────┐   LAN :8081, Bearer  ┌─────────────────────────────────────┐
+  │ cadger plugin (tools) │ ───────────────────► │ cadger-controller.service           │
+  │ cadger provider (/v1) │ ───────────────────► │   native Python, user "cadger"      │
+  └───────────────────────┘                      │   state machine · boot latch · API  │
+           │ Wake-on-LAN magic packet            │   relay · power-off · bench · fetch │
+           └────────────────────────────────────► │            │ systemctl start/stop  │
+                                                  │            ▼                        │
+                                                  │ cadger-engine-<name>.service       │
+                                                  │   rootful podman quadlet (root)     │
+                                                  │   container runs as cadger uid,     │
+                                                  │   read-only rootfs, no bus, GPU CDI │
+                                                  │   loopback :8080 only               │
+                                                  └─────────────────────────────────────┘
 ```
 
-The installer is idempotent. It detects the distribution/GPU/network, configures
-Wake-on-LAN (NetworkManager profile first), creates the `cadger` system
-account, writes the state directory and configs, generates the NVIDIA CDI
-specification in `/etc/cdi`, builds the engine image (rootful podman), installs
-the controller service, polkit rule and commands, offers to download a model
-(the first offered model with `--download-model`; nothing with `--yes`), starts
-the controller and prints:
+- **`cadger-controller.service`** — a ~20 MiB native Python systemd service (system
+  account `cadger`, nologin, no home, no lingering). It is the single source of truth:
+  state machine, per-boot latch (`/var/lib/cadger/state.json`), API, streaming relay,
+  power-off, benchmark and fetch operations. It is the only cadger process alive while a
+  human is at the PC.
+- **`cadger-engine-<name>.service`** — a rootful podman Quadlet, never enabled. Only the
+  controller starts it while cadger serves; stopping it removes the container. Inside is
+  the engine image wrapped with a tiny POSIX supervisor. It runs as the unprivileged
+  `cadger` uid, no capabilities, no-new-privileges, read-only root filesystem, no system
+  bus; it sees `/var/lib/cadger` read-only and only the model store writable.
+- **One polkit rule**, for the `cadger` account only: power-off, sleep inhibitor, and
+  start/stop/restart of `cadger-engine-*.service`.
+- **No human privilege**: a human uses the `cadger` CLI on loopback (no token) — models,
+  settings, logs, benchmarks, restart all go through the controller's API.
 
-- **the API token** — copy it: remote clients send it as
-  `Authorization: Bearer <token>`, and it is the OpenAI API key for `/v1`;
-- the API URL (`http://<PC-IP>:8081`), the Wake-on-LAN MAC address;
-- the two Hermes Agent plugin URLs.
+More: [ARCHITECTURE](docs/ARCHITECTURE.md), [SECURITY](SECURITY.md),
+[ENGINES](docs/ENGINES.md), [Q8_KV](docs/Q8_KV.md), [COMPAT](docs/COMPAT.md),
+[TROUBLESHOOTING](docs/TROUBLESHOOTING.md).
+
+## Requirements
+
+- Linux with **systemd**, **podman ≥ 4.4** (rootful) + Quadlet generator, **python3**,
+  **polkit**.
+- **NVIDIA GPU** + NVIDIA Container Toolkit (`nvidia-ctk`) for the shipped PolyStrata
+  engine (CUDA-only upstream). About 25 minutes of one-time compilation inside the image.
+- **Wake-on-LAN** on the wired NIC to power the PC gaming back on.
+- For source-built engines: `git`, `curl`.
+
+Tested primarily on Fedora Atomic ("Bluefin"); [docs/COMPAT.md](docs/COMPAT.md) says what
+is expected and what is untested.
+
+## Install details
+
+`sudo ./install.sh` (or the one-liner above) is idempotent. It checks the machine, sets
+Wake-on-LAN (NetworkManager profile first), creates the `cadger` system account, writes
+`/var/lib/cadger`, generates the NVIDIA CDI spec in `/etc/cdi`, builds the engine image,
+installs the controller service, the polkit rule, the CLI and `cadger-admin`, generates the
+token, optionally downloads a model, starts the controller and runs a first diagnostic.
 
 Useful flags: `--engine NAME`, `--engine-ref REF`, `--engine-image REF`,
-`--idle-timeout SECONDS` (0 = never power off), `--poweroff-backend auto|none`,
+`--idle-timeout SECONDS` (`0` = never power off), `--poweroff-backend auto|none`,
 `--download-model` / `--no-download-model`, `--download-vision` /
 `--no-download-vision`, `--no-wol`, `--yes`, `--dry-run`, `--help`.
-`--poweroff-backend none` only disables automatic power-off in the controller
-(`CADGER_POWEROFF_BACKEND=none` in `/etc/cadger/cadger.env`); the polkit rule is
-still installed because the controller also needs it to start/stop the engine
-unit and hold the sleep inhibitor.
+`--poweroff-backend none` only disables automatic power-off in the controller; the polkit
+rule stays because engine start/stop and the sleep inhibitor need it.
 
-Right after install you are logged in, so cadger is **retired** for the current
-boot (this is the intended behaviour). Reboot once, or power off completely and
-wake the PC gaming with Wake-on-LAN, to arm cadger with nobody logged in.
-
-The token is shown in the install summary. Print it again or rotate it with:
-
+Token: printed by the installer, kept in `/etc/cadger/api-token` (0640 root:cadger).
 ```bash
-sudo cadger-admin token-show
-sudo cadger-admin token-rotate
+sudo cadger-admin token-show       # print it again
+sudo cadger-admin token-rotate     # new token, printed once
 ```
 
-### Permissions: already at the minimum
+### Files on the host
 
-- **Root** is needed only for the installer, `cadger-admin` (token rotation,
-  adding an engine/image build, `doctor --fix`, uninstall) and `systemctl` on
-  the two cadger units.
-- **A human at the PC gaming needs zero privilege**: models, settings, engine
-  env/flags, logs, benchmarks, fetch and restart all go through the local CLI
-  (`cadger ...`), which is a thin client of the controller's loopback API (no
-  token on loopback). There is no human group, no journal group membership, no
-  write access to `/var/lib/cadger`.
-- The only privilege grant is **one polkit rule** for the service account
-  `cadger` alone: logind power-off (3 actions), sleep inhibitor (block/delay),
-  and `manage-units` **start/stop/restart** of `cadger-engine-*.service` only.
-  See [SECURITY.md](SECURITY.md).
+| Where | What |
+|---|---|
+| `/var/lib/cadger/` | the one state directory: `settings.conf`, `models.conf`, `engine.env`, `engines/`, `data/` (models + `.cadger/` records), `run/`, `last-good/`, `state.json`, `host` |
+| `/etc/cadger/cadger.env` | fixed controller plumbing (port, state dir, poweroff backend) |
+| `/etc/cadger/api-token` | Bearer token / OpenAI API key |
+| `/etc/systemd/system/cadger-controller.service` | the controller unit (enabled) |
+| `/etc/containers/systemd/cadger-engine-<name>.container` | the engine quadlet (never enabled) |
+| `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
+| `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin` | Python package, CLI, root-only helper |
 
-## Hermes Agent
-
-The Hermes plugin lives in its own repository,
-[Y-Solo/cadger-hermes](https://github.com/Y-Solo/cadger-hermes). Hermes accepts
-one `kind` per plugin, so it ships as two sibling plugins, both installed from
-**Hermes Desktop / Webapp → Plugins → Install from URL** — paste the URL, nothing
-else:
-
-| Plugin | URL to paste | Configuration |
-|---|---|---|
-| **cadger tool** (`kind: standalone`) | `https://github.com/Y-Solo/cadger-hermes/tree/main/plugin` | PC URL, token, MAC in the plugin settings; tools `cadger_status`, `cadger_wake`, `cadger_models`, `cadger_model`, `cadger_bench`, `cadger_logs`, `cadger_doctor`, `cadger_restart`; dashboard panel with live state (SSE) |
-| **cadger provider** (`kind: model-provider`) | `https://github.com/Y-Solo/cadger-hermes/tree/main/provider` | PC URL in the plugin settings; token in Hermes' standard provider auth (Accounts) |
-
-The token is the same one the installer printed: it is the Bearer token for
-`/api/v1/*` and the OpenAI API key for `/v1/*`.
-
-## API (summary)
-
-Loopback (`127.0.0.1`) is trusted without a token; every non-loopback request
-needs `Authorization: Bearer <token>`. Errors are always
-`{"error": {"code", "message", "details"}}`. Every response carries
-`X-LLM-State: free|busy`.
-
-Control routes (under `/api/v1`): `GET /state`, `GET /events` (SSE),
-`GET /engines`, `GET|POST /engine`, `GET|PUT /engine/env`,
-`GET|PUT /engine/flags`, `POST /engine/bench`, `GET /engine/logs`,
-`GET /models`, `POST /model`, `POST /models/fetch`, `GET|PUT /settings`,
-`POST /restart`, `POST /wake`, `GET /doctor`, `GET /host`,
-`GET /operations`, `GET /operations/{id}`, `GET /health`.
-
-Relayed to the engine only while `phase == "serving"`: `/v1`, `/v1/*`, `/props`,
-`/metrics`. Any other phase answers `503` with
-`{"error": {...}, "phase": "...", "retry_after": N|null, "retryable": bool}`.
-Long operations (benchmark, model fetch) return `202` with an `operation_id`,
-never a blocking handler.
-
-Full reference: [docs/AGENT.md](docs/AGENT.md).
+`sudo ./uninstall.sh` (`KEEP_DATA=1` to back the model store up first) removes all of it;
+the Wake-on-LAN setting on a NetworkManager profile and `/etc/cdi/nvidia.yaml` are left in
+place and reported.
 
 ## CLI (on the PC gaming, no root)
 
 ```
-cadger status [--json]      what the controller reports (phase, engine, model, idle)
+cadger status [--json]      phase, engine, model, idle, benchmark
 cadger wake                 ask cadger to serve now (refused while human/retired)
 cadger models               models available / selected
 cadger model <ref> [--context N] [--kv FMT|none] [--vision yes|no|gpu|cpu]
-                            select family/model or file:<name>.gguf, or tune it
-cadger bench <mode>         run the engine's benchmark (quick | thorough)
+cadger bench <mode>         benchmark / tune the model (quick | thorough)
 cadger logs [-n N] [--follow]
 cadger doctor               controller-side diagnostics
 cadger restart              restart the engine with the current settings
@@ -218,51 +258,37 @@ sudo cadger-admin engine add <name> [--ref REF] [--image REF]
 sudo cadger-admin engine list
 sudo cadger-admin doctor [--fix]
 sudo cadger-admin restart
-sudo cadger-admin uninstall [--keep-data]   (or: cadger uninstall)
+sudo cadger-admin uninstall [--keep-data]
 ```
 
 ## Adding an engine
 
-Only **PolyStrata** is shipped and installed. An engine is a data file:
-`/var/lib/cadger/engines/<name>.conf` (see `engines/template.conf` and
+Only **PolyStrata** is shipped and installed. An engine is just a data file,
+`/var/lib/cadger/engines/<name>.conf` (start from `engines/template.conf`; full contract in
 [docs/ENGINES.md](docs/ENGINES.md)). Drop it, then:
 
 ```bash
 sudo cadger-admin engine validate myengine
-sudo cadger-admin engine add myengine        # builds/pulls the image + its quadlet
+sudo cadger-admin engine add myengine     # build/pull the image + render its quadlet
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      -d '{"name":"myengine"}' http://<PC-IP>:8081/api/v1/engine
 ```
 
-A descriptor can declare a **benchmark capability** (`BENCH_ENV`, `BENCH_VALUES`,
-`BENCH_RESET`), which is what powers `POST /api/v1/engine/bench` and
-`cadger bench quick|thorough` generically — cadger does not hardcode PolyStrata's
-`TUNE`.
-
-## Uninstall
-
-```bash
-sudo ./uninstall.sh            # or: cadger uninstall   (KEEP_DATA=1 to back the model store up first)
-```
-
-Removes the controller service, engine quadlets and images, polkit rule,
-`/etc/cadger`, `/usr/local/lib/cadger`, the wrapper commands, `/var/lib/cadger`
-and (if cadger created them) the `cadger` account/group. The Wake-on-LAN setting
-on a NetworkManager profile and the CDI file in `/etc/cdi` are left in place and
-reported.
+A descriptor can declare a benchmark capability (`BENCH_ENV`, `BENCH_VALUES`,
+`BENCH_RESET`), which is what powers `cadger bench quick|thorough` generically — cadger
+does not hardcode PolyStrata's `TUNE`.
 
 ## Development
 
 ```bash
 make check     # python compileall + POSIX sh -n on supervisor and loaders
 make lint      # shellcheck (supervisor + shell loaders)
-make test      # unittest suite (controller, API, installer helpers, download, supervisor)
+make test      # unittest suite: controller, API, installer helpers, download, supervisor
 make build     # dist/supervise.sh (assembled POSIX supervisor)
 ```
 
-The suite needs no GPU, no root and no podman: systemd, the human-session probe,
-the engine port and the upstream engine are faked. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+No GPU, root or podman needed: systemd, the human-session probe, the engine port and the
+upstream engine are faked. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
