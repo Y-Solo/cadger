@@ -43,7 +43,9 @@ jobs:
           # The versioned copy beside it is the same bytes, kept for the record.
           git archive --format=tar.gz --prefix="cadger/" -o "dist/cadger.tar.gz" HEAD
           cp dist/cadger.tar.gz "dist/cadger-${ver}.tar.gz"
-          ( cd dist && sha256sum cadger.tar.gz "cadger-${ver}.tar.gz" > SHA256SUMS )
+          # The one-liner bootstrap: runs the installer from this same release tarball.
+          cp install.sh dist/install.sh
+          ( cd dist && sha256sum cadger.tar.gz "cadger-${ver}.tar.gz" install.sh > SHA256SUMS )
           ls -l dist
 
       - name: Smoke-test the tarball the release will publish
@@ -51,12 +53,18 @@ jobs:
         # supervisor or run its installer dry-run, publishing it would be a mistake.
         run: |
           set -eu
-          mkdir -p /tmp/rel && tar xzf dist/cadger.tar.gz -C /tmp/rel
+          TARBALL="$(pwd)/dist/cadger.tar.gz"
+          mkdir -p /tmp/rel && tar xzf "$TARBALL" -C /tmp/rel
           cd /tmp/rel/cadger
           make build >/dev/null
           test -f dist/supervise.sh
           python3 -c 'import sys; sys.path.insert(0, "src/controller"); from ctrl import cli, admin, install; print("imports ok")'
           sudo ./install.sh --dry-run >/dev/null
+          # The standalone one-liner bootstrap: a copy of install.sh outside any checkout
+          # must fetch this release tarball and run its installer.
+          cp install.sh /tmp/rel/install-standalone.sh
+          CADGER_TARBALL_URL="file://$TARBALL" sh /tmp/rel/install-standalone.sh --help >/dev/null
+          CADGER_TARBALL_URL="file://$TARBALL" sh /tmp/rel/install-standalone.sh --dry-run >/dev/null
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
       - name: Sign with cosign (keyless)

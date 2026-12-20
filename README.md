@@ -73,14 +73,38 @@ More: [ARCHITECTURE](docs/ARCHITECTURE.md), [ENGINES](docs/ENGINES.md),
 
 See [docs/COMPAT.md](docs/COMPAT.md) for what is tested and what is expected.
 
-## Install (on the PC gaming)
+## Install (on the PC gaming) — one command
 
-From the checkout, as root, once:
+Paste this in a terminal on the PC gaming. It downloads the **latest release**
+(a sealed snapshot, not a moving branch), runs the installer, then asks the
+usual questions (idle timeout, model to download):
 
 ```bash
-git clone https://github.com/Y-Solo/cadger.git
-cd cadger
-sudo ./install.sh
+curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/install.sh | sudo bash
+```
+
+That script is only a bootstrap: it fetches
+`…/releases/latest/download/cadger.tar.gz` into a temporary directory, runs the
+Python installer from it with the real terminal attached (so the questions are
+asked normally), and removes the temporary directory. Arguments pass straight
+through, e.g. fully unattended:
+
+```bash
+curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/install.sh | sudo bash -s -- --yes --download-model
+```
+
+Without `--yes` it is interactive; with `--yes` it never asks and downloads no
+model unless `--download-model` is added.
+
+Other ways (equivalent, same installer):
+
+```bash
+# from a checkout
+git clone https://github.com/Y-Solo/cadger.git && cd cadger && sudo ./install.sh
+
+# from the release tarball without the bootstrap
+curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/cadger.tar.gz | tar xz \
+  && cd cadger && sudo ./install.sh
 ```
 
 The installer is idempotent. It detects the distribution/GPU/network, configures
