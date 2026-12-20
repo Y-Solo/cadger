@@ -1,26 +1,23 @@
-"""Startup configuration, taken from the environment and validated once.
+"""Startup configuration, validated once when the controller starts.
 
-The values arrive through the quadlet's EnvironmentFile. A typo in a port must
-stop the controller at boot with a readable message, not surface later as a
-mysterious bind failure or, worse, silently keep a default the operator did not
-write. Each set is therefore parsed and range-checked here, and load() raises
-ConfigError - never a bare ValueError - on anything wrong.
+Everything here is fixed wiring (paths, ports, the token file). The values a
+human changes at runtime live in settings.conf and are read through Context.
 """
 import os
 from dataclasses import dataclass
 
-# Available power-off strategies. 'auto' tries D-Bus then systemctl; 'log'
-# records the intent and touches nothing (what tests and sandboxes use);
-# 'none' disables automatic power-off entirely.
 POWEROFF_BACKENDS = ("auto", "busctl", "systemctl", "log", "none")
 
 DEFAULT_PROXY_PORT = 8081
 DEFAULT_LLM_HOST = "127.0.0.1"
 DEFAULT_LLM_PORT = 8080
 DEFAULT_IDLE_TIMEOUT = 300
-DEFAULT_NON_HUMAN = "llm,gdm"
 DEFAULT_MAX_BODY = 32 * 1024 * 1024
-DEFAULT_CTRL_DIR = "/ctrl"
+DEFAULT_STATE_DIR = "/var/lib/cadger"
+DEFAULT_TOKEN_FILE = "/etc/cadger/api-token"
+DEFAULT_BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+DEFAULT_ENGINE = "polystrata"
+DEFAULT_BENCH_TIMEOUT = 3600
 
 
 class ConfigError(Exception):
@@ -41,9 +38,6 @@ def _int(env, key, default, minimum=None, maximum=None):
     if maximum is not None and value > maximum:
         raise ConfigError("%s must be <= %d, got %d" % (key, maximum, value))
     return value
-def _csv(raw):
-    return frozenset(part.strip() for part in raw.split(",") if part.strip())
-
 
 
 @dataclass(frozen=True)
@@ -53,57 +47,67 @@ class Config:
     llm_port: int
     upstream_key: str
     idle_timeout: int
-    non_human_users: frozenset
+    state_dir: str
     ctrl_dir: str
+    data_dir: str
+    run_dir: str
     settings_path: str
     models_path: str
     known_path: str
     engines_dir: str
     engine_env_path: str
-    stop_path: str
-    try_path: str
+    boot_state_path: str
+    host_path: str
+    token_path: str
+    boot_id_file: str
     max_body: int
     poweroff_backend: str
     poll_secs: int
-    human_clear_polls: int
+    bench_timeout: int
+    systemd_dir: str
+    systemctl_bin: str
 
     @classmethod
     def load(cls, env=None):
-        """Build a Config from a mapping (defaults to os.environ)."""
         env = os.environ if env is None else env
-        ctrl_dir = env.get("CADGER_CTRL") or DEFAULT_CTRL_DIR
+        state = (env.get("CADGER_STATE_DIR") or DEFAULT_STATE_DIR).rstrip("/") or "/"
+        ctrl = (env.get("CADGER_CTRL") or state).rstrip("/") or "/"
+        data = os.path.join(ctrl, "data")
         backend = (env.get("CADGER_POWEROFF_BACKEND") or "auto").strip().lower()
         if backend not in POWEROFF_BACKENDS:
-            raise ConfigError(
-                "CADGER_POWEROFF_BACKEND must be one of %s, got %r"
-                % (", ".join(POWEROFF_BACKENDS), backend))
+            raise ConfigError("CADGER_POWEROFF_BACKEND must be one of %s, got %r"
+                              % (", ".join(POWEROFF_BACKENDS), backend))
+        token = (env.get("CADGER_TOKEN_FILE") or env.get("CADGER_API_TOKEN_FILE")
+                 or DEFAULT_TOKEN_FILE)
         return cls(
-            # PROXY_PORT and IDLE_TIMEOUT are NOT read here. They are runtime
-            # settings a human changes, so they live in exactly one place:
-            # settings.conf, resolved by Context. Reading them from the
-            # environment as well gave every one of them two sources, and the
-            # environment is mode 0600 - you could not even see the copy that was
-            # losing. The value below is the built-in default, the last link.
-            proxy_port=DEFAULT_PROXY_PORT,
+            proxy_port=_int(env, "CADGER_PROXY_PORT", DEFAULT_PROXY_PORT, 1, 65535),
             llm_host=env.get("LLM_HOST") or DEFAULT_LLM_HOST,
             llm_port=_int(env, "LLM_PORT", DEFAULT_LLM_PORT, 1, 65535),
-            upstream_key=(env.get("API_KEY") or "").strip(),
+            upstream_key=(env.get("API_KEY") or "sk-cadger-local").strip(),
             idle_timeout=DEFAULT_IDLE_TIMEOUT,
-            non_human_users=_csv(env.get("NON_HUMAN_USERS") or DEFAULT_NON_HUMAN),
-            ctrl_dir=ctrl_dir,
-            settings_path=os.path.join(ctrl_dir, "settings.conf"),
-            models_path=os.path.join(ctrl_dir, "models.conf"),
-            known_path=os.path.join(ctrl_dir, "known.list"),
-            # The descriptor directory and the engine's environment file: both live in
-            # the shared control dir, which the controller has mounted read-write. That
-            # is what lets GET /engine show the whole engine contract, and POST
-            # /engine/env write the one file the supervisor exports into the engine.
-            engines_dir=os.path.join(ctrl_dir, "engines"),
-            engine_env_path=os.path.join(ctrl_dir, "engine.env"),
-            stop_path=os.path.join(ctrl_dir, "stop"),
-            try_path=os.path.join(ctrl_dir, "try"),
+            state_dir=state,
+            ctrl_dir=ctrl,
+            data_dir=data,
+            run_dir=os.path.join(ctrl, "run"),
+            settings_path=os.path.join(ctrl, "settings.conf"),
+            models_path=os.path.join(ctrl, "models.conf"),
+            known_path=os.path.join(ctrl, "known.list"),
+            engines_dir=os.path.join(ctrl, "engines"),
+            engine_env_path=os.path.join(ctrl, "engine.env"),
+            boot_state_path=os.path.join(ctrl, "state.json"),
+            host_path=os.path.join(ctrl, "host"),
+            token_path=token,
+            boot_id_file=env.get("CADGER_BOOT_ID_FILE") or DEFAULT_BOOT_ID_FILE,
             max_body=_int(env, "CADGER_MAX_BODY", DEFAULT_MAX_BODY, 1),
             poweroff_backend=backend,
             poll_secs=_int(env, "CADGER_POLL_SECS", 3, 1),
-            human_clear_polls=_int(env, "CADGER_HUMAN_CLEAR_POLLS", 2, 1),
+            bench_timeout=_int(env, "CADGER_BENCH_TIMEOUT", DEFAULT_BENCH_TIMEOUT, 10),
+            systemd_dir=env.get("CADGER_SYSTEMD_DIR") or "/etc/systemd/system",
+            systemctl_bin=env.get("CADGER_SYSTEMCTL") or "systemctl",
         )
+
+    def engine_unit(self, engine):
+        return "cadger-engine-%s.service" % engine
+
+    def run_env_path(self, engine):
+        return os.path.join(self.run_dir, "%s.env" % engine)

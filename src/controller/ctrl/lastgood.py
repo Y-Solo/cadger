@@ -1,33 +1,25 @@
 """The settings that last SERVED: kept, and put back when a new tuning kills the start.
 
-cadger writes the settings; the ENGINE decides whether they start. When they do not, the
-machine is down, and the person who changed them is looking at a PC that will not come back -
-which is the state this module exists to make impossible. The rule is one sentence:
+cadger writes the settings; the ENGINE decides whether they start. When they do not,
+the machine is down, and the person who changed them is looking at a PC that will not come
+back - which is the state this module exists to make impossible. The rule is one sentence:
 
     what served is remembered, and when a start dies after it, that is what is put back.
 
 Both halves come from things cadger already owns. The settings are the files a person's
 change lands in (models.conf, engine.env) PLUS the engine's own recorded run config, which
-is what makes a start fast: the engine starts from that file, so putting it back is what
-turns "a full setup, then a model load" into "a model load". The verdict comes from the
-supervisor (engine.last_start), the one component that can see the difference between "the
-engine is still coming up" and "the engine refused and died".
+is what makes a start fast. The verdict comes from the supervisor (engine.last_start), the
+one component that can see the difference between "the engine is still coming up" and "the
+engine refused and died".
 
 Three details keep it honest rather than merely automatic:
 
-  * it acts ONCE per death. The death's own timestamp is recorded, and a death already
-    answered is left alone - otherwise a controller restart would restore in a loop.
-  * it acts only when the death is NEWER than what served (a file mtime against another,
-    both written by the two containers on one filesystem). A death that predates the
-    snapshot is a different story - a crash, a machine switched off at the wall - and
-    putting old settings back over a change nobody has tested would be cadger inventing an
-    opinion.
-  * it puts nothing back when the live files already match the snapshot. Nothing to take
-    back, nothing restarted, and a crash the settings had nothing to do with does not get a
-    spurious restart out of this.
+  * it acts ONCE per death; the death's own timestamp is recorded and answered once;
+  * it acts only when the death is NEWER than what served (a file mtime against another);
+  * it puts nothing back when the live files already match the snapshot.
 
-Nothing here is a clock or a guess: file mtimes, one verdict line the supervisor wrote, and
-the same files copied back. When there is nothing to put back, it says nothing at all.
+The controller decides what to do with a "restored" verdict: restart the engine with the
+settings that last served.
 """
 import logging
 import os
@@ -50,7 +42,7 @@ def _dir(ctx):
 def _paths(ctx):
     """(live path, name in the snapshot) for everything that decides what the engine runs."""
     cfg = ctx.config
-    out = [(os.path.join(cfg.ctrl_dir, "models.conf"), "models.conf"),
+    out = [(cfg.models_path, "models.conf"),
            (cfg.engine_env_path, "engine.env")]
     # The engine's own run config: found the way the API finds it, because a copy of a file
     # nobody could find is no use.
@@ -68,8 +60,6 @@ def keep_or_take_back(ctx, listening=None):
 
     It never raises, for the same reason the watch loop never dies: a fault in this module
     must not be able to stop cadger watching, and the loop calls it on every serving pass.
-    A failure is logged once per pass and the machine keeps running with whatever settings
-    it has, which is the state it was in before this module existed.
     """
     try:
         if listening is not None and listening(ctx.config):
@@ -144,26 +134,34 @@ def take_back(ctx):
     if not back:
         return ""
     _write(handled, death)
-    ctx.state.request_restart()
     log.warning("the engine died starting with the settings in place (rc=%s): put back the "
-                "ones that last served - %s. It restarts in a few seconds. GET /engine -> "
+                "ones that last served - %s. It restarts with them. GET /api/v1/engine -> "
                 "last_start and launch_tail say what it was trying.",
                 verdict.get("rc") or "?", ", ".join(back))
     return "restored"
 
 
 def _differs(src, dst):
-    """Does the live file differ from its copy? Size first, then mtime - nothing is read."""
+    """Does the live file differ from its copy? Size first, then content.
+
+    Content, not mtime: shutil.copyfile gives the copy a fresh mtime, so comparing
+    mtimes would always say "different" and re-copy the snapshot on every pass.
+    """
     try:
         a, b = os.stat(src), os.stat(dst)
     except OSError:
         return True
-    return a.st_size != b.st_size or int(a.st_mtime) != int(b.st_mtime)
+    if a.st_size != b.st_size:
+        return True
+    try:
+        with open(src, "rb") as fa, open(dst, "rb") as fb:
+            return fa.read() != fb.read()
+    except OSError:
+        return True
 
 
 def _newer(a, b):
-    """Is file a younger than file b? Both are written by the same two containers on one
-    filesystem, so their mtimes are comparable where two container clocks would not be."""
+    """Is file a younger than file b?"""
     try:
         return os.path.getmtime(a) > os.path.getmtime(b)
     except OSError:

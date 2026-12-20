@@ -27,7 +27,8 @@ from .models import parse, write_atomic
 
 # What the supervisor refuses to pass through (src/supervisor/lib/env.sh), kept in
 # step with it on purpose.
-_NEVER = frozenset({"PATH", "HOME", "PWD", "IFS", "ENV", "SHELL", "USER", "LOGNAME"})
+_NEVER = frozenset({"PATH", "HOME", "PWD", "IFS", "ENV", "SHELL", "USER", "LOGNAME",
+                    "API_KEY"})
 _NEVER_PREFIX = ("LD_", "CADGER_")
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -193,6 +194,7 @@ def surface(config, engine, models_cfg):
     launch, launch_truncated = launch_tail(config, engine)
     return {
         "engine": engine,
+        "capabilities": {"bench": bench_capability(desc), "flags": bool(desc.get("ARGS_CONF"))},
         "descriptor": {k: desc[k] for k in _HEADLINE if k in desc},
         "descriptor_other_keys": sorted(k for k in desc if k not in _HEADLINE),
         "tuning": {"context": models_cfg.get("CONTEXT", ""),
@@ -362,21 +364,23 @@ def host_facts(config):
     purpose: a machine with no card, or a record nobody wrote, is not an error here, and
     a caller asking 'what am I tuning' should get an answer rather than a 500.
     """
-    recorded = read_kv(os.path.join(config.ctrl_dir, "host"))
+    recorded = read_kv(config.host_path)
     # 'gpu.driver' is a bare version string the doctor keeps fresh (a card's driver moves
     # under you); the install record is where the NAME and the VRAM live, which nothing
     # else here can see.
     fresh_driver = _proc(os.path.join(config.ctrl_dir, "gpu.driver")).strip()
     disk = {}
-    for path in (os.path.join(config.ctrl_dir, "data"), config.ctrl_dir):
-        try:
-            st = os.statvfs(path)
-        except OSError:
-            continue
-        disk = {"path": path,
-                "free_gib": round(st.f_bavail * st.f_frsize / 2 ** 30, 1),
-                "total_gib": round(st.f_blocks * st.f_frsize / 2 ** 30, 1)}
-        break
+    statvfs = getattr(os, "statvfs", None)
+    if statvfs is not None:
+        for path in (config.data_dir, config.ctrl_dir):
+            try:
+                st = statvfs(path)
+            except OSError:
+                continue
+            disk = {"path": path,
+                    "free_gib": round(st.f_bavail * st.f_frsize / 2 ** 30, 1),
+                    "total_gib": round(st.f_blocks * st.f_frsize / 2 ** 30, 1)}
+            break
     try:
         uptime = int(float(_proc("/proc/uptime", "0").split()[0] or 0))
     except (ValueError, IndexError):
@@ -400,11 +404,10 @@ def tuning_forwarded(desc):
     """Which of the tuning values this descriptor ACTUALLY hands the engine.
 
     A descriptor whose TUNING_ENV does not carry {context} does not pass the window on.
-    llama.cpp is the case in point, and its descriptor says so on purpose: llama.cpp
-    reads its window as a NUMBER through the environment (LLAMA_ARG_CTX_SIZE), and a
-    models.conf that holds '256k' must not reach an engine that would read that as a
-    number. So the tuning route is per engine, and a caller has to be TOLD which half of
-    it applies instead of being left with a 200 that changed nothing.
+    An engine that reads its window as a NUMBER through the environment, say, must not
+    be handed a models.conf '256k' that it would misread: its descriptor simply
+    leaves {context} out, and a caller has to be TOLD which half of the tuning applies
+    instead of being left with a 200 that changed nothing.
     """
     tuning = desc.get("TUNING_ENV") or ""
     return {key: ("{%s}" % key) in tuning for key in ("context", "kv", "vision")}
@@ -500,13 +503,14 @@ _FLAG_RE = re.compile(r"^--[a-z0-9][a-z0-9-]*\Z")
 def host_path(config, engine, path):
     """A path as the ENGINE sees it, as the controller sees the same file.
 
-    The engine's container mounts the store at STORE ('/data') and the controller mounts
-    that same folder at <control dir>/data, so a path out of a descriptor means nothing
-    here until the prefix is mapped over. It is the same file either way.
+    The engine's container mounts the store at STORE ('/data'); on the host that same
+    folder is <state>/data (config.data_dir), so a path out of a descriptor means
+    nothing here until the prefix is mapped over. It is the same file either way.
     """
-    store = (descriptor(config, engine).get("STORE") or "").strip()
+    store = (descriptor(config, engine).get("STORE") or "").strip().rstrip("/")
     if store and path.startswith(store + "/"):
-        return os.path.join(config.ctrl_dir, "data", path[len(store) + 1:])
+        rest = path[len(store) + 1:]
+        return os.path.join(config.data_dir, *rest.split("/"))
     return path
 
 
@@ -602,7 +606,7 @@ def gguf_dir(config):
     One place, because more than one finder reads it now and a second copy would be a second
     answer to the same question.
     """
-    return os.path.join(config.ctrl_dir, "data", "gguf")
+    return os.path.join(config.data_dir, "gguf")
 
 
 def model_file_is_named(cfg, names):
@@ -905,3 +909,119 @@ def _tail(path, lines, max_bytes=65536):
     if len(body) > lines:
         truncated = True
     return body[-lines:], truncated
+
+# --- engines present, benchmark capability, run environment, validation -------
+
+#: Every placeholder the supervisor and the CLI know how to fill (src/supervisor/lib/render.sh).
+KNOWN_PLACEHOLDERS = frozenset({"ref", "family", "model", "name", "path", "context", "kv",
+                                 "vision", "store", "port", "gguf", "engine_ref", "commit",
+                                 "flavor", "cuda_arch"})
+
+_PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
+
+
+def engine_names(config):
+    """The descriptor names installed in the engines directory, sorted."""
+    try:
+        names = os.listdir(config.engines_dir)
+    except OSError:
+        return []
+    return sorted(f[:-5] for f in names if f.endswith(".conf"))
+
+
+def bench_capability(desc):
+    """What the descriptor declares about benchmarking, or None.
+
+    Three optional keys, all data:
+      BENCH_ENV     the environment variable the bench mode is passed through (TUNE)
+      BENCH_VALUES  comma-separated accepted modes (quick,thorough)
+      BENCH_RESET   whitespace-separated globs (engine paths) of recorded configs to drop
+    """
+    key = (desc.get("BENCH_ENV") or "").strip()
+    if not key or not _KEY_RE.match(key):
+        return None
+    values = [v.strip() for v in (desc.get("BENCH_VALUES") or "").split(",") if v.strip()]
+    reset = (desc.get("BENCH_RESET") or "").split()
+    return {"env": key, "values": values, "reset": reset}
+
+
+def run_env_text(config, engine):
+    """The EnvironmentFile handed to the engine container (mode 0600).
+
+    Only what the container needs before its supervisor reads /ctrl itself: which
+    engine this unit is, and the loopback key the controller presents to it.
+    """
+    return "CADGER_ENGINE=%s\nAPI_KEY=%s\n" % (engine, config.upstream_key)
+
+
+def write_run_env(config, engine):
+    """Write <state>/run/<engine>.env atomically (the quadlet's EnvironmentFile)."""
+    path = config.run_env_path(engine)
+    os.makedirs(config.run_dir, exist_ok=True)
+    text = run_env_text(config, engine)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            if fh.read() == text:
+                return path
+    except OSError:
+        pass
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return path
+
+
+def validate_descriptor(desc):
+    """Static problems of an engine descriptor, as a list of strings (empty = valid).
+
+    Not a proof that the engine runs, but everything the installer, the admin
+    command and doctor can check without a container: a CMD, placeholders the
+    supervisor renders, a way to get the image, and an offer / bench shape.
+    """
+    problems = []
+    name = (desc.get("NAME") or "").strip()
+    if not name:
+        problems.append("NAME is missing")
+    elif "/" in name or ".." in name or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z", name):
+        problems.append("NAME=%r is not a plain engine name (A-Za-z0-9._-)" % name)
+    if not (desc.get("CMD") or "").strip():
+        problems.append("CMD is missing: there is nothing to start")
+    for key in ("BUILD_ARGS", "DEFAULT_ENV", "TUNING_ENV", "MODEL_ENV", "MODEL_ENV_LOCAL",
+                "ENV_STORE", "CMD", "HELP_CMD"):
+        for token in _PLACEHOLDER_RE.findall(desc.get(key) or ""):
+            if token not in KNOWN_PLACEHOLDERS:
+                problems.append("%s uses unknown placeholder {%s}" % (key, token))
+    image = (desc.get("IMAGE") or "").strip()
+    url = (desc.get("BUILD_URL") or "").strip()
+    if image:
+        if "{flavor}" in image or "{digest}" in image:
+            pass  # resolved for this GPU by the installer / admin
+    elif not url:
+        problems.append("neither IMAGE nor BUILD_URL: there is nothing to run")
+    elif not (desc.get("BUILD_REPO") or "").strip() and (desc.get("BUILD_REF") or "").strip() in ("latest", "LATEST"):
+        problems.append("BUILD_REF=latest needs BUILD_REPO")
+    count = (desc.get("MODEL_COUNT") or "").strip()
+    if count:
+        if not count.isascii() or not count.isdigit():
+            problems.append("MODEL_COUNT=%r is not a number" % count)
+        else:
+            for n in range(1, int(count) + 1):
+                if not (desc.get("MODEL_%d_REF" % n) or "").strip():
+                    problems.append("MODEL_%d_REF is missing" % n)
+                if not (desc.get("MODEL_%d_PART_1" % n) or "").strip() and not (desc.get("SUGGEST_FILE") or "").strip():
+                    problems.append("MODEL_%d_PART_1 is missing" % n)
+    bench_env = (desc.get("BENCH_ENV") or "").strip()
+    if bench_env:
+        if not _KEY_RE.match(bench_env):
+            problems.append("BENCH_ENV=%r is not a shell variable name" % bench_env)
+        if bench_env in _NEVER or bench_env.startswith(("LD_", "CADGER_")) or bench_env in model_keys(desc):
+            problems.append("BENCH_ENV=%r would shadow a reserved or model key" % bench_env)
+        values = [v.strip() for v in (desc.get("BENCH_VALUES") or "").split(",") if v.strip()]
+        if not values:
+            problems.append("BENCH_ENV is set but BENCH_VALUES names no mode")
+        for value in values:
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z", value):
+                problems.append("BENCH_VALUES entry %r is not a plain mode name" % value)
+    return problems

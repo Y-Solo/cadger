@@ -1,39 +1,33 @@
-"""HTTP entry point: the control API, and a streaming relay to the engine for
-everything else.
+"""HTTP entry point: /api/v1 control routes, /v1 OpenAI-compatible relay, SSE events.
 
-It binds 0.0.0.0 because the container runs with Network=host and must see the
-client's real address; the trusted LAN, not the bind address, is what keeps it
-private. Every response - including the framework's own parse errors - carries
-X-LLM-State, so a client can always tell busy from free.
+It binds 0.0.0.0 because the controller must see the client's real address:
+loopback (this machine: the CLI) is trusted without a token, anything else on
+the LAN must present `Authorization: Bearer <token>` (the token generated at
+install time, also the OpenAI API key for /v1). Every response - including the
+framework's own parse errors - carries X-LLM-State, and every error has the same
+shape: {"error": {"code", "message", "details"}}.
 """
+import hmac
 import json
+import logging
 import os
 import shutil
 import socket
-import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import engine
 from . import proxy
 from .models import kv_error, set_key, valid_context, valid_file_name, valid_name, valid_vision
-from .state import STATE_BUSY, STATE_FREE
 
 log = logging.getLogger("ctrl.api")
 
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+_LOOPBACK = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
 
 def _running_version():
-    """The release this controller was built from, or "unknown".
-
-    The installer copies the repository's `version` file to VERSION beside this package
-    when it stages the controller image (src/installer/lib/deploy.sh); a run straight from
-    the source tree has no such file. "unknown" is the honest answer then - NOT an empty
-    string and NOT a made-up number, because this API must never name a build it did not
-    read. Answered by the controller ALONE, so it works while the engine is parked, which
-    is exactly when a caller was least able to name the deployment it was talking to.
-    """
+    """The release this controller was built from, or "unknown"."""
     try:
         with open(os.path.join(os.path.dirname(__file__), "VERSION"), "r", encoding="utf-8") as fh:
             return fh.read().strip() or "unknown"
@@ -43,42 +37,52 @@ def _running_version():
 
 VERSION = _running_version()
 
-# Every route the controller answers ITSELF, mapped to the methods it answers. A path here
-# with a verb it does not list is a 405 - "the route exists, this verb is wrong" - which a
-# relay could never show, because the engine answers 404 for both. getattr() on the name
-# keeps one spelling per route: the table IS the route list, so it cannot drift from it.
-_ROUTES = {
-    "/health":          {"GET": "_health"},
-    "/version":         {"GET": "_version"},
-    "/models":          {"GET": "_models"},
-    "/config":          {"GET": "_config", "POST": "_set_config"},
-    "/engine":          {"GET": "_engine"},
-    "/host":            {"GET": "_host"},
-    "/engine/env":      {"POST": "_set_engine_env"},
-    "/engine/flags":    {"GET": "_engine_flags", "POST": "_set_engine_flags"},
-    "/engine/restart":  {"POST": "_restart_engine"},
-    "/engine/hold":     {"GET": "_engine_hold", "POST": "_set_engine_hold"},
-    "/engine/settings": {"GET": "_engine_settings", "POST": "_engine_settings"},
-    "/models/select":   {"POST": "_select_model"},
+# The default code for the framework's own send_error() statuses.
+_STATUS_CODES = {
+    400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",
+    405: "method_not_allowed", 411: "length_required", 413: "payload_too_large",
+    500: "internal_error", 503: "unavailable",
 }
 
-# What the controller RELAYS to the engine, and NOTHING else. A path that is neither an own
-# route nor one of these is ABSENT from this API: answered 404 whether the engine is parked
-# or up, so a 503 always means "this route exists and needs the engine" and never swallows an
-# absence. Before this, EVERY unknown path was relayed, so while parked /engine/bidule,
-# /nexistepas and /engine/restart all answered the same 503 PAUSE as a real relayed route -
-# and a competent external agent concluded, from that alone, that a restart route did not
-# exist: true, but for a reason that also covered routes that DID, so the reasoning was only
-# accidentally right. The set is the documented relayed surface (docs/AGENT.md): the
-# OpenAI-compatible API, and the engine's own view of itself. /engine/settings is relayed
-# from its own handler above, where the name collision with cadger's /config is resolved.
+_ROUTES = {
+    "/api/v1/health":            {"GET": "_health"},
+    "/api/v1/state":             {"GET": "_state"},
+    "/api/v1/events":            {"GET": "_events"},
+    "/api/v1/engines":           {"GET": "_engines"},
+    "/api/v1/engine":            {"GET": "_engine", "POST": "_set_engine"},
+    "/api/v1/engine/env":        {"GET": "_engine_env", "PUT": "_set_engine_env"},
+    "/api/v1/engine/flags":      {"GET": "_engine_flags", "PUT": "_set_engine_flags"},
+    "/api/v1/engine/bench":      {"POST": "_bench"},
+    "/api/v1/engine/logs":       {"GET": "_engine_logs"},
+    "/api/v1/models":            {"GET": "_models"},
+    "/api/v1/model":             {"POST": "_select_model"},
+    "/api/v1/models/fetch":      {"POST": "_fetch_model"},
+    "/api/v1/settings":          {"GET": "_settings", "PUT": "_set_settings"},
+    "/api/v1/restart":           {"POST": "_restart"},
+    "/api/v1/wake":              {"POST": "_wake"},
+    "/api/v1/doctor":            {"GET": "_doctor"},
+    "/api/v1/host":              {"GET": "_host"},
+    "/api/v1/operations":        {"GET": "_operations"},
+}
+
+# What the controller RELAYS to the engine, and NOTHING else: the OpenAI-compatible
+# API, and the engine's own view of itself. Anything else is a 404 whether the engine
+# is up or parked, so a 503 always means "this route exists and needs the engine".
 _RELAY_EXACT = frozenset({"/v1", "/props", "/metrics"})
 _RELAY_PREFIXES = ("/v1/",)
 
 
 def _relayed(path):
-    """Is this path one the controller hands to the engine?"""
     return path in _RELAY_EXACT or any(path.startswith(p) for p in _RELAY_PREFIXES)
+
+
+def _read_token(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            token = fh.read().strip()
+    except OSError:
+        return ""
+    return token if len(token) >= 16 else ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,20 +100,18 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- error path ---------------------------------------------------------
     def send_error(self, code, message=None, explain=None, headers=None):
-        # Overridden so even a framework parse error carries X-LLM-State. `headers` lets a
-        # 405 carry its Allow without a second, hand-rolled sender to fall out of step with
-        # this one.
         try:
             short = self.responses[code][0]
         except (KeyError, TypeError):
             short = "error"
         text = message or short
-        body = ("%d %s\n" % (code, text)).encode("utf-8", "replace")
-        self.send_response(code, text)
+        body = json.dumps({"error": {"code": _STATUS_CODES.get(code, "error"),
+                                     "message": text, "details": {}}}).encode("utf-8")
+        self.send_response(code, short)
         self.send_header("X-LLM-State", self.ctx.llm_state())
         for name, value in (headers or {}).items():
             self.send_header(name, value)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.end_headers()
@@ -120,7 +122,24 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    def _error(self, status, code, message, details=None, headers=None):
+        payload = {"error": {"code": code, "message": message, "details": details or {}}}
+        self._json(status, payload, headers=headers)
+
     # --- client checks ------------------------------------------------------
+    def _authorized(self):
+        addr = self.client_address[0] if self.client_address else ""
+        if addr in _LOOPBACK:
+            return True
+        token = _read_token(self.ctx.config.token_path)
+        if not token:
+            return False
+        auth = self.headers.get("Authorization") or ""
+        scheme, _, presented = auth.partition(" ")
+        if scheme.lower() != "bearer":
+            return False
+        return hmac.compare_digest(presented.strip(), token)
+
     def read_body(self):
         """Read the request body, refusing malformed or oversized ones.
 
@@ -148,15 +167,12 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not length:
             return b""
-        # Bounded on purpose. The socket timeout is 300s (for slow upstream responses);
-        # a client that announces a body and then sends nothing would hold a worker
-        # thread for that whole time - a handful of them exhaust the server.
+        # Bounded on purpose: a client that announces a body and then sends nothing
+        # would hold a worker thread for the whole socket timeout.
         previous = self.connection.gettimeout()
-        self.connection.settimeout(min(previous, 15))
+        self.connection.settimeout(min(previous or 15, 15))
         try:
             data = self.rfile.read(length)
-            # A clean EOF in the middle returns SHORT without raising, so the old version
-            # handed a truncated body on as if it were whole.
             if len(data) != length:
                 log.warning("short body from %s: %d of %d bytes",
                             self.client_address[0], len(data), length)
@@ -172,424 +188,282 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- responses ----------------------------------------------------------
     def _body_object(self):
-        """The request body as a dict, or None after answering 400.
-
-        Four routes opened with these nine lines verbatim. One copy, so a fifth route cannot
-        get the refusal subtly wrong - a body this parsed as a list, say, and then indexed.
-        """
         raw = self.read_body()
         if raw is None:
             return None
         try:
             data = json.loads(raw or b"{}")
         except (ValueError, TypeError):
-            self.send_error(400, "bad json")
+            self._error(400, "bad_request", "bad json")
             return None
         if not isinstance(data, dict):
-            self.send_error(400, "bad json")
+            self._error(400, "bad_request", "bad json: an object is expected")
             return None
         return data
 
-    def _json(self, status, payload):
+    def _drain_body(self):
+        """For POST routes that take no parameters: consume a declared body."""
+        if self.headers.get("Content-Length") is not None:
+            return self.read_body() is not None
+        return True
+
+    def _json(self, status, payload, headers=None):
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("X-LLM-State", self.ctx.llm_state())
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("X-LLM-State", self.ctx.llm_state())
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
-    # --- routes -------------------------------------------------------------
+    # --- routes: health, state, events --------------------------------------
     def _health(self):
-        # Liveness probe. It does NOT rearm the idle timer: a ping must never look like
-        # "use", or a relay that polls for liveness would keep the machine awake forever.
-        self.send_response(200)
-        self.send_header("X-LLM-State", self.ctx.llm_state())
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", "2")
-        self.end_headers()
-        self.wfile.write(b"ok")
+        self._json(200, {"ok": True, "version": VERSION})
 
-    def _version(self):
-        """The build this API is running, so a caller can NAME the deployment.
+    def _snapshot(self):
+        return dict({"version": VERSION}, **self.ctx.controller.snapshot())
 
-        Read-only and additive: the response is one key, {"version": "<stamp>"}, and it is
-        answered by the controller ALONE - never relayed, so it works while the engine is
-        parked, the moment a caller could otherwise not tell which build it was talking to.
-        A build whose stamp cannot be read answers "unknown" rather than inventing a number
-        or claiming an empty version.
+    def _state(self):
+        self._json(200, self._snapshot())
+
+    def _events(self):
+        """Server-Sent Events: every state transition, plus an initial snapshot.
+
+        A heartbeat every 10s lets both ends notice a dead connection. The handler
+        blocks on its own queue only, never on a lock held by the state machine.
         """
-        self._json(200, {"version": VERSION})
+        events = self.ctx.events
+        q = events.subscribe()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-LLM-State", self.ctx.llm_state())
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.flush()
+            first = True
+            while not getattr(self.server, "stopping", False):
+                try:
+                    seq, kind, payload = q.get(timeout=10)
+                except Exception:  # queue.Empty
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                if first:
+                    first = False
+                data = json.dumps({"seq": seq, "type": kind, "state": payload})
+                self.wfile.write(("event: %s\ndata: %s\n\n" % (kind, data)).encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
+            pass
+        finally:
+            events.unsubscribe(q)
 
-    def _config(self):
-        self._json(200, {
-            "idle_timeout": self.ctx.idle_limit(),
-            "engine": self.ctx.engine(),
-            "proxy_port": self.ctx.proxy_port(),
-            # Kept, with an honest value: a client that reads this key expects a string,
-            # and "allowlist-only" would now be a lie.
-            "auth": "none (trusted LAN)",
-        })
+    # --- routes: engines -----------------------------------------------------
+    def _engines(self):
+        cfg = self.ctx.config
+        active = self.ctx.engine()
+        items = []
+        for name in engine.engine_names(cfg):
+            desc = engine.descriptor(cfg, name)
+            built = engine.read_kv(os.path.join(cfg.engines_dir, name + ".built"))
+            items.append({
+                "name": name,
+                "title": desc.get("TITLE", name),
+                "gist": desc.get("GIST", ""),
+                "homepage": desc.get("HOMEPAGE", ""),
+                "active": name == active,
+                "capabilities": {"bench": engine.bench_capability(desc),
+                                 "flags": bool(desc.get("ARGS_CONF"))},
+                "built": {"ref": built.get("ref", ""), "commit": built.get("commit", ""),
+                          "built": built.get("built", ""), "image": built.get("image", "")},
+                "problems": engine.validate_descriptor(desc),
+            })
+        self._json(200, {"object": "list", "active": active, "engines": items})
 
-    def _set_config(self):
-        """Write cadger's OWN runtime settings: the ones a caller may change from here.
+    def _engine(self):
+        cfg = self.ctx.config
+        active = self.ctx.engine()
+        payload = engine.surface(cfg, active, self.ctx.models.read())
+        snap = self.ctx.controller.snapshot()
+        payload["runtime"] = {"phase": snap["phase"],
+                              "unit": cfg.engine_unit(active),
+                              "running": bool(snap["engine_running"]
+                                              and snap["running_engine"] == active)}
+        self._json(200, payload)
 
-        `idle_timeout` - 0 means never power the machine off. The controller re-reads
-        settings.conf, so a change applies within seconds and needs no restart.
-
-        `engine` - a NAME, and it must be an installed descriptor. Anything else would be
-        a machine told to run an engine it does not have: a start that cannot work, and a
-        failure that happens where the caller cannot see it.
-
-        Two keys are refused, with the reason rather than a bare 400:
-
-          * `proxy_port` and `auth` are fixed by the engine container's own configuration
-            too, so a value accepted here would be a promise this machine does not keep;
-          * there is deliberately no client list to widen. This port answers anything that
-            can reach it and keeps no credential at all - that IS the boundary, chosen with
-            open eyes (docs/ARCHITECTURE.md records the outage that removed the allowlist
-            cadger used to have). A caller who needs a narrower one puts a firewall rule or
-            a tunnel in front of the port; there is no setting here that could pretend to
-            do it.
-
-        Validated all-or-nothing - every value is checked BEFORE the first write - then
-        written one key at a time, each in its own atomic replace. A failure between two of
-        them is possible and is reported as what it is, not as a half-applied success.
-        """
+    def _set_engine(self):
         data = self._body_object()
         if data is None:
             return
-        if not data:
-            self.send_error(400, "nothing to set (idle_timeout, engine)")
+        name = str(data.get("name", "") or "").strip()
+        if not valid_name(name) or "/" in name:
+            self._error(400, "bad_request", "name is an engine descriptor name: A-Za-z0-9._-")
             return
-        unknown = sorted(k for k in data if k not in ("idle_timeout", "engine"))
-        if unknown:
-            self.send_error(400, "unknown setting(s): %s - this endpoint sets idle_timeout "
-                                 "and engine; proxy_port and auth belong to the install, and "
-                                 "there is no client list to set: this port serves anything "
-                                 "that can reach it" % ", ".join(unknown))
+        cfg = self.ctx.config
+        if not engine.descriptor(cfg, name):
+            installed = ", ".join(engine.engine_names(cfg)) or "none"
+            self._error(400, "no_such_engine", "no such engine: %s (installed: %s)"
+                        % (name, installed))
             return
-        planned = []
-        if "idle_timeout" in data:
-            seconds = str(data.get("idle_timeout", "")).strip()
-            # isascii() first, for the reason valid_context spells out: isdigit() says yes
-            # to "²", int() refuses it, and the reader would quietly keep its own default
-            # while this route reported the setting as changed.
-            if not (seconds.isascii() and seconds.isdigit()):
-                self.send_error(400, "idle_timeout is a whole number of seconds "
-                                     "(0 = never power off)")
+        changed = name != self.ctx.engine()
+        if changed:
+            try:
+                set_key(cfg.settings_path, "ENGINE", name)
+            except OSError as exc:
+                log.warning("cannot write settings.conf: %s", exc)
+                self._error(500, "write_failed", "cannot write settings.conf")
                 return
-            planned.append(("IDLE_TIMEOUT", seconds))
-        if "engine" in data:
-            name = str(data.get("engine", "") or "").strip()
-            if not valid_name(name) or "/" in name:
-                self.send_error(400, "engine is a descriptor name: A-Za-z0-9._-")
-                return
-            if not engine.descriptor(self.ctx.config, name):
-                try:
-                    installed = sorted(f[:-5] for f in os.listdir(self.ctx.config.engines_dir)
-                                       if f.endswith(".conf"))
-                    named = "installed: %s" % (", ".join(installed) or "none")
-                except OSError as exc:
-                    # The directory could not be read, so what is installed is UNKNOWN.
-                    # "none" here would report an inventory this line never measured, and
-                    # send a caller to reinstall engines the machine already has.
-                    log.warning("cannot list %s: %s", self.ctx.config.engines_dir, exc)
-                    named = "the engines directory could not be read to list what is installed"
-                self.send_error(400, "no such engine: %s (%s)" % (name, named))
-                return
-            planned.append(("ENGINE", name))
-        try:
-            for key, value in planned:
-                set_key(self.ctx.config.settings_path, key, value)
-        except OSError as exc:
-            log.warning("cannot write settings.conf: %s", exc)
-            self.send_error(500, "cannot write settings.conf")
-            return
-        self.ctx.idle.touch()   # an accepted request rearms the timer
-        log.info("runtime settings changed -> %s", ", ".join("%s=%s" % pair for pair in planned))
-        body = {"ok": True, "changed": [key for key, _ in planned],
-                "idle_timeout": self.ctx.idle_limit(), "engine": self.ctx.engine()}
-        if any(key == "ENGINE" for key, _ in planned):
-            # The engine holds the model it was told to serve: the reference in
-            # models.conf may not exist in the new one, and only GET /models can say.
-            body["note"] = ("which model this engine serves comes from models.conf: if that "
-                            "reference does not exist in the one you just selected, GET "
-                            "/models will say so once it has started")
+        self.ctx.idle.touch()
+        if changed:
+            _, _, note = self.ctx.controller.request_restart()
+        else:
+            note = "already the active engine"
+        log.info("active engine -> %s (changed=%s)", name, changed)
+        body = {"ok": True, "engine": name, "changed": changed, "note": note}
+        if changed:
+            body["note"] += ("; the model this engine serves comes from models.conf: "
+                             "GET /api/v1/models says what exists for it")
         self._json(200, body)
 
-    def _models(self):
-        cfg = self.ctx.models.read()
-        chosen = engine.model_selected(cfg)
-        state = self.ctx.llm_state()
-        if not chosen and state == STATE_FREE:
-            # A state of its own, not an error and not 'busy': nobody is at the PC, and
-            # there is simply nothing to serve yet. 'busy' would blame the human and
-            # 'unavailable' would blame the engine - both wrong, and both send a caller
-            # to debug the wrong half of the machine. A human at the keyboard still wins:
-            # that is the fact a caller must act on, and 'model_selected' carries this one
-            # whatever the state says.
-            state = "no model"
-        self._json(200, {
-            "object": "list",
-            "engine": self.ctx.engine(),
-            "active": {"family": cfg.get("FAMILY", ""), "model": cfg.get("MODEL", ""),
-                       "context": cfg.get("CONTEXT", ""), "kv": cfg.get("KV", ""),
-                       # The third thing a selection can carry, and the only one that can
-                       # make a start FAIL: 'yes' makes the engine load a picture reader
-                       # it must find in the store, so a caller reading this knows whether
-                       # images are on before it sends one.
-                       "vision": cfg.get("VISION", "")},
-            "model_selected": chosen,
-            "known": self.ctx.models.known(),
-            # The descriptor goes in because a split model's parts are not models of
-            # their own: without it, a machine holding one 32 GB set offered an EMPTY
-            # catalogue, and the agent reading this endpoint had no way to see the model
-            # the machine was actually serving.
-            "available": self.ctx.models.available(
-                engine.descriptor(self.ctx.config, self.ctx.engine())),
-            "state": state,
-        })
-
-    def _engine_flags(self):
-        """The options a person has set on the model in force.
-
-        The same list GET /engine reports, under the route a caller would guess: POST
-        /engine/flags writes them, so GET /engine/flags reads them. Before this, GET on
-        that path fell through to the engine and answered 503 while POST answered 200 -
-        reading and writing looked like different routes, which is a trap for nobody's
-        benefit and one a careful caller has to spend a probe to find.
-        """
-        cfg = self.ctx.models.read()
-        path = engine.run_config_path(self.ctx.config, self.ctx.engine(), cfg)
-        stored = []
-        if path and os.path.exists(path):
-            try:
-                stored = engine.flags_of(engine.read_run_config(path))
-            except (OSError, ValueError):
-                stored = []
-        # And what the ENGINE says it takes, captured by the supervisor from its own
-        # --help at start: the caller can validate a name before writing it, which is the
-        # one thing a blind passthrough cannot offer. None means it has not been asked yet.
-        # The SAME three keys POST /engine/restart answers with (engine.accepted_surface),
-        # one helper, so the two routes cannot drift apart.
-        self._json(200, {"engine": self.ctx.engine(), "flags": stored, "flags_path": path,
-                         **engine.accepted_surface(self.ctx.config, self.ctx.engine())})
-
-    def _restart_engine(self):
-        """Restart the engine through the mechanism the supervisor already watches.
-
-        The controller does not own the engine - the SUPERVISOR does - so this starts
-        nothing itself. It raises the marker `<ctrl>/restart` (State.request_restart), the
-        same one POST /engine/flags raises: the supervisor fingerprints it inside
-        conf_snapshot() and, when it changes, stops and restarts the engine it holds
-        (src/supervisor/main.sh). One mechanism, already watched - a second way to start
-        the engine would be a second thing to keep honest, and a signal the supervisor does
-        not read would silently do nothing.
-
-        This route is in _ROUTES, so routing decides before parking does: it is a
-        state-changing route that EXISTS, and it must not read as an absent one while
-        parked (the 4392a2e fix). It needs the STORE, not the engine - raising a marker is
-        all it does - so parking does not gate it.
-
-        While a human (or 'cadger try') holds the GPU the supervisor never starts the
-        engine, and this does NOT clear that hold: a restart that fought the park would
-        hand the GPU back to the LLM while its owner is using the machine. So the honest
-        answer while parked is a no-op that says so - the request is recorded, the engine
-        stays PARKED, and it comes up with the current settings when the hold clears.
-
-        The answer carries `accepted` / `accepted_from` / `accepted_at`, the exact trio
-        GET /engine/flags reports (engine.accepted_surface). `accepted` is what the engine's
-        own --help named, captured by the supervisor when it starts it, so a client reads in
-        THIS answer whether the engine has been asked yet, and the same fields on the next
-        GET /engine/flags confirm the start that lands.
-        """
-        # The route takes no parameters. A declared body is read and discarded so the
-        # connection stays in step; unlike the JSON routes, its absence is not an error:
-        # there is nothing here for a body to say.
-        if self.headers.get("Content-Length") is not None and self.read_body() is None:
-            return
-        if not self.ctx.state.request_restart():
-            log.warning("cannot raise the restart marker in %s", self.ctx.config.ctrl_dir)
-            self.send_error(500, "cannot ask the supervisor to restart the engine")
-            return
-        self.ctx.idle.touch()   # an accepted request rearms the timer
-        state = self.ctx.llm_state()
-        if state == STATE_BUSY:
-            note = ("a human (or a 'cadger try') holds the GPU: the request is recorded but "
-                    "the engine stays PARKED - it comes up with the current settings when the "
-                    "GPU is released, and this does not take the machine back from the human")
-        elif not engine.model_selected(self.ctx.models.read()):
-            note = ("nothing is selected to serve, so the engine will not start: pick a model "
-                    "(POST /models/select) and it comes up within seconds")
-        else:
-            note = ("the engine is asked to restart now and comes up with the current settings "
-                    "in a few seconds; GET /engine carries the tail of its log if that start "
-                    "fails, and its engine_args are what the new start actually ran")
-        log.info("engine restart requested; state=%s", state)
-        self._json(200, {"ok": True, "state": state, "note": note,
-                         **engine.accepted_surface(self.ctx.config, self.ctx.engine())})
-
-    def _host(self):
-        """Which machine runs the models, and what it has left.
-
-        GET /engine says what the ENGINE is; this says what it runs ON - the question a
-        caller asks before tuning anything, and the one it cannot answer from the API
-        alone: the container it is talking to has no graphics card, the numbers move, and
-        'a 12 GB card' is not the same advice as 'a 24 GB one'.
-        """
-        self._json(200, {"object": "host", **engine.host_facts(self.ctx.config)})
-
-    def _engine(self):
-        """What the active engine IS, and every knob cadger hands it.
-
-        The engine's own flags are the authority on what the ENGINE takes, and they
-        live in its image, which the controller does not have. This is the whole
-        contract cadger has with it: the descriptor, the tuning in force, and
-        engine.env - which a caller may then change through POST /engine/env.
-        """
-        self._json(200, engine.surface(self.ctx.config, self.ctx.engine(),
-                                       self.ctx.models.read()))
+    def _engine_env(self):
+        cfg = self.ctx.config
+        self._json(200, {"engine": self.ctx.engine(),
+                         "env": engine.read_kv(cfg.engine_env_path),
+                         "path": cfg.engine_env_path})
 
     def _set_engine_env(self):
-        """Write engine.env: the one file a caller may write for the engine.
-
-        Its values are exported into the engine container verbatim, and the supervisor
-        watches the file - so a change restarts the engine, which is what makes the new
-        value take effect. No root, and the same file 'cadger arg' edits by hand.
-        """
         data = self._body_object()
         if data is None:
             return
         set_items = data.get("set")
         unset_items = data.get("unset")
         if set_items is None and unset_items is None:
-            self.send_error(400, 'send {"set": {"KEY": "value"}} and/or '
-                                 '{"unset": ["KEY"]}')
+            self._error(400, "bad_request",
+                        'send {"set": {"KEY": "value"}} and/or {"unset": ["KEY"]}')
             return
         if set_items is not None and not isinstance(set_items, dict):
-            self.send_error(400, "'set' is an object of KEY: value")
+            self._error(400, "bad_request", "'set' is an object of KEY: value")
             return
         if unset_items is not None and not isinstance(unset_items, list):
-            self.send_error(400, "'unset' is a list of KEY")
+            self._error(400, "bad_request", "'unset' is a list of KEY")
             return
         for key, value in (set_items or {}).items():
             if isinstance(value, (dict, list)):
-                self.send_error(400, "'%s' takes one value, not a list or an object" % key)
+                self._error(400, "bad_request",
+                            "'%s' takes one value, not a list or an object" % key)
                 return
         set_items = {str(k): str(v) for k, v in (set_items or {}).items()}
         unset_items = [str(k) for k in (unset_items or [])]
         desc = engine.descriptor(self.ctx.config, self.ctx.engine())
-        # All or nothing: a request that names one key cadger will not write writes
-        # NOTHING, so a caller never has to guess which half of it landed.
         bad = engine.validate(set_items, unset_items, desc)
         if bad:
-            self.send_error(400, "; ".join("cannot set %s: %s" % item
-                                           for item in sorted(bad.items())))
+            self._error(400, "bad_request", "; ".join(
+                "cannot set %s: %s" % item for item in sorted(bad.items())))
             return
         try:
             engine.write_env(self.ctx.config, set_items, unset_items)
         except OSError as exc:
             log.warning("cannot write engine.env: %s", exc)
-            self.send_error(500, "cannot write engine.env")
+            self._error(500, "write_failed", "cannot write engine.env")
             return
-        self.ctx.idle.touch()   # an accepted request rearms the timer
+        self.ctx.idle.touch()
         log.info("engine env -> set=%s unset=%s", sorted(set_items), sorted(unset_items))
+        _, _, note = self.ctx.controller.request_restart()
         self._json(200, {"ok": True, "set": sorted(set_items), "unset": sorted(unset_items),
                          "env": engine.read_kv(self.ctx.config.engine_env_path),
-                         "note": "the engine restarts within seconds to pick this up"})
+                         "note": note})
+
+    def _engine_flags(self):
+        cfg = self.ctx.config
+        name = self.ctx.engine()
+        models_cfg = self.ctx.models.read()
+        path = engine.run_config_path(cfg, name, models_cfg)
+        stored = []
+        if path and os.path.exists(path):
+            try:
+                stored = engine.flags_of(engine.read_run_config(path))
+            except (OSError, ValueError):
+                stored = []
+        self._json(200, {"engine": name, "flags": stored, "flags_path": path,
+                         **engine.accepted_surface(cfg, name)})
 
     def _set_engine_flags(self):
-        """Write the engine's own launch options - the file it starts from.
-
-        Only the options the engine keeps as the PERSON's own ("user_args") are touched:
-        it applies those over what its setup generated, at every start and every setup
-        run, so an option written once is kept. Everything is checked before anything is
-        written, the earlier file is copied aside first, and the file is read back
-        afterwards - if it no longer looks startable, that copy is put back and the caller
-        is told. What the engine ITSELF refuses cannot be caught here (it is the judge),
-        so GET /engine carries the tail of its log, and the next start says why in its own
-        words.
-        """
         data = self._body_object()
         if data is None:
             return
         asked_set, asked_clear = data.get("set"), data.get("clear")
         if asked_set is None and asked_clear is None:
-            self.send_error(400, 'send {"set": ["--option", "value"]} and/or '
-                                 '{"clear": ["--option"]}')
+            self._error(400, "bad_request", 'send {"set": ["--option", "value"]} and/or '
+                                              '{"clear": ["--option"]}')
             return
         if asked_set is not None and (not isinstance(asked_set, list)
                                       or any(isinstance(e, (dict, list)) for e in asked_set)):
-            self.send_error(400, "'set' is a list of argv entries: [\"--option\", \"value\"]")
+            self._error(400, "bad_request", "'set' is a list of argv entries: [\"--option\", \"value\"]")
             return
         if asked_clear is not None and (not isinstance(asked_clear, list)
                                         or any(isinstance(f, (dict, list)) for f in asked_clear)):
-            self.send_error(400, "'clear' is a list of option names")
+            self._error(400, "bad_request", "'clear' is a list of option names")
             return
         set_entries = [str(entry) for entry in (asked_set or [])]
         clear = [str(flag) for flag in (asked_clear or [])]
         if not set_entries and not clear:
-            self.send_error(400, "nothing to set or clear")
+            self._error(400, "bad_request", "nothing to set or clear")
             return
-        models = self.ctx.models.read()
-        path = engine.run_config_path(self.ctx.config, self.ctx.engine(), models)
+        cfg = self.ctx.config
+        name = self.ctx.engine()
+        path = engine.run_config_path(cfg, name, self.ctx.models.read())
         if not path:
-            self.send_error(400, "the active engine keeps its options as environment, not "
-                                 "as a file: set them with POST /engine/env")
+            self._error(400, "bad_request", "the active engine keeps its options as environment, "
+                                             "not as a file: set them with PUT /api/v1/engine/env")
             return
         if not os.path.exists(path):
-            self.send_error(404, "the engine has no file for this model yet (%s): it writes "
-                                 "one while it sets the model up" % path)
+            self._error(404, "not_found", "the engine has no file for this model yet (%s): it "
+                                           "writes one while it sets the model up" % path)
             return
         try:
-            cfg = engine.read_run_config(path)
+            cfg_doc = engine.read_run_config(path)
         except OSError as exc:
             log.warning("cannot read %s: %s", path, exc)
-            self.send_error(500, "cannot read the engine's file: %s" % exc)
+            self._error(500, "read_failed", "cannot read the engine's file: %s" % exc)
             return
         except ValueError as exc:
-            self.send_error(500, "the engine's file does not read as JSON: %s" % exc)
+            self._error(500, "read_failed", "the engine's file does not read as JSON: %s" % exc)
             return
-        # The option list BEFORE this request changes it: a clear can only drop what is
-        # really there, and `cfg` is mutated in place a few lines below, so asking it after
-        # the fact would ask about the result and call every clear a miss.
-        before = engine.flags_of(cfg)
-        # All or nothing, as for engine.env: an option that is refused writes NOTHING.
+        before = engine.flags_of(cfg_doc)
         bad = engine.check_flags(set_entries) if set_entries else {}
         if clear:
             bad.update(engine.check_flags(clear))
         if bad:
-            self.send_error(400, "; ".join("cannot set %s: %s" % item
-                                           for item in sorted(bad.items())))
+            self._error(400, "bad_request", "; ".join(
+                "cannot set %s: %s" % item for item in sorted(bad.items())))
             return
-        cfg[engine.USER_KEY] = engine.clear_flags(
-            engine.set_flags(engine.flags_of(cfg), set_entries), clear)
-        problem = engine.startable(cfg)
+        cfg_doc[engine.USER_KEY] = engine.clear_flags(
+            engine.set_flags(engine.flags_of(cfg_doc), set_entries), clear)
+        problem = engine.startable(cfg_doc)
         if problem:
-            self.send_error(400, "refusing to write the engine's file: %s" % problem)
+            self._error(400, "bad_request", "refusing to write the engine's file: %s" % problem)
             return
         try:
-            engine.write_run_config(path, cfg)
+            engine.write_run_config(path, cfg_doc)
         except OSError as exc:
             log.warning("cannot write %s: %s", path, exc)
-            self.send_error(500, "cannot write the engine's file: %s" % exc)
+            self._error(500, "write_failed", "cannot write the engine's file: %s" % exc)
             return
-        # Read back what the NEXT START will read. A file this cannot parse is an engine
-        # that does not come up with nothing to read afterwards - and the copy taken
-        # before the write is right there.
         try:
             back = engine.read_run_config(path)
             problem = engine.startable(back)
         except (OSError, ValueError) as exc:
             back, problem = None, str(exc)
         if problem:
-            # Restored the way every other write to a file another container reads is
-            # made: a plain copyfile truncates and rewrites in place, so an engine starting
-            # at that moment could read a half-written JSON. And the message has to be
-            # EARNED - it used to promise the earlier file was back even when the copy had
-            # just failed, which is the one answer that leaves a caller worse than a plain
-            # error would.
             restored = False
             try:
                 tmp = path + ".restoring"
@@ -599,137 +473,98 @@ class Handler(BaseHTTPRequestHandler):
                 log.warning("restored %s: what was written did not read back (%s)", path, problem)
             except OSError as exc:
                 log.warning("cannot restore %s: %s", path, exc)
-            self.send_error(500, "the file written does not read back (%s) - %s" % (
-                problem,
-                "the earlier one is in place again" if restored
-                else "and putting the earlier one back FAILED: the engine has no usable "
-                     "file - restore %s.bak by hand" % path))
+            self._error(500, "write_failed", "the file written does not read back (%s) - %s" % (
+                problem, "the earlier one is in place again" if restored
+                else "and putting the earlier one back FAILED: restore %s.bak by hand" % path))
             return
-        # The launch line changed, and it changed in the engine's OWN run config, which the
-        # engine rewrites at every setup - so the supervisor cannot watch that file for a
-        # restart (it would restart for ever). It watches a marker cadger owns instead, and
-        # raising it turns "takes effect at the next start" into "in a few seconds".
-        asked = self.ctx.state.request_restart()
-        if not asked:
-            log.warning("wrote the flags but could not ask for a restart: they take effect "
-                        "at the next engine start")
-        self.ctx.idle.touch()   # an accepted request rearms the timer
+        self.ctx.idle.touch()
+        accepted, _, note = self.ctx.controller.request_restart()
+        if not accepted:
+            log.warning("wrote the flags but could not ask for a restart: %s", note)
         log.info("engine flags -> set=%s clear=%s", set_entries, clear)
-        # What the clear actually DID. An option that is not the person's own cannot be
-        # cleared here at all - it is the engine's, in its base args - and the answer must
-        # not read as if something had happened: the NAS agent cleared --no-draft, got 200,
-        # and drafting stayed off with nothing saying why.
         missed = engine.clear_misses(before, clear)
-        # The note reports what HAPPENED. It used to promise a restart unconditionally while
-        # the log two lines above said the ask had failed - the same sentence for two
-        # different outcomes, which is the one thing this API must never do.
-        note = ("the engine is asked to restart now, so this takes effect "
-                "in a few seconds; GET /engine carries the tail of its log "
-                "if that start fails") if asked else (
-               "written, but the restart could not be asked for: this takes "
-               "effect at the next engine start")
         if missed:
             note += ("; nothing to clear for %s: the engine's own setup writes %s, not you - "
                      "it is in its base args, and only that setup takes it out"
                      % (", ".join(sorted(missed)), "it" if len(missed) == 1 else "them"))
         self._json(200, {"ok": True, "set": set_entries, "clear": clear,
-                         "not_cleared": missed,
-                         "flags": engine.flags_of(back), "path": path,
-                         "note": note})
+                         "not_cleared": missed, "flags": engine.flags_of(back),
+                         "path": path, "note": note})
 
-    def _engine_hold(self):
-        """Is a caller holding the engine up? (see POST /engine/hold)"""
-        held = self.ctx.state.hold_requested()
-        self._json(200, {"ok": True, "hold": held, "state": self.ctx.state.llm_state(),
-                         "note": ("a caller asked for the engine: it serves even while a "
-                                  "human is logged in" if held else
-                                  "the engine parks as usual while a human is logged in")})
+    def _engine_logs(self):
+        cfg = self.ctx.config
+        name = self.ctx.engine()
+        raw = parse_qs(urlsplit(self.path).query).get("lines", ["80"])[0]
+        try:
+            lines = int(raw)
+        except (TypeError, ValueError):
+            lines = 80
+        if lines < 1 or lines > 500:
+            self._error(400, "bad_request", "lines must be between 1 and 500")
+            return
+        models_cfg = self.ctx.models.read()
+        tail, tail_truncated = engine.log_tail(cfg, name, models_cfg, lines=lines)
+        launch, launch_truncated = engine.launch_tail(cfg, name, lines=lines)
+        self._json(200, {"engine": name, "lines": lines,
+                         "log_tail": tail, "log_tail_truncated": tail_truncated,
+                         "launch_tail": launch, "launch_tail_truncated": launch_truncated,
+                         "last_start": engine.last_start(cfg, name)})
 
-    def _set_engine_hold(self):
-        """Ask THIS machine's engine to serve (or let it park again).
-
-        `cadger try` calls this. The engine, the store, the model and the settings are the
-        machine's own - what changes here is only whether it may run while a human is at the
-        keyboard, which is the one thing a caller cannot arrange with the other routes. So
-        there is no second engine, no copied workdir and no duplicated command line: what a
-        caller wants to change, it changes with the route that already owns it
-        (/engine/env, /engine/flags, /models/select, /config) and then asks for this.
-        """
+    # --- routes: benchmark, models, fetch -----------------------------------
+    def _bench(self):
         data = self._body_object()
         if data is None:
             return
-        want = data.get("on")
-        if not isinstance(want, bool):
-            self.send_error(400, 'send {"on": true} to hold the engine up, '
-                                 '{"on": false} to let it park again')
+        op, err = self.ctx.controller.request_bench(data.get("mode"))
+        if err is not None:
+            status, code, message = err
+            self._error(status, code, message)
             return
-        changed = self.ctx.state.ensure_hold() if want else self.ctx.state.clear_hold()
-        # Take effect now rather than at the supervisor's next pass: the same marker
-        # POST /engine/flags raises, so a parked engine comes up in seconds.
-        asked = self.ctx.state.request_restart()
-        self.ctx.idle.touch()
-        log.info("engine hold -> %s%s", "on" if want else "off",
-                 "" if changed else " (it was already so)")
-        self._json(200, {"ok": True, "hold": self.ctx.state.hold_requested(),
-                         "changed": changed, "state": self.ctx.state.llm_state(),
-                         "note": ("the engine is asked to serve now: it keeps running while "
-                                  "a human is logged in, until \"cadger try --stop\"")
-                                 if want else
-                                 ("the engine parks again as soon as a human is logged in")
-                                 + ("" if asked else
-                                    " (and the restart could not be asked for, so this "
-                                    "takes effect at the next engine start)")})
+        self._json(202, {"ok": True, "operation_id": op["id"], "operation": op})
 
-    def _engine_settings(self):
-        """The engine's OWN settings view, under a name that cannot collide.
-
-        The engine answers /config for the settings it accepts; cadger answers /config for
-        its own four (idle_timeout, engine, proxy_port, auth). Two /configs is one too many, and
-        the collision is not theoretical: a document that said "read GET /config" sent a
-        real agent to cadger's answer, and it concluded the engine could not be configured
-        at all. So the engine's own list is reached HERE, where the name says whose it is.
-
-        It is the engine's route, relayed: GET lists the keys with their domain and their
-        meaning, POST {"set": {...}} changes them - checked against that list, backed up,
-        and kept across starts, in the same store POST /engine/flags writes. A browser page
-        of another origin is refused, and the body must be JSON, exactly as at the engine.
-        """
-        query = urlsplit(self.path).query
-        self.path = "/config" + (("?" + query) if query else "")
-        return proxy.forward(self, self.ctx)
+    def _models(self):
+        cfg = self.ctx.config
+        models_cfg = self.ctx.models.read()
+        chosen = engine.model_selected(models_cfg)
+        state = self.ctx.llm_state()
+        if not chosen and state == "free":
+            state = "no model"
+        name = self.ctx.engine()
+        self._json(200, {
+            "object": "list",
+            "engine": name,
+            "phase": self.ctx.phase(),
+            "active": {"family": models_cfg.get("FAMILY", ""),
+                       "model": models_cfg.get("MODEL", ""),
+                       "context": models_cfg.get("CONTEXT", ""),
+                       "kv": models_cfg.get("KV", ""),
+                       "vision": models_cfg.get("VISION", "")},
+            "model_selected": chosen,
+            "known": self.ctx.models.known(),
+            "available": self.ctx.models.available(engine.descriptor(cfg, name)),
+            "state": state,
+        })
 
     def _select_model(self):
         data = self._body_object()
         if data is None:
             return
+        cfg = self.ctx.config
         family = str(data.get("family", "") or "").strip()
         model = str(data.get("model", "") or "").strip()
-        # The tuning is optional in BOTH shapes of a request, so it is validated once,
-        # here, before the two shapes are told apart.
         vision = data.get("vision")
         if vision is not None:
             vision = valid_vision(vision)
             if vision is None:
-                self.send_error(400, "vision must be one of yes, no, gpu, cpu")
+                self._error(400, "bad_request", "vision must be one of yes, no, gpu, cpu")
                 return
         context = data.get("context")
         if context is not None:
             context = valid_context(context)
             if context is None:
-                self.send_error(400, "context must be 4096 to 1048576 tokens, as a "
-                                     "number or with a 'k' (e.g. 131072 or '128k')")
+                self._error(400, "bad_request", "context must be 4096 to 1048576 tokens, as a "
+                                                 "number or with a 'k' (e.g. 131072 or '128k')")
                 return
-        # The cache format decides what the window COSTS in VRAM, which is why it is a
-        # setting here and not a constant: q8_0 halves the cache against fp16, and on a
-        # 12 GB card that is the difference between serving 256k and not. q4_0 is refused
-        # upstream (silently, as fp16): kv_error carries that reason out to the caller.
-        #
-        # "kv": null REMOVES the format, and that is a setting like any other: the engine is
-        # then handed no --kv at all, which is what lets an engine with a faster mode of its
-        # own (BasinKV) choose its cache. There was no way to say it - the page offers a list
-        # of formats and no "none", and an empty string is refused because it is a client
-        # mistake, not a choice. `data.get` cannot tell "absent" from "null", so presence is
-        # tested first and null lands as the empty word models.py already understands.
         kv = data.get("kv")
         if "kv" in data:
             if kv is None:
@@ -737,120 +572,235 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 why = kv_error(kv)
                 if why is not None:
-                    self.send_error(400, why)
+                    self._error(400, "bad_request", why)
                     return
                 kv = str(kv).strip()
-        # A setting the descriptor does NOT hand the engine must not answer 200. That is
-        # the whole shape of the bug this machine spent a day on: a value accepted here and
-        # dropped there, so the caller believes a window it never got. llama.cpp is the
-        # case that exists today - it reads its window as a NUMBER from the environment,
-        # and its descriptor says so on purpose, so the way to set it is /engine/env.
-        # Only a descriptor that EXISTS can say this: with none, the engine is unknown to
-        # this API, and 'doctor' is the one that shouts about that.
-        desc = engine.descriptor(self.ctx.config, self.ctx.engine())
+        desc = engine.descriptor(cfg, self.ctx.engine())
         passes = engine.tuning_forwarded(desc)
         if desc and context is not None and not passes["context"]:
-            self.send_error(400, "this engine does not take its window from models.conf "
-                                 "(its descriptor carries no {context}): set the option it "
-                                 "reads instead with POST /engine/env - the name its own "
-                                 "manual gives it (llama.cpp: LLAMA_ARG_CTX_SIZE)")
+            self._error(400, "bad_request", "this engine does not take its window from models.conf "
+                                             "(its descriptor carries no {context}): set the "
+                                             "option it reads with PUT /api/v1/engine/env")
             return
         if desc and kv is not None and not passes["kv"]:
-            self.send_error(400, "this engine does not take its KV cache format from "
-                                 "models.conf (its descriptor carries no {kv}): set the "
-                                 "option it reads instead with POST /engine/flags or "
-                                 "POST /engine/env")
+            self._error(400, "bad_request", "this engine does not take its KV cache format from "
+                                             "models.conf (its descriptor carries no {kv}): set "
+                                             "it with PUT /api/v1/engine/env or /engine/flags")
             return
         if desc and vision is not None and not passes["vision"]:
-            self.send_error(400, "this engine does not take its picture reader from "
-                                 "models.conf (its descriptor carries no {vision}): set it "
-                                 "the way the engine reads it with POST /engine/env")
+            self._error(400, "bad_request", "this engine does not take its picture reader from "
+                                             "models.conf (its descriptor carries no {vision}): "
+                                             "set it with PUT /api/v1/engine/env")
             return
-        # A request that carries only settings changes the window (or vision) and KEEPS
-        # the model. Asking for a bigger window should not require naming the model
-        # again: a POST of {"context": N} used to be refused for a missing family, with
-        # a message about model names that named the wrong problem.
         if not family and not model:
             if context is None and vision is None and kv is None:
-                self.send_error(400, "send a model (family + model) or a setting "
-                                     "(context, kv, vision)")
+                self._error(400, "bad_request", "send a model (family + model) or a setting "
+                                                 "(context, kv, vision)")
                 return
             try:
                 self.ctx.models.tune(context, vision, kv)
             except ValueError as exc:
-                self.send_error(400, str(exc))
+                self._error(400, "bad_request", str(exc))
                 return
             except OSError as exc:
                 log.warning("cannot write models.conf: %s", exc)
-                self.send_error(500, "cannot write models.conf")
+                self._error(500, "write_failed", "cannot write models.conf")
                 return
-            self.ctx.idle.touch()   # an accepted request rearms the timer
-            cfg = self.ctx.models.read()
+            self.ctx.idle.touch()
+            models_cfg = self.ctx.models.read()
             log.info("tuning changed -> vision=%s context=%s kv=%s",
-                     cfg.get("VISION", ""), cfg.get("CONTEXT", ""), cfg.get("KV", ""))
-            self._json(200, {"ok": True, "family": cfg.get("FAMILY", ""),
-                             "model": cfg.get("MODEL", ""),
-                             "vision": cfg.get("VISION", ""),
-                             "context": cfg.get("CONTEXT", ""),
-                             "kv": cfg.get("KV", "")})
+                     models_cfg.get("VISION", ""), models_cfg.get("CONTEXT", ""),
+                     models_cfg.get("KV", ""))
+            _, _, note = self.ctx.controller.request_restart()
+            self._json(200, {"ok": True, "family": models_cfg.get("FAMILY", ""),
+                             "model": models_cfg.get("MODEL", ""),
+                             "vision": models_cfg.get("VISION", ""),
+                             "context": models_cfg.get("CONTEXT", ""),
+                             "kv": models_cfg.get("KV", ""), "note": note})
             return
-        # A model SWITCH needs both halves of the reference.
         if not valid_name(family) or not valid_name(model):
-            self.send_error(400, "family and model must start with a letter or "
-                                 "digit and use only A-Za-z0-9._+/:- (max 128)")
+            self._error(400, "bad_request", "family and model must start with a letter or "
+                                             "digit and use only A-Za-z0-9._+/:- (max 128)")
             return
-        # A 'file' model is a .gguf in the shared folder: refuse the switch when it is
-        # not there. The engine would restart and fail, and the caller would have to
-        # read container logs to learn why.
-        # A 'file' model names ONE .gguf, so a bare filename: without this, 'a/../../x'
-        # would be a path, and the controller would write a reference pointing outside
-        # the store (and answer whether an arbitrary file exists).
         if family == "file" and not valid_file_name(model):
-            self.send_error(400, "a file model is a plain .gguf name: no '/' and no '..'")
+            self._error(400, "bad_request", "a file model is a plain .gguf name: no '/' and no '..'")
             return
         if family == "file" and not os.path.exists(self.ctx.models.gguf_path(model)):
             log.warning("selected file model is absent: %s", model)
-            self.send_error(404, "no such file in the shared folder: %s" % model)
+            self._error(404, "not_found", "no such file in the shared folder: %s" % model)
             return
-        # A switch that says nothing about vision means NO (see models.select): the
-        # engine loads a picture reader only while it sets a model up, so a stale 'yes'
-        # left over from a previous family would meet a text-only model and cost a
-        # refused start. Reading images is asked for, never assumed.
         try:
             self.ctx.models.select(family, model, vision, context, kv)
         except OSError as exc:
             log.warning("cannot write models.conf: %s", exc)
-            self.send_error(500, "cannot write models.conf")
+            self._error(500, "write_failed", "cannot write models.conf")
             return
-        self.ctx.idle.touch()   # an accepted request rearms the timer
-        cfg = self.ctx.models.read()
+        self.ctx.idle.touch()
+        models_cfg = self.ctx.models.read()
         log.info("model selected -> %s/%s (vision=%s, context=%s, kv=%s)",
-                 family, model, vision or "no", cfg.get("CONTEXT", ""), cfg.get("KV", ""))
+                 family, model, vision or "no", models_cfg.get("CONTEXT", ""), models_cfg.get("KV", ""))
+        _, _, note = self.ctx.controller.request_restart()
         self._json(200, {"ok": True, "family": family, "model": model,
-                         "vision": vision or "no", "context": cfg.get("CONTEXT", ""),
-                         "kv": cfg.get("KV", "")})
+                         "vision": vision or "no", "context": models_cfg.get("CONTEXT", ""),
+                         "kv": models_cfg.get("KV", ""), "note": note})
+
+    def _fetch_model(self):
+        data = self._body_object()
+        if data is None:
+            return
+        url = str(data.get("url", "") or "").strip()
+        name = str(data.get("name", "") or "").strip()
+        sha256 = str(data.get("sha256", "") or "").strip().lower()
+        size = data.get("size")
+        if not url.lower().startswith(("http://", "https://")):
+            self._error(400, "bad_request", "url must be http:// or https://")
+            return
+        if not valid_file_name(name) or not name.endswith(".gguf"):
+            self._error(400, "bad_request", "name is a plain .gguf file name (no '/' and no '..')")
+            return
+        if sha256 and (len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256)):
+            self._error(400, "bad_request", "sha256 must be 64 hex characters")
+            return
+        if size is not None:
+            try:
+                size = int(size)
+            except (TypeError, ValueError):
+                self._error(400, "bad_request", "size is a whole number of bytes")
+                return
+            if size <= 0:
+                self._error(400, "bad_request", "size is a whole number of bytes")
+                return
+        dest = os.path.join(engine.gguf_dir(self.ctx.config), name)
+        if os.path.exists(dest):
+            self._error(409, "file_exists", "the store already holds %s" % name)
+            return
+        self.ctx.idle.touch()
+        op = self.ctx.controller.start_fetch(url, name, sha256, size)
+        self._json(202, {"ok": True, "operation_id": op["id"], "operation": op})
+
+    # --- routes: settings, restart, wake, host, doctor, operations ----------
+    def _settings(self):
+        self._json(200, {"idle_timeout": self.ctx.idle_limit(),
+                         "engine": self.ctx.engine(),
+                         "proxy_port": self.ctx.proxy_port()})
+
+    def _set_settings(self):
+        data = self._body_object()
+        if data is None:
+            return
+        if not data:
+            self._error(400, "bad_request", "nothing to set (idle_timeout, engine)")
+            return
+        unknown = sorted(k for k in data if k not in ("idle_timeout", "engine"))
+        if unknown:
+            self._error(400, "bad_request",
+                        "unknown setting(s): %s - this endpoint sets idle_timeout and engine"
+                        % ", ".join(unknown))
+            return
+        planned = []
+        if "idle_timeout" in data:
+            seconds = str(data.get("idle_timeout", "")).strip()
+            if not (seconds.isascii() and seconds.isdigit()):
+                self._error(400, "bad_request", "idle_timeout is a whole number of seconds "
+                                                 "(0 = never power off)")
+                return
+            planned.append(("IDLE_TIMEOUT", seconds))
+        if "engine" in data:
+            name = str(data.get("engine", "") or "").strip()
+            if not valid_name(name) or "/" in name:
+                self._error(400, "bad_request", "engine is a descriptor name: A-Za-z0-9._-")
+                return
+            if not engine.descriptor(self.ctx.config, name):
+                installed = ", ".join(engine.engine_names(self.ctx.config)) or "none"
+                self._error(400, "no_such_engine", "no such engine: %s (installed: %s)"
+                            % (name, installed))
+                return
+            planned.append(("ENGINE", name))
+        try:
+            for key, value in planned:
+                set_key(self.ctx.config.settings_path, key, value)
+        except OSError as exc:
+            log.warning("cannot write settings.conf: %s", exc)
+            self._error(500, "write_failed", "cannot write settings.conf")
+            return
+        self.ctx.idle.touch()
+        log.info("runtime settings changed -> %s", ", ".join("%s=%s" % pair for pair in planned))
+        note = "idle_timeout applies within seconds"
+        if any(key == "ENGINE" for key, _ in planned):
+            _, _, note = self.ctx.controller.request_restart()
+            note += ("; which model this engine serves comes from models.conf: GET /api/v1/models "
+                     "says what exists for it")
+        self._json(200, {"ok": True, "changed": [key for key, _ in planned],
+                         "idle_timeout": self.ctx.idle_limit(), "engine": self.ctx.engine(),
+                         "note": note})
+
+    def _restart(self):
+        if not self._drain_body():
+            return
+        accepted, code, note = self.ctx.controller.request_restart()
+        if not accepted:
+            self._error(409, code, note)
+            return
+        self._json(200, {"ok": True, "phase": self.ctx.phase(), "engine": self.ctx.engine(),
+                         "note": note})
+
+    def _wake(self):
+        if not self._drain_body():
+            return
+        ok, code, message = self.ctx.controller.request_wake()
+        if not ok:
+            self._error(409, code, message)
+            return
+        self._json(200, dict({"ok": True, "message": message}, **self._snapshot()))
+
+    def _host(self):
+        self._json(200, {"object": "host", **engine.host_facts(self.ctx.config)})
+
+    def _doctor(self):
+        from .doctor import api_report
+        self._json(200, api_report(self.ctx))
+
+    def _operations(self):
+        self._json(200, {"object": "list",
+                         "operations": self.ctx.controller.operations()})
+
+    def _operation(self, op_id):
+        op = self.ctx.controller.get_operation(op_id)
+        if op is None:
+            self._error(404, "not_found", "no such operation: %s" % op_id)
+            return
+        self._json(200, op)
 
     # --- dispatch -----------------------------------------------------------
     def _dispatch(self, method):
         path = urlsplit(self.path).path
-        # One spelling per route: a trailing slash and nothing else is the same path, so
-        # /models/ and /models are the same route and the table needs them once.
         key = path.rstrip("/") or "/"
+        if not self._authorized():
+            self._error(401, "unauthorized",
+                        "missing or invalid bearer token (Authorization: Bearer <token>)",
+                        details={"realm": "cadger"},
+                        headers={"WWW-Authenticate": "Bearer"})
+            return
         routes = _ROUTES.get(key)
-        if routes is None:
-            # Neither an own route nor a relayed one: the path does not exist on this API,
-            # and it says so whether the engine is up or parked. This is the ordering that
-            # matters - a parking decision taken BEFORE routing turned an absence into a
-            # 503, indistinguishable from "this route needs the engine".
-            if _relayed(key):
-                return proxy.forward(self, self.ctx)
-            return self.send_error(404, "no route %s on this API" % key)
-        handler = routes.get(method)
-        if handler is None:
-            allow = ", ".join(sorted(routes))
-            return self.send_error(405, "%s answers %s" % (key, allow),
-                                   headers={"Allow": allow})
-        return getattr(self, handler)()
+        if routes is not None:
+            handler = routes.get(method)
+            if handler is None:
+                allow = ", ".join(sorted(routes))
+                self._error(405, "method_not_allowed", "%s answers %s" % (key, allow),
+                            headers={"Allow": allow})
+                return
+            return getattr(self, handler)()
+        if key.startswith("/api/v1/operations/"):
+            op_id = key[len("/api/v1/operations/"):]
+            if op_id and "/" not in op_id and method == "GET":
+                return self._operation(op_id)
+        if _relayed(key):
+            if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+                self._error(405, "method_not_allowed", "method not allowed",
+                            headers={"Allow": "GET, POST"})
+                return
+            return proxy.forward(self, self.ctx)
+        self._error(404, "not_found", "no route %s on this API" % key)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -875,14 +825,12 @@ class Controller(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     ctx = None   # set by make_server(); the handler reaches it via self.server
+    stopping = False
 
 
 def make_server(ctx, host="0.0.0.0", port=None):
     """Build the HTTP server, binding port 0 in tests for an ephemeral port."""
     if port is None:
-        # The port the API LISTENS on, resolved the way a client resolves it:
-        # settings.conf, then the built-in default. Binding ctx.config.proxy_port made
-        # PROXY_PORT a setting that did nothing while GET /config reported it effective.
         port = ctx.proxy_port()
     server = Controller((host, port), Handler)
     server.ctx = ctx

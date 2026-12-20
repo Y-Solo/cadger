@@ -8,14 +8,10 @@ are pure functions so they can be tested against synthetic input without ever
 touching the real machine.
 
 A session that EXISTS with a seat is a human, in EVERY state: active, idle,
-locked, or suspended in sleep. None of those is absence. The incident behind
-this rule: an owner sat at a GNOME session that locked on idle and then
-suspended, and an earlier version asked logind for each session's LockedHint and
-read a LOCKED session - hence a sleeping one - as "nobody here". So it cleared
-the hold, let the engine start and take the GPU, and armed its idle power-off
-under an owner who was still his session's. Only a LOGOUT is absence: a locked
-screen and a suspended session are still his, and it is the desktop that owns
-sleep - cadger must not read a sleep as an abandonment.
+locked, or suspended in sleep. None of those is absence. Only a LOGOUT is
+absence: a locked screen and a suspended session are still the human's, and a
+login screen (gdm / gdm-greeter) is not a human. A session with no seat (an SSH
+login, a background manager) is not a human at the seat either.
 """
 import json
 import logging
@@ -29,29 +25,27 @@ _BUSCTL = ["busctl", "--json=short", "call",
 _LOGINCTL = ["loginctl", "list-sessions", "--no-legend", "--no-pager"]
 
 
-def _is_human(user, seat, non_human):
+def _is_human(user, seat):
     # A session with no seat is a manager/background session, not someone in
     # front of the screen; gdm / gdm-greeter (recent GNOME) is a login screen,
     # not a human either.
     if not seat or seat == "-":
         return False
-    if user in non_human or user.startswith("gdm"):
+    if str(user).startswith("gdm"):
         return False
     return True
 
 
-def _human_session_ids(rows, non_human):
+def _human_session_ids(rows):
     """The ids of the sessions that pass the seat/user filter, in order."""
-    return [str(sid) for sid, user, seat in rows if _is_human(user, seat, non_human)]
+    return [str(sid) for sid, user, seat in rows if _is_human(user, seat)]
 
 
-def parse_busctl_json(text, non_human):
+def parse_busctl_json(text):
     """The ids of human sessions in an a(susso) reply, possibly empty.
 
     Each struct is (id, uid, user, seat, object_path), so the seat is field 3
-    and the user field 2 - positions, not guessed columns. An id is just the
-    handle logind assigns a session; the caller reduces this list to the one
-    question that decides the GPU - is any session here at all?
+    and the user field 2 - positions, not guessed columns.
     """
     doc = json.loads(text)
     data = doc.get("data") if isinstance(doc, dict) else None
@@ -68,10 +62,10 @@ def parse_busctl_json(text, non_human):
         if not isinstance(session, list) or len(session) < 4:
             continue
         rows.append((session[0], str(session[2]), str(session[3])))
-    return _human_session_ids(rows, non_human)
+    return _human_session_ids(rows)
 
 
-def parse_loginctl_text(text, non_human):
+def parse_loginctl_text(text):
     """Fallback: SESSION UID USER SEAT LEADER CLASS TTY IDLE SINCE -> session ids."""
     rows = []
     for line in text.splitlines():
@@ -79,7 +73,7 @@ def parse_loginctl_text(text, non_human):
         if len(cols) < 4:
             continue
         rows.append((cols[0], cols[2], cols[3]))
-    return _human_session_ids(rows, non_human)
+    return _human_session_ids(rows)
 
 
 def _run(cmd, timeout=10):
@@ -91,20 +85,17 @@ def human_session_present(config, runner=_run):
 
     Existence is the whole test. A session that is active, idle, locked, or
     suspended in sleep is still its owner's, and logind LISTS all of them, so
-    the session table alone answers it. Reading a LockedHint - or an IdleHint -
-    as absence is the bug this replaces: it turned a locked, sleeping owner into
-    "nobody here", which cleared the hold and armed the power-off under him.
+    the session table alone answers it.
 
     An unreadable table is not "nobody here" either: a failed enumeration counts
     as a human, because guessing "nobody" would cut the engine or power the
     machine off under someone - the one mistake this must never make.
     """
-    non_human = config.non_human_users
     candidates = None
     try:
         result = runner(_BUSCTL)
         if result.returncode == 0 and result.stdout.strip():
-            candidates = parse_busctl_json(result.stdout, non_human)
+            candidates = parse_busctl_json(result.stdout)
         else:
             log.warning("busctl ListSessions rc=%s, falling back to loginctl",
                         result.returncode)
@@ -122,5 +113,5 @@ def human_session_present(config, runner=_run):
             log.warning("loginctl rc=%s: %s - assuming a human is at the keyboard",
                         result.returncode, (result.stderr or result.stdout or "").strip())
             return True
-        candidates = parse_loginctl_text(result.stdout, non_human)
+        candidates = parse_loginctl_text(result.stdout)
     return bool(candidates)

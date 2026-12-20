@@ -1,0 +1,133 @@
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from ctrl import engine, install, provision
+from ctrl.layout import Paths, assets_base
+from tests.support import REPO_ROOT
+
+
+class InstallHelpersTests(unittest.TestCase):
+    def test_shipped_engines_exclude_the_template(self):
+        names = install.shipped_engines(REPO_ROOT)
+        self.assertEqual(names, ["polystrata"])
+        self.assertEqual(install.shipped_engines(os.path.join(REPO_ROOT, "engines")), [])
+        # engines/<dir> layout: the assets base is the repository root
+        with mock.patch.dict(os.environ, {"CADGER_ROOT": "/nonexistent-cadger-root"}):
+            self.assertEqual(assets_base(), REPO_ROOT)
+
+    def test_offers_of_polystrata(self):
+        desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
+        offers = install.offers(desc)
+        self.assertEqual(len(offers), 2)
+        first, second = offers
+        self.assertEqual(first["index"], 1)
+        self.assertEqual(first["ref"], "file:Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        self.assertEqual(len(first["parts"]), 2)
+        self.assertEqual(first["parts"][0]["bytes"], "20516282464")
+        self.assertEqual(len(first["parts"][0]["sha"]), 64)
+        self.assertTrue(first["parts"][0]["url"].startswith("https://huggingface.co/"))
+        self.assertIsNotNone(first["mmproj"])
+        self.assertEqual(first["mmproj"]["name"], "mmproj-BF16.gguf")
+        self.assertEqual(len(second["parts"]), 1)
+        self.assertIsNone(second["mmproj"])
+
+    def test_offers_legacy_suggest_keys(self):
+        desc = {"SUGGEST_FILE": "x.gguf", "SUGGEST_SIZE": "100", "SUGGEST_SHA256": "ab" * 32,
+                "SUGGEST_URL": "https://example/x.gguf", "SUGGEST_WHY": "why"}
+        offers = install.offers(desc)
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0]["ref"], "file:x.gguf")
+        self.assertEqual(offers[0]["parts"][0]["url"], "https://example/x.gguf")
+        self.assertEqual(offers[0]["name"], "x.gguf")
+
+    def test_parse_spec_and_size(self):
+        spec = install.parse_spec("n.gguf|123|abc|https://h/x.gguf")
+        self.assertEqual(spec, {"name": "n.gguf", "bytes": "123", "sha": "abc",
+                                "url": "https://h/x.gguf"})
+        self.assertEqual(install.url_host("https://h.example/x/y"), "h.example")
+        self.assertEqual(install.human_size("32036540704"), "32.0 GB")
+        self.assertEqual(install.human_size("902822144"), "903 MB")
+        self.assertEqual(install.human_size("0"), "0 MB")
+
+    def test_templates_render_without_leftovers(self):
+        assets = REPO_ROOT
+        paths = Paths.from_env({"CADGER_ROOT": "/tmp/root"})
+
+        def slash(text):
+            return text.replace("\\", "/")
+
+        self.assertEqual(slash(paths.state_dir), "/tmp/root/var/lib/cadger")
+        self.assertEqual(slash(paths.token_path), "/tmp/root/etc/cadger/api-token")
+        unit = provision.controller_unit_text(assets, paths, "/usr/bin/python3")
+        self.assertIn("User=cadger", unit)
+        self.assertIn("Environment=PYTHONPATH=/tmp/root/usr/local/lib/cadger", slash(unit))
+        self.assertIn("ReadWritePaths=/tmp/root/var/lib/cadger", slash(unit))
+        self.assertIn("ExecStart=/usr/bin/python3 -m ctrl", unit)
+        self.assertNotIn("@@", unit)
+        env_text = provision.env_file_text(paths)
+        self.assertIn("CADGER_STATE_DIR=/tmp/root/var/lib/cadger", slash(env_text))
+        self.assertIn("CADGER_PROXY_PORT=8081", env_text)
+        self.assertNotIn("@@", env_text)
+        polkit = provision.polkit_text(assets, paths)
+        self.assertIn('subject.user !== "cadger"', polkit)
+        self.assertIn("cadger-engine-", polkit)
+        self.assertIn("inhibit-block-sleep", polkit)
+        self.assertNotIn("isInGroup", polkit)
+        self.assertNotIn("@@", polkit)
+        desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
+        quadlet = provision.engine_quadlet_text(assets, desc, "polystrata", paths, 999, 998)
+        quadlet = slash(quadlet)
+        self.assertIn("Image=localhost/cadger-engine-polystrata:latest", quadlet)
+        self.assertIn("EnvironmentFile=/tmp/root/var/lib/cadger/run/polystrata.env", quadlet)
+        self.assertIn("--user 999:998", quadlet)
+        self.assertIn("AddDevice=nvidia.com/gpu=all", quadlet)
+        self.assertIn("PublishPort=127.0.0.1:8080:8080", quadlet)
+        self.assertIn("Volume=/tmp/root/var/lib/cadger/data:/data", quadlet)
+        self.assertIn("Volume=/tmp/root/var/lib/cadger:/ctrl:ro", quadlet)
+        self.assertNotIn("WantedBy", quadlet)
+        self.assertIn("Restart=no", quadlet)
+        self.assertNotIn("@@", quadlet)
+
+    def test_render_detects_leftover_placeholder(self):
+        with self.assertRaises(provision.ProvisionError):
+            provision.render("a @@MISSING@@ b", {"OTHER": "x"})
+
+    def test_resolve_image_uses_the_gpu_flavor_and_digest(self):
+        desc = {"IMAGE": "ghcr.io/o/e:{flavor}@{digest}", "FLAVOR_NVIDIA": "cu13",
+                "FLAVOR_DEFAULT": "generic", "DIGEST_cu13": "sha256:abc"}
+        with mock.patch("ctrl.provision.gpu_flavor_keys", return_value=["FLAVOR_NVIDIA", "FLAVOR_DEFAULT"]):
+            self.assertEqual(provision.resolve_image(desc), "ghcr.io/o/e:cu13@sha256:abc")
+        with mock.patch("ctrl.provision.gpu_flavor_keys", return_value=["FLAVOR_INTEL", "FLAVOR_DEFAULT"]):
+            self.assertEqual(provision.resolve_image(desc), "ghcr.io/o/e:generic")
+        self.assertEqual(provision.resolve_image({"IMAGE": ""}), "")
+
+    def test_build_engine_refuses_an_unpinned_registry_image(self):
+        root = tempfile.mkdtemp(prefix="cadger-root-")
+        try:
+            paths = Paths.from_env({"CADGER_ROOT": root})
+            desc = {"NAME": "x", "IMAGE": "docker.io/library/ubuntu:24.04"}
+            with mock.patch("ctrl.provision.gpu_flavor_keys", return_value=["FLAVOR_DEFAULT"]), \
+                    mock.patch("ctrl.provision.image_exists", return_value=False):
+                with self.assertRaises(provision.ProvisionError) as ctx:
+                    provision.build_engine(REPO_ROOT, paths, "x", desc)
+            self.assertIn("digest", str(ctx.exception))
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_polkit_rule_is_valid_javascript_shape(self):
+        text = provision.polkit_text(REPO_ROOT, Paths.from_env({}))
+        self.assertEqual(text.count("{"), text.count("}"))
+        self.assertEqual(text.count("("), text.count(")"))
+        self.assertTrue(text.strip().endswith("});") or text.strip().endswith("});"))
+
+    def test_engine_descriptor_is_consistent_with_docs(self):
+        desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
+        self.assertEqual(engine.validate_descriptor(desc), [])
+        self.assertEqual(engine.bench_capability(desc)["env"], "TUNE")
+
+
+if __name__ == "__main__":
+    unittest.main()

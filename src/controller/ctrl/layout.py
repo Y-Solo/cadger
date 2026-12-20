@@ -1,0 +1,71 @@
+"""Every host location cadger installs or reads, declared in ONE place.
+
+`CADGER_ROOT` prefixes the system locations so a test (or a dry documentation
+run) can look at a temporary tree. The defaults are the normal install.
+"""
+import os
+
+
+def _rooted(root, path):
+    return (root.rstrip("/") + path) if root else path
+
+
+def assets_base():
+    """Where the non-Python assets live: installed copy first, else the checkout."""
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+    for base in (os.path.join(Paths.from_env().lib_dir, "assets"), repo):
+        if os.path.isfile(os.path.join(base, "version")) and \
+                os.path.isdir(os.path.join(base, "src", "supervisor")):
+            return base
+    # Last resort: the checkout even if the version file is missing.
+    return repo
+
+
+class Paths:
+    def __init__(self, env=None):
+        env = os.environ if env is None else env
+        root = (env.get("CADGER_ROOT") or "").rstrip("/")
+        self.root = root
+        self.account = env.get("CADGER_USER") or "cadger"
+        self.group = env.get("CADGER_GROUP") or "cadger"
+        self.state_dir = env.get("CADGER_STATE_DIR") or _rooted(root, "/var/lib/cadger")
+        self.data_dir = os.path.join(self.state_dir, "data")
+        self.gguf_dir = os.path.join(self.data_dir, "gguf")
+        self.engines_dir = os.path.join(self.state_dir, "engines")
+        self.run_dir = os.path.join(self.state_dir, "run")
+        self.build_dir = os.path.join(self.state_dir, "build")
+        self.etc_dir = _rooted(root, "/etc/cadger")
+        self.token_path = env.get("CADGER_TOKEN_FILE") or os.path.join(self.etc_dir, "api-token")
+        self.env_file = os.path.join(self.etc_dir, "cadger.env")
+        self.controller_unit = env.get("CADGER_CONTROLLER_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-controller.service")
+        self.quadlet_dir = _rooted(root, "/etc/containers/systemd")
+        self.polkit_file = env.get("CADGER_POLKIT_FILE") or _rooted(
+            root, "/etc/polkit-1/rules.d/50-cadger.rules")
+        self.wol_fallback = env.get("CADGER_WOL_FALLBACK") or _rooted(
+            root, "/etc/systemd/network/50-cadger-wol.link")
+        self.cdi_file = _rooted(root, "/etc/cdi/nvidia.yaml")
+        self.bin_dir = _rooted(root, "/usr/local/bin")
+        self.libexec_dir = _rooted(root, "/usr/local/libexec")
+        self.lib_dir = _rooted(root, "/usr/local/lib/cadger")
+        self.cadger_bin = os.path.join(self.bin_dir, "cadger")
+        self.admin_bin = os.path.join(self.libexec_dir, "cadger-admin")
+        self.uninstall_bin = os.path.join(self.libexec_dir, "cadger", "uninstall.sh")
+        self.proxy_port = _int(env.get("CADGER_PROXY_PORT"), 8081)
+        self.llm_port = _int(env.get("LLM_PORT"), 8080)
+
+    @classmethod
+    def from_env(cls, env=None):
+        return cls(env)
+
+    def quadlet_path(self, engine):
+        return os.path.join(self.quadlet_dir, "cadger-engine-%s.container" % engine)
+
+
+def _int(raw, default):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if 1 <= value <= 65535 else default

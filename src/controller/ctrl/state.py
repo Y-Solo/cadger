@@ -1,102 +1,98 @@
-"""The stop / hold flags: the controller's only lever on the LLM.
+"""The per-boot latch: cadger serves only in a boot nobody has used yet.
 
-Both are plain files in the shared control directory - the smallest possible surface, and
-one a shell can read too.
+At a cold boot (power-on, or Wake-on-LAN after a full power-off) no human session
+exists yet, so cadger may start the engine on its own. The moment a human session
+appears during that boot, cadger is RETIRED for the rest of that boot: the engine
+is stopped, its container removed, and it is not started again when the human
+logs out or when the machine resumes from suspend. Only a new boot (a new
+boot_id) re-arms cadger.
 
-/ctrl/stop means "a human is at the keyboard, give the GPU back": the supervisor parks the
-engine while it exists. /ctrl/hold means the opposite - a caller ASKED for the engine
-('cadger try' raises it, and it is the flag a test instance used to plant) - so the engine
-keeps serving even with a human here, and the supervisor is told to park on the stop flag
-alone. Only the stop flag makes X-LLM-State report "busy", because only it means the LLM
-will not answer: a hold is the LLM being used.
+The latch is persisted in state.json together with the boot_id it belongs to, so
+a controller crash or restart inside the same boot cannot forget that a human
+was seen.
 """
+import json
+import logging
 import os
 import time
 
-STATE_BUSY = "busy"
-STATE_FREE = "free"
+log = logging.getLogger("ctrl.state")
+
+_UNKNOWN_BOOT = "unknown"
 
 
-def _create(path):
-    # 0664 so the human group can read and remove it without root. os.open's
-    # mode is masked by the process umask, so chmod explicitly to guarantee the
-    # group-write bit regardless of how the container was started.
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o664)
-    os.close(fd)
-    os.chmod(path, 0o664)
+def read_boot_id(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip() or _UNKNOWN_BOOT
+    except OSError:
+        return _UNKNOWN_BOOT
 
 
-class State:
-    def __init__(self, stop_path, try_path):
-        self._stop = stop_path
-        self._try = try_path
+class BootState:
+    """The latch for the current boot: {boot_id, retired}."""
 
-    def llm_state(self):
-        # "busy" means the LLM will NOT answer - the stop flag, and nothing else. A hold is
-        # the engine being used on request, which is the opposite of busy.
-        if os.path.exists(self._stop):
-            return STATE_BUSY
-        return STATE_FREE
+    def __init__(self, path, boot_id_file, reader=None, now=time.time):
+        self._path = path
+        self._boot_id_file = boot_id_file
+        self._reader = reader or (lambda: read_boot_id(boot_id_file))
+        self._now = now
+        self.boot_id = ""
+        self.retired = False
+        self._load()
 
-    def request_restart(self):
-        """Ask the supervisor to restart the engine, through a file it already watches.
+    def _current_boot(self):
+        return self._reader()
 
-        A caller who edits the engine's flags expects them to take effect; they live in the
-        engine's own run config, which the ENGINE rewrites at every setup, so that file
-        cannot be watched for a restart - it would restart for ever. This marker is
-        cadger's own, its content changes on every request, and conf_snapshot() includes it.
-        Returns False when it could not be written, so the caller can say so.
-        """
-        path = os.path.join(os.path.dirname(self._stop), "restart")
+    def _load(self):
+        saved = {}
         try:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("%d\n" % time.time_ns())
-        except OSError:
+            with open(self._path, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except (OSError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        current = self._current_boot()
+        if saved.get("boot_id") == current and current != _UNKNOWN_BOOT:
+            self.boot_id = current
+            self.retired = bool(saved.get("retired"))
+        else:
+            # A new boot: the latch starts armed again.
+            self.boot_id = current
+            self.retired = False
+            self._save()
+
+    def _save(self):
+        doc = {"boot_id": self.boot_id, "retired": self.retired,
+               "updated": int(self._now())}
+        try:
+            directory = os.path.dirname(self._path) or "."
+            os.makedirs(directory, exist_ok=True)
+            tmp = self._path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+                fh.write("\n")
+            os.replace(tmp, self._path)
+        except OSError as exc:
+            log.warning("cannot persist the boot latch in %s: %s", self._path, exc)
+
+    def sync(self):
+        """Re-read the boot id. True when this is a new boot (latch cleared)."""
+        current = self._current_boot()
+        if current == self.boot_id:
             return False
-        try:
-            os.chmod(path, 0o664)   # the human group reads it, like the other flags
-        except OSError:
-            pass
+        log.info("new boot detected (%s -> %s): cadger armed again",
+                 self.boot_id or "?", current)
+        self.boot_id = current
+        self.retired = False
+        self._save()
         return True
 
-    def ensure_stop(self):
-        """Create the stop flag. Returns True only when it was created now."""
-        if os.path.exists(self._stop):
+    def retire(self):
+        """A human was seen in this boot: retire cadger. True when it changed."""
+        if self.retired:
             return False
-        _create(self._stop)
+        self.retired = True
+        self._save()
         return True
-
-    def clear_stop(self):
-        """Remove the stop flag. Returns True only when one was removed."""
-        try:
-            os.remove(self._stop)
-            return True
-        except FileNotFoundError:
-            return False
-
-    def hold_requested(self):
-        """True while a caller has asked for the engine ('cadger try')."""
-        return os.path.exists(self._try)
-
-    def ensure_hold(self):
-        """Raise the hold. Returns True only when it was created now."""
-        if os.path.exists(self._try):
-            return False
-        _create(self._try)
-        return True
-
-    def clear_hold(self):
-        """Drop the hold. Returns True only when one was removed."""
-        try:
-            os.remove(self._try)
-            return True
-        except FileNotFoundError:
-            return False
-
-    def clear_all(self):
-        """Clear both flags at boot: a stale hold would keep the engine up for nobody."""
-        for path in (self._stop, self._try):
-            try:
-                os.remove(path)
-            except OSError:
-                pass

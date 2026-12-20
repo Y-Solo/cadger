@@ -1,0 +1,397 @@
+"""Provisioning shared by the installer and cadger-admin (root only).
+
+Renders the systemd/polkit/quadlet templates, resolves and builds an engine
+image (rootful podman, the quadlet runs it as the unprivileged cadger uid),
+generates the NVIDIA CDI specification and records the GPU facts.
+"""
+import json
+import os
+import re
+import urllib.request
+
+try:
+    import pwd
+    import grp
+except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Linux)
+    pwd = grp = None
+
+from . import util
+from .layout import Paths, assets_base
+
+_PLACEHOLDER_LEFTOVER = re.compile(r"@@[A-Z0-9_]+@@")
+
+
+class ProvisionError(Exception):
+    """A provisioning step failed with a message meant for the operator."""
+
+
+def render(text, mapping):
+    for key, value in mapping.items():
+        text = text.replace("@@%s@@" % key, str(value))
+    left = sorted(set(_PLACEHOLDER_LEFTOVER.findall(text)))
+    if left:
+        raise ProvisionError("unrendered placeholder(s): %s" % ", ".join(left))
+    return text
+
+
+def _read_asset(assets, rel):
+    try:
+        with open(os.path.join(assets, rel), "r", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError as exc:
+        raise ProvisionError("cannot read %s/%s: %s" % (assets, rel, exc)) from exc
+
+
+# --- identity ----------------------------------------------------------------
+def ensure_account(paths, account=None, group=None):
+    """Create the system group and account if missing. Returns (acct_new, grp_new)."""
+    account = account or paths.account
+    group = group or paths.group
+    group_new = False
+    try:
+        grp.getgrnam(group)
+    except KeyError:
+        util.run(["groupadd", "--system", group], check=True)
+        group_new = True
+    try:
+        pwd.getpwnam(account)
+        account_new = False
+    except KeyError:
+        nologin = util.which_all("/usr/sbin/nologin", "/sbin/nologin", "/bin/false") or "/bin/false"
+        util.run(["useradd", "--system", "--gid", group, "--no-create-home",
+                  "--home-dir", "/nonexistent", "--shell", nologin, account], check=True)
+        account_new = True
+    return account_new, group_new
+
+
+def ids(paths, account=None, group=None):
+    pw = pwd.getpwnam(account or paths.account)
+    gr = grp.getgrnam(group or paths.group)
+    return pw.pw_uid, gr.gr_gid
+
+
+# --- templates ---------------------------------------------------------------
+def controller_unit_text(assets, paths, python_bin):
+    text = _read_asset(assets, "systemd/cadger-controller.service.in")
+    return render(text, {
+        "CADGER_USER": paths.account,
+        "CADGER_GROUP": paths.group,
+        "ENV_FILE": paths.env_file,
+        "LIB_DIR": paths.lib_dir,
+        "PYTHON": python_bin,
+        "STATE_DIR": paths.state_dir,
+    })
+
+
+def env_file_text(paths):
+    return render(_read_asset(assets_base(), "config/cadger.env"), {
+        "STATE_DIR": paths.state_dir,
+        "PROXY_PORT": paths.proxy_port,
+        "LLM_PORT": paths.llm_port,
+    })
+
+
+def polkit_text(assets, paths):
+    text = _read_asset(assets, "polkit/50-cadger.rules")
+    return render(text, {"CADGER_USER": paths.account})
+
+
+def engine_quadlet_text(assets, desc, engine, paths, uid, gid):
+    gpu = (desc.get("GPU_QUADLET") or "").strip() or "AddDevice=nvidia.com/gpu=all"
+    text = _read_asset(assets, "systemd/cadger-engine.container.in")
+    return render(text, {
+        "ENGINE": engine,
+        "STATE_DIR": paths.state_dir,
+        "LLM_PORT": paths.llm_port,
+        "CADGER_UID": uid,
+        "CADGER_GID": gid,
+        "GPU_QUADLET": gpu,
+    })
+
+
+def write_quadlet(assets, paths, engine, desc):
+    uid, gid = ids(paths)
+    text = engine_quadlet_text(assets, desc, engine, paths, uid, gid)
+    util.write_atomic(paths.quadlet_path(engine), text, mode=0o644)
+    return paths.quadlet_path(engine)
+
+
+# --- GPU facts ---------------------------------------------------------------
+def gpu_flavor_keys():
+    """The FLAVOR_* keys to try for this GPU, best match first."""
+    if util.have("nvidia-smi") and util.run(["nvidia-smi", "-L"], capture=True, quiet=True).returncode == 0:
+        drv = util.output(["nvidia-smi", "--query-gpu=driver_version",
+                           "--format=csv,noheader"]).splitlines()
+        major = (drv[0].strip().split(".")[0] if drv else "")
+        keys = []
+        try:
+            if int(major) >= 580:
+                keys.append("FLAVOR_NVIDIA_580")
+        except ValueError:
+            pass
+        return keys + ["FLAVOR_NVIDIA", "FLAVOR_DEFAULT"]
+    if util.have("rocminfo"):
+        gfx = ""
+        m = re.search(r"gfx[0-9]+", util.output(["rocminfo"]))
+        if m:
+            gfx = m.group(0)
+        keys = []
+        if gfx.startswith("gfx120"):
+            keys.append("FLAVOR_AMD_RDNA4")
+        elif gfx.startswith("gfx115"):
+            keys.append("FLAVOR_AMD_STRIX")
+        elif gfx.startswith("gfx11"):
+            keys.append("FLAVOR_AMD_RDNA3")
+        return keys + ["FLAVOR_AMD", "FLAVOR_DEFAULT"]
+    if os.path.isdir("/dev/dri"):
+        return ["FLAVOR_INTEL", "FLAVOR_DEFAULT"]
+    return ["FLAVOR_DEFAULT"]
+
+
+def gpu_cuda_arch():
+    cc = util.output(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]).splitlines()
+    first = cc[0].strip() if cc else ""
+    if "." in first:
+        return first.replace(".", "")
+    return "89"
+
+
+def resolve_image(desc):
+    """The engine's pinned image for this GPU, or "" when the engine must be built."""
+    img = (desc.get("IMAGE") or "").strip()
+    if not img:
+        return ""
+    flavor = ""
+    for key in gpu_flavor_keys():
+        flavor = (desc.get(key) or "").strip()
+        if flavor:
+            break
+    if not flavor:
+        util.warn("engine %s: no image flavor matches this GPU -> using FLAVOR_DEFAULT"
+                  % desc.get("NAME", "?"))
+        flavor = (desc.get("FLAVOR_DEFAULT") or "").strip()
+    digest = (desc.get("DIGEST_%s" % flavor) or "").strip()
+    img = img.replace("{flavor}", flavor).replace("{digest}", digest)
+    if img.endswith("@"):
+        img = img[:-1]
+    return img
+
+
+def gpu_facts():
+    """{name, vram_mib, driver} from nvidia-smi / rocminfo / /dev/dri."""
+    name = vram = driver = ""
+    if util.have("nvidia-smi") and util.run(["nvidia-smi", "-L"], capture=True, quiet=True).returncode == 0:
+        driver = "\n".join(util.output(["nvidia-smi", "--query-gpu=driver_version",
+                                        "--format=csv,noheader"]).splitlines()[:1]).strip()
+        name = "\n".join(util.output(["nvidia-smi", "--query-gpu=name",
+                                      "--format=csv,noheader"]).splitlines()[:1]).strip()
+        vram = "\n".join(util.output(["nvidia-smi", "--query-gpu=memory.total",
+                                      "--format=csv,noheader,nounits"]).splitlines()[:1]).strip()
+    elif util.have("rocminfo"):
+        m = re.search(r"^\s*Marketing Name:\s*(.+)$", util.output(["rocminfo"]), re.M)
+        if m:
+            name = m.group(1).strip()
+    elif os.path.isdir("/dev/dri"):
+        name = "Intel GPU"
+    return {"name": name, "vram_mib": vram, "driver": driver}
+
+
+def write_host_record(paths, uid, gid):
+    facts = gpu_facts()
+    if not facts["name"]:
+        return None
+    import time
+    text = ("GPU_NAME=%s\nGPU_VRAM_MIB=%s\nGPU_DRIVER=%s\nRECORDED=%s\n"
+            % (facts["name"], facts["vram_mib"], facts["driver"],
+               time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    path = os.path.join(paths.state_dir, "host")
+    util.write_atomic(path, text, mode=0o640, uid=uid, gid=gid)
+    return facts
+
+
+def ensure_cdi(paths, uid=0, gid=0):
+    """Generate the NVIDIA CDI spec in /etc/cdi when missing or stale. True if written."""
+    if not util.have("nvidia-ctk"):
+        util.warn("nvidia-ctk (NVIDIA Container Toolkit) is missing: the engine could not see the GPU")
+        util.warn("Hint: install nvidia-container-toolkit, then: sudo cadger-admin doctor --fix")
+        return False
+    driver = gpu_facts().get("driver", "")
+    recorded_path = os.path.join(paths.state_dir, "gpu.driver")
+    if os.path.isfile(paths.cdi_file) and util.read_text(recorded_path).strip() == driver and driver:
+        return False
+    os.makedirs(os.path.dirname(paths.cdi_file), exist_ok=True)
+    result = util.run(["nvidia-ctk", "cdi", "generate", "--output=%s" % paths.cdi_file])
+    if result.returncode != 0 or not os.path.isfile(paths.cdi_file):
+        util.warn("could not generate the CDI specification - the GPU may be invisible to containers")
+        return False
+    try:
+        util.write_atomic(recorded_path, driver + "\n", mode=0o640,
+                          uid=uid if uid else None, gid=gid if gid else None)
+    except OSError:
+        pass
+    util.ok("GPU CDI specification generated: %s%s"
+            % (paths.cdi_file, (" (driver %s)" % driver) if driver else ""))
+    return True
+
+
+# --- engine image build (rootful podman) --------------------------------------
+def latest_release(repo):
+    url = "https://api.github.com/repos/%s/releases/latest" % repo
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                                   "User-Agent": "cadger"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as resp:
+            doc = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ProvisionError("could not read the newest release of %s (offline, or rate-limited): %s"
+                             % (repo, exc)) from exc
+    tag = doc.get("tag_name")
+    if not tag:
+        raise ProvisionError("no release tag found for %s" % repo)
+    return tag
+
+
+def _stage_supervisor(assets, paths):
+    """Assemble the supervisor script and stage its build context. Returns the context dir."""
+    stage = os.path.join(paths.build_dir, "supervisor")
+    os.makedirs(stage, exist_ok=True)
+    out = os.path.join(stage, "supervise.sh")
+    manifest = os.path.join(assets, "src", "supervisor", "MANIFEST")
+    assemble = os.path.join(assets, "tools", "assemble.sh")
+    result = util.run(["sh", assemble, "--manifest", manifest, "--base", assets,
+                       "--out", out, "--syntax", "sh", "--shebang", "#!/bin/sh"],
+                      capture=True)
+    if result.returncode != 0:
+        raise ProvisionError("cannot assemble the supervisor: %s"
+                             % (result.stderr or result.stdout or "").strip())
+    util.copy_file(os.path.join(assets, "src", "supervisor", "Containerfile"),
+                   os.path.join(stage, "Containerfile"), mode=0o644)
+    return stage
+
+
+def _podman(*args, **kwargs):
+    if not util.have("podman"):
+        raise ProvisionError("podman is not installed")
+    return util.run(["podman", *args], **kwargs)
+
+
+def _build(*args):
+    result = _podman("build", *args, capture=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        tail = "\n".join(detail.splitlines()[-15:])
+        raise ProvisionError("podman build failed (%s): %s" % (result.returncode, tail or "no output"))
+
+
+def image_exists(image):
+    return _podman("image", "exists", image, capture=True, quiet=True).returncode == 0
+
+
+def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
+                 cuda_arch=None, dry_run=False):
+    """Build/pull the engine image and wrap it with the supervisor.
+
+    Returns the local image name: localhost/cadger-engine-<engine>:latest.
+    """
+    image = "localhost/cadger-engine-%s:latest" % engine
+    previous = image + ".previous"
+    built_path = os.path.join(paths.engines_dir, "%s.built" % engine)
+    built = util.read_kv(built_path)
+    os.makedirs(paths.build_dir, exist_ok=True)
+    if dry_run:
+        util.info("[dry-run] would build %s from %s" % (image, desc.get("BUILD_URL", desc.get("IMAGE", "?"))))
+        return image
+
+    if image_exists(image):
+        _podman("tag", image, previous, capture=True, quiet=True)
+
+    resolved = (image_override or "").strip()
+    if not resolved:
+        resolved = resolve_image(desc)
+    if resolved:
+        if not image_override and "@sha256:" not in resolved:
+            raise ProvisionError(
+                "engine '%s' does not pin a digest (%s) - its descriptor needs an IMAGE "
+                "with a DIGEST_<flavor>, or a rebuild would change what runs" % (engine, resolved))
+        if image_override and "@sha256:" not in resolved:
+            util.warn("engine image overridden by --engine-image and not digest-pinned: %s" % resolved)
+        if built.get("ref") == resolved and built.get("image") == image and image_exists(image):
+            util.ok("engine image already built from %s: not rebuilding" % resolved)
+            return image
+        stage = _stage_supervisor(assets, paths)
+        util.step("Building the %s image (from %s)" % (engine, resolved))
+        _build("--build-arg", "ENGINE_IMAGE=%s" % resolved, "-t", image, stage)
+        _record_built(built_path, resolved, "", image, paths)
+        return image
+
+    url = (desc.get("BUILD_URL") or "").strip()
+    if not url:
+        raise ProvisionError("engine '%s' has neither IMAGE nor BUILD_URL" % engine)
+    ref = (engine_ref or desc.get("BUILD_REF") or "").strip()
+    if ref.lower() == "latest":
+        repo = (desc.get("BUILD_REPO") or "").strip()
+        if not repo:
+            raise ProvisionError("engine '%s' asks for 'latest' but its descriptor has no BUILD_REPO"
+                                 % engine)
+        ref = latest_release(repo)
+    src = os.path.join(paths.build_dir, "engine-src")
+    if os.path.isdir(os.path.join(src, ".git")) and built.get("ref") == ref \
+            and os.path.exists(src):
+        util.ok("engine source already at %s" % ref)
+    else:
+        util.rm(src)
+        os.makedirs(os.path.dirname(src), exist_ok=True)
+        if not util.have("git"):
+            raise ProvisionError("git is required to build engine '%s' from source" % engine)
+        args = ["clone", "--depth", "1"]
+        if ref:
+            args += ["--branch", ref]
+        args += [url, src]
+        util.run(["git", *args], check=True)
+    commit = util.output(["git", "-C", src, "rev-parse", "HEAD"])
+    if not commit:
+        raise ProvisionError("cannot read the commit of the engine source in %s" % src)
+    if built.get("ref") == ref and built.get("commit") == commit and built.get("image") == image \
+            and image_exists(image):
+        util.ok("engine image already built from %s (%s): not rebuilding" % (ref, commit[:12]))
+        return image
+
+    dockerfile = (desc.get("BUILD_DOCKERFILE") or "Dockerfile").strip()
+    arch = cuda_arch or gpu_cuda_arch()
+    build_args = []
+    for arg in (desc.get("BUILD_ARGS") or "").split():
+        arg = arg.replace("{cuda_arch}", arch).replace("{commit}", commit).replace("{ref}", ref)
+        build_args += ["--build-arg", arg]
+    util.step("Building the %s engine image (compiled inside the image: this takes a while)" % engine)
+    _build("-f", os.path.join(src, dockerfile), *build_args, "-t", image, src)
+
+    packages = (desc.get("BUILD_PACKAGES") or "").strip()
+    if packages:
+        extra_src = os.path.join(assets, "engines", "extra-packages.Containerfile")
+        if not os.path.isfile(extra_src):
+            raise ProvisionError("engine '%s' asks for BUILD_PACKAGES but no extra Containerfile "
+                                 "ships in engines/" % engine)
+        extra = os.path.join(paths.build_dir, "extra")
+        os.makedirs(extra, exist_ok=True)
+        util.copy_file(extra_src, os.path.join(extra, "Containerfile"), mode=0o644)
+        util.step("Adding to the engine image: %s" % packages)
+        _build("--build-arg", "ENGINE_IMAGE=%s" % image,
+               "--build-arg", "BUILD_PACKAGES=%s" % packages, "-t", image, extra)
+
+    stage = _stage_supervisor(assets, paths)
+    util.step("Wrapping the engine image with cadger's supervisor")
+    _build("--build-arg", "ENGINE_IMAGE=%s" % image, "-t", image, stage)
+    _record_built(built_path, ref, commit, image, paths)
+    util.ok("engine %s (%s)" % (ref, commit[:12]))
+    return image
+
+
+def _record_built(path, ref, commit, image, paths):
+    import time
+    try:
+        uid, gid = ids(paths)
+    except (KeyError, OSError):
+        uid = gid = None
+    text = ("ref=%s\ncommit=%s\nimage=%s\nbuilt=%s\n"
+            % (ref, commit, image, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    util.write_atomic(path, text, mode=0o640, uid=uid, gid=gid)

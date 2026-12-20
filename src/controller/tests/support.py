@@ -1,9 +1,9 @@
-"""Shared harness: a real controller server on an ephemeral port, in front of a
-fake upstream engine, over a temporary control directory.
+"""Shared harness: a real controller + API server on an ephemeral port, in front of
+a fake upstream engine, a fake systemd host and a temporary state directory.
 
-Nothing here touches /ctrl, a real LLM or the machine: every path comes from
-CADGER_CTRL and every port is 0 (chosen by the kernel). The power backend is
-forced to 'log' so a test can never shut anything down.
+Nothing here touches /var/lib/cadger, a real engine, systemd or the machine: every
+path lives under a temporary directory, the host and power backends are fakes, and
+the human-session / engine-listening probes are patched on the controller module.
 """
 import http.client
 import json
@@ -11,13 +11,204 @@ import os
 import shutil
 import tempfile
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from ctrl.api import make_server
 from ctrl.config import Config
 from ctrl.context import Context
+from ctrl.controller import Controller
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+TOKEN = "test-token-0123456789abcdef0123456789"
+UNIT = "cadger-engine-polystrata.service"
+
+
+class FakeHost:
+    """Stands in for systemd: units are loaded on demand, start/stop update `active`."""
+
+    def __init__(self, boot_id="boot-0001"):
+        self.boot_id_value = boot_id
+        self.units_loaded = True
+        self.loaded = set()
+        self.active = set()
+        self.calls = []
+        self.start_result = True
+
+    def boot_id(self):
+        return self.boot_id_value
+
+    def unit_active(self, unit):
+        return unit in self.active
+
+    def unit_loaded(self, unit):
+        return self.units_loaded or unit in self.loaded
+
+    def start_unit(self, unit):
+        self.calls.append(("start", unit))
+        if not self.start_result:
+            return False
+        self.active.add(unit)
+        return True
+
+    def stop_unit(self, unit):
+        self.calls.append(("stop", unit))
+        self.active.discard(unit)
+        return True
+
+
+class FakePower:
+    """PowerManager stand-in: records keep_awake and perform()."""
+
+    def __init__(self, enabled=True):
+        self.enabled = enabled
+        self.due_value = True
+        self.performs = 0
+        self.kept = []
+        self.fail = False
+
+    def keep_awake(self, wanted):
+        self.kept.append(bool(wanted))
+
+    def due(self):
+        return self.enabled and self.due_value
+
+    def perform(self):
+        if not self.due():
+            return False
+        if self.fail:
+            self.performs += 1
+            return False
+        self.performs += 1
+        self.due_value = False
+        return True
+
+
+class Harness:
+    def __init__(self, boot_id="boot-0001", human=False, ready=False, write_defaults=True,
+                 env=None):
+        self.tmp = tempfile.TemporaryDirectory(prefix="cadger-test-")
+        self.dir = self.tmp.name
+        self.host = FakeHost(boot_id)
+        self.power = FakePower()
+        self.human = human
+        self.ready = ready
+        self.env = {
+            "CADGER_CTRL": self.dir,
+            "CADGER_STATE_DIR": self.dir,
+            "CADGER_POWEROFF_BACKEND": "log",
+            "CADGER_BOOT_ID_FILE": os.path.join(self.dir, "boot_id"),
+            "CADGER_TOKEN_FILE": os.path.join(self.dir, "api-token"),
+            "CADGER_POLL_SECS": "1",
+            "CADGER_BENCH_TIMEOUT": "60",
+        }
+        self.env.update(env or {})
+        self.config = Config.load(self.env)
+        if write_defaults:
+            self.write_defaults()
+        self._human_patch = mock.patch(
+            "ctrl.controller.human_session_present",
+            side_effect=lambda config=None, runner=None: self.human)
+        self._listen_patch = mock.patch(
+            "ctrl.controller.engine_listening",
+            side_effect=lambda config=None, opener=None: self.ready)
+        self._human_patch.start()
+        self._listen_patch.start()
+        self.ctx = Context(self.config, host=self.host, power=self.power)
+        self.controller = Controller(self.ctx, self.host, self.power)
+        self._server = None
+        self._thread = None
+
+    # --- files -------------------------------------------------------------
+    def write(self, rel, text, mode=0o640):
+        path = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.chmod(path, mode)
+        return path
+
+    def read(self, rel):
+        with open(os.path.join(self.dir, rel), "r", encoding="utf-8") as fh:
+            return fh.read()
+
+    def write_defaults(self):
+        with open(os.path.join(REPO_ROOT, "engines", "polystrata.conf"),
+                  "r", encoding="utf-8") as fh:
+            descriptor = fh.read()
+        self.write("engines/polystrata.conf", descriptor)
+        self.write("settings.conf", "IDLE_TIMEOUT=300\nENGINE=polystrata\n")
+        self.write("models.conf", "REF=file:test.gguf\nFAMILY=file\nMODEL=test.gguf\nVISION=no\n")
+        self.write("engine.env", "# extra settings\n")
+        self.write("known.list", "file:test.gguf\n")
+        self.write("data/gguf/test.gguf", "GGUF")
+        self.write("host", "GPU_NAME=Test GPU\nGPU_VRAM_MIB=24576\nGPU_DRIVER=580.65\n"
+                           "RECORDED=2026-01-01T00:00:00Z\n")
+        self.write("api-token", TOKEN + "\n", mode=0o600)
+
+    # --- control -----------------------------------------------------------
+    def set_human(self, value):
+        self.human = bool(value)
+
+    def set_ready(self, value):
+        self.ready = bool(value)
+
+    def tick(self):
+        self.controller.tick()
+
+    def snapshot(self):
+        return self.controller.snapshot()
+
+    @property
+    def phase(self):
+        return self.controller.phase
+
+    def calls(self):
+        return list(self.host.calls)
+
+    # --- HTTP server -------------------------------------------------------
+    def start_server(self):
+        self._server = make_server(self.ctx, host="127.0.0.1", port=0)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def request(self, method, path, body=None, headers=None, token=None):
+        hdrs = dict(headers or {})
+        if token is not None:
+            hdrs["Authorization"] = "Bearer " + token
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            try:
+                payload = json.loads(raw.decode("utf-8")) if raw else None
+            except ValueError:
+                payload = raw.decode("utf-8", "replace")
+            return resp.status, payload, dict(resp.getheaders())
+        finally:
+            conn.close()
+
+    def stop_server(self):
+        if self._server is not None:
+            self._server.stopping = True
+            self._server.shutdown()
+            self._server.server_close()
+            self._thread.join(timeout=5)
+            self._server = None
+
+    def close(self):
+        self.stop_server()
+        self._human_patch.stop()
+        self._listen_patch.stop()
+        self.tmp.cleanup()
 
 
 class _Upstream(BaseHTTPRequestHandler):
@@ -36,143 +227,48 @@ class _Upstream(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        # Under /v1/, the one prefix the controller relays: anything else is answered 404
-        # by the controller before a relay is ever attempted, so a relay test must live
-        # on the relayed surface.
-        if self.path.startswith("/v1/stream"):
-            self._stream()
-        elif self.path.startswith("/v1/nobody"):
-            self.send_response(204)
+        self.server.seen.append(("GET", self.path, dict(self.headers)))
+        if self.path == "/v1/models":
+            self._json(200, {"object": "list", "data": [{"id": "fake"}]})
+            return
+        if self.path == "/v1/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-        elif self.path.startswith("/v1/boom"):
-            self.close_connection = True
-            self.wfile.write(b"")   # drop without a response
-        else:
-            self._json(200, {"object": "list", "path": self.path,
-                             # What the engine RECEIVED, which is the only place a proxy's
-                             # forwarding can be observed: its own response says nothing
-                             # about it.
-                             "headers": dict(self.headers)})
+            for piece in (b"data: one\n\n", b"data: two\n\n"):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            return
+        self._json(404, {"error": "nope"})
 
     def do_POST(self):
-        self._json(200, {"object": "list", "path": self.path,
-                         "headers": dict(self.headers)})
-
-    def _stream(self):
-        # Three chunks, spaced out: a client that only sees them at the end is
-        # not streaming, so the test can measure the gap.
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Transfer-Encoding", "chunked")
-        self.end_headers()
-        for i in range(3):
-            data = ("data: chunk-%d\n\n" % i).encode()
-            self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
-            self.wfile.flush()
-            time.sleep(0.15)
-        self.wfile.write(b"0\r\n\r\n")
-        self.wfile.flush()
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        self.server.seen.append(("POST", self.path, dict(self.headers), body))
+        self._json(200, {"ok": True, "echo": len(body)})
 
 
-class _UpstreamServer:
+class UpstreamServer:
     def __init__(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+        self.server.seen = []
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-    def start(self):
         self.thread.start()
-        return self
 
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
-class _ControllerServer:
-    def __init__(self, ctx):
-        self.server = make_server(ctx, host="127.0.0.1", port=0)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-
-    def start(self):
-        self.thread.start()
-        return self
-
-    def stop(self):
+    def close(self):
         self.server.shutdown()
         self.server.server_close()
 
 
 class ServerTestCase(unittest.TestCase):
-    """Base for tests that need the real HTTP server against a fake upstream."""
+    """A Harness with the API server started; closed automatically."""
 
-    def start(self, max_body=None, idle="60", backend="log", extra=None):
-        self.tmp = tempfile.mkdtemp(prefix="cadger-ctrl-")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.ctrl = self.tmp   # the control directory the server uses
+    def setUp(self):
+        self.h = Harness().start_server()
 
-        self.upstream = _UpstreamServer().start()
-        self.addCleanup(self.upstream.stop)
-
-        env = {
-            "CADGER_CTRL": self.tmp,
-            "LLM_HOST": "127.0.0.1",
-            "LLM_PORT": str(self.upstream.port),
-            "CADGER_POWEROFF_BACKEND": backend,
-        }
-        if max_body is not None:
-            env["CADGER_MAX_BODY"] = str(max_body)
-        if extra:
-            env.update(extra)
-
-        self.cfg = Config.load(env)
-        # The settings a human changes go where they go on a real machine:
-        # settings.conf, read by Context. Putting them in the environment would
-        # test a path this project deliberately removed.
-        if idle is not None:
-            with open(os.path.join(self.tmp, "settings.conf"), "w") as fh:
-                fh.write("IDLE_TIMEOUT=%s\n" % idle)
-        self.ctx = Context(self.cfg)
-        self.app = _ControllerServer(self.ctx).start()
-        self.addCleanup(self.app.stop)
-        self.port = self.app.port
-
-    # --- client helpers -----------------------------------------------------
-    def request(self, method, path, headers=None, body=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        try:
-            conn.request(method, path, body=body, headers=headers or {})
-            resp = conn.getresponse()
-            data = resp.read()
-            return resp.status, dict(resp.getheaders()), data
-        finally:
-            conn.close()
-
-    def raw(self, data):
-        """Send raw bytes and read the whole reply, for malformed requests."""
-        import socket
-        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
-            sock.sendall(data)
-            chunks = []
-            while True:
-                piece = sock.recv(65536)
-                if not piece:
-                    break
-                chunks.append(piece)
-            return b"".join(chunks)
-
-    def write_settings(self, text):
-        path = os.path.join(self.ctrl, "settings.conf")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        # Force a distinct mtime on every write so the live reload is
-        # deterministic even on a filesystem with coarse timestamps.
-        self._mtime_bump = getattr(self, "_mtime_bump", 0) + 1_000_000_000
-        st = os.stat(path)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + self._mtime_bump))
-
-    def write_flag(self, name):
-        with open(os.path.join(self.ctrl, name), "w", encoding="utf-8") as fh:
-            fh.write("")
+    def tearDown(self):
+        self.h.close()

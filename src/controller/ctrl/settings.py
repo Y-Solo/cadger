@@ -1,16 +1,15 @@
 """settings.conf: hot-reloadable runtime settings.
 
-The file lives in the group-writable control directory, so a member of the
-cadger group can change the idle timeout or the engine with no root and no
-restart. We re-read it only when its mtime changes: the watch loop asks for the
-idle limit every few seconds, and re-parsing an unchanged file each time would
-be pointless work guarding nothing.
+The file lives in the state directory owned by the cadger service account; it is
+changed through the API (PUT /api/v1/settings) or by root. We re-read it only
+when its mtime changes: the watch loop asks for the idle limit every few
+seconds, and re-parsing an unchanged file each time would be pointless work
+guarding nothing.
 """
 import os
 import threading
 
-# parse comes from models.py, where the writer that produces the same shape lives: the two
-# were byte-identical copies, and a rule stated twice is a rule that drifts.
+# parse comes from models.py, where the writer that produces the same shape lives.
 from .models import parse
 
 
@@ -26,8 +25,9 @@ class Settings:
             st = os.stat(self._path)
         except OSError:
             return {}
+        key = (st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0))
         with self._lock:
-            if st.st_mtime_ns != self._mtime:
+            if key != self._mtime:
                 try:
                     with open(self._path, "r", encoding="utf-8") as fh:
                         data = parse(fh.read())
@@ -35,7 +35,7 @@ class Settings:
                     # Keep serving the last good snapshot rather than flapping
                     # to empty on a transient read error (e.g. mid-rename).
                     return dict(self._data)
-                self._mtime = st.st_mtime_ns
+                self._mtime = key
                 self._data = data
             return dict(self._data)
 

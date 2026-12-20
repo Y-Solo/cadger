@@ -196,14 +196,15 @@ def write_atomic(path, text):
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
         os.chmod(tmp, _FILE_MODE)
-        # Preserve owner and group of the existing file: the human group must
-        # still be able to edit it. chown needs privilege we only have as the
-        # container's root; if it fails we still keep the mode.
-        try:
-            st = os.stat(path)
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except OSError:
-            pass
+        # Preserve owner and group of the existing file when we can (root on Linux;
+        # the controller runs as the cadger account and owns the files anyway).
+        chown = getattr(os, "chown", None)
+        if chown is not None:
+            try:
+                st = os.stat(path)
+                chown(tmp, st.st_uid, st.st_gid)
+            except OSError:
+                pass
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
