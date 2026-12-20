@@ -7,6 +7,7 @@ generates the NVIDIA CDI specification and records the GPU facts.
 import json
 import os
 import re
+import time
 import urllib.request
 
 try:
@@ -16,7 +17,7 @@ except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Li
     pwd = grp = None
 
 from . import util
-from .layout import Paths, assets_base
+from .layout import assets_base
 
 _PLACEHOLDER_LEFTOVER = re.compile(r"@@[A-Z0-9_]+@@")
 
@@ -83,11 +84,14 @@ def controller_unit_text(assets, paths, python_bin):
     })
 
 
-def env_file_text(paths):
-    return render(_read_asset(assets_base(), "config/cadger.env"), {
+def env_file_text(paths, assets=None, backend="auto"):
+    if backend not in ("auto", "none"):
+        raise ProvisionError("poweroff backend must be 'auto' or 'none', got %r" % backend)
+    return render(_read_asset(assets or assets_base(), "config/cadger.env"), {
         "STATE_DIR": paths.state_dir,
         "PROXY_PORT": paths.proxy_port,
         "LLM_PORT": paths.llm_port,
+        "POWEROFF_BACKEND": backend,
     })
 
 
@@ -200,7 +204,6 @@ def write_host_record(paths, uid, gid):
     facts = gpu_facts()
     if not facts["name"]:
         return None
-    import time
     text = ("GPU_NAME=%s\nGPU_VRAM_MIB=%s\nGPU_DRIVER=%s\nRECORDED=%s\n"
             % (facts["name"], facts["vram_mib"], facts["driver"],
                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
@@ -288,7 +291,7 @@ def image_exists(image):
 
 
 def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
-                 cuda_arch=None, dry_run=False):
+                 cuda_arch=None):
     """Build/pull the engine image and wrap it with the supervisor.
 
     Returns the local image name: localhost/cadger-engine-<engine>:latest.
@@ -297,10 +300,11 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
     previous = image + ".previous"
     built_path = os.path.join(paths.engines_dir, "%s.built" % engine)
     built = util.read_kv(built_path)
-    os.makedirs(paths.build_dir, exist_ok=True)
-    if dry_run:
-        util.info("[dry-run] would build %s from %s" % (image, desc.get("BUILD_URL", desc.get("IMAGE", "?"))))
-        return image
+    os.makedirs(paths.build_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(paths.build_dir, 0o700)
+    except OSError:
+        pass
 
     if image_exists(image):
         _podman("tag", image, previous, capture=True, quiet=True)
@@ -387,7 +391,6 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
 
 
 def _record_built(path, ref, commit, image, paths):
-    import time
     try:
         uid, gid = ids(paths)
     except (KeyError, OSError):

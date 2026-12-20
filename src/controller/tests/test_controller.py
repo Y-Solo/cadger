@@ -137,6 +137,8 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.h.tick()
         self.assertEqual(self.h.phase, "powering_off")
         self.assertEqual(self.h.power.performs, 1)
+        # the sleep inhibitor is released once the engine is gone and the PC powers off
+        self.assertFalse(self.h.power.kept[-1])
 
     def test_no_model_waits_in_idle_and_powers_off_when_idle(self):
         self.h.write("models.conf", "# nothing selected\n")

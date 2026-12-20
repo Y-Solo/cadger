@@ -8,6 +8,7 @@ engine (cadger-engine-<name>.container), one polkit rule, a token in
 /var/lib/cadger. Re-running is idempotent; uninstall is a short checkable list.
 """
 import argparse
+import json
 import os
 import secrets
 import shutil
@@ -16,6 +17,7 @@ import time
 import urllib.request
 
 from . import download, models, provision, util
+from .engine import validate_descriptor
 from .layout import Paths, assets_base
 
 GITHUB_PLUGIN_URL = "https://github.com/Y-Solo/cadger-hermes/tree/main/plugin"
@@ -411,8 +413,8 @@ def ask_vision(args, selected):
 
 
 # --- filesystem helpers -----------------------------------------------------------
-def ensure_state(paths, assets, account, group):
-    uid, gid = provision.ids(paths, account, group)
+def ensure_state(paths, assets):
+    uid, gid = provision.ids(paths)
     util.step("State directory (%s)" % paths.state_dir)
     for directory, mode in ((paths.state_dir, 0o750), (paths.engines_dir, 0o750),
                             (paths.run_dir, 0o750), (paths.data_dir, 0o750),
@@ -453,7 +455,6 @@ def ensure_state(paths, assets, account, group):
         except OSError:
             pass
     util.ok("models, settings, engine descriptors and the store are in place on %s" % paths.state_dir)
-    return uid, gid
 
 
 def record_created(paths, created_marks, uid, gid):
@@ -517,7 +518,7 @@ def deploy_code(assets, paths):
     }
     for path, text in wrappers.items():
         util.write_atomic(path, text, mode=0o755)
-    for root, dirs, _files in os.walk(paths.lib_dir):
+    for root, _dirs, _files in os.walk(paths.lib_dir):
         os.chmod(root, 0o755)
     util.ok(paths.cadger_bin)
     util.ok("%s (sudo only), %s" % (paths.admin_bin, paths.uninstall_bin))
@@ -526,11 +527,7 @@ def deploy_code(assets, paths):
 
 def ensure_token(paths, gid):
     util.step("API token")
-    token = ""
-    try:
-        token = util.read_text(paths.token_path).strip()
-    except OSError:
-        token = ""
+    token = util.read_text(paths.token_path).strip()
     if len(token) < 16:
         token = secrets.token_urlsafe(32)
         util.write_atomic(paths.token_path, token + "\n", mode=0o640, uid=0, gid=gid)
@@ -546,10 +543,10 @@ def ensure_token(paths, gid):
     return token
 
 
-def write_env_file(paths, assets, gid):
-    text = provision.env_file_text(paths)
+def write_env_file(paths, assets, gid, backend):
+    text = provision.env_file_text(paths, assets, backend)
     util.write_atomic(paths.env_file, text, mode=0o640, uid=0, gid=gid)
-    util.ok("%s (0640 root:%s)" % (paths.env_file, paths.group))
+    util.ok("%s (0640 root:%s, poweroff backend: %s)" % (paths.env_file, paths.group, backend))
 
 
 def write_controller_unit(paths, assets, python_bin):
@@ -560,29 +557,25 @@ def write_controller_unit(paths, assets, python_bin):
 
 
 def install_polkit(paths, assets, backend):
+    """Install the one polkit rule. It is always needed: it lets the service account
+    start/stop its engine unit and hold the sleep inhibitor; --poweroff-backend=none
+    only turns automatic power-off off in the controller (cadger.env)."""
     util.step("Privilege grant (polkit)")
-    if backend == "none":
-        if os.path.exists(paths.polkit_file):
-            util.rm(paths.polkit_file)
-            util.ok("idle power-off disabled on request - removed %s" % paths.polkit_file)
-        else:
-            util.info("idle power-off disabled on request (no polkit rule installed)")
-        return
     if not os.path.isdir(os.path.dirname(paths.polkit_file)):
         util.warn("polkit is not installed on this system.")
-        util.warn("Without it the controller cannot power the PC off or start the engine unit. "
-                  "Install polkit, or re-run with --poweroff-backend=none.")
+        util.warn("Without it the controller cannot start/stop the engine unit, hold the "
+                  "sleep inhibitor or power the PC off. Install polkit, then re-run.")
         return
     text = provision.polkit_text(assets, paths)
     util.write_atomic(paths.polkit_file, text, mode=0o644, uid=0, gid=0)
-    util.ok("%s (power-off + sleep inhibitor + cadger-engine-*.service for '%s')"
-            % (paths.polkit_file, paths.account))
+    util.ok("%s (engine start/stop + sleep inhibitor + power-off for '%s'%s)"
+            % (paths.polkit_file, paths.account,
+               "" if backend != "none" else "; automatic power-off disabled in cadger.env"))
 
 
 def cleanup_legacy(paths):
     """Remove host-level leftovers of earlier cadger versions (best effort)."""
     util.step("Leftovers (earlier versions)")
-    removed = 0
     legacy_rules = ("50-mooch.rules", "50-llm-headless.rules", "50-llm-controller.rules")
     rules_dir = os.path.dirname(paths.polkit_file)
     for name in legacy_rules:
@@ -590,8 +583,6 @@ def cleanup_legacy(paths):
         if os.path.exists(path):
             util.rm(path)
             util.ok("removed an earlier privilege rule: %s" % path)
-            removed += 1
-    return removed
 
 
 # --- model + vision downloads ------------------------------------------------------
@@ -672,7 +663,7 @@ def main(argv=None):
     if engine not in shipped:
         util.die("unknown engine: %s (shipped: %s)" % (engine, ", ".join(shipped) or "none"))
     desc = read_descriptor(os.path.join(assets, "engines"), engine)
-    problems = engine_problems(desc)
+    problems = validate_descriptor(desc)
     if problems:
         util.die("engine descriptor %s.conf is invalid: %s" % (engine, "; ".join(problems)))
     offered = offers(desc)
@@ -722,7 +713,7 @@ def main(argv=None):
     if group_new:
         marks.append("group")
 
-    uid, gid = ensure_state(paths, assets, paths.account, paths.group)
+    ensure_state(paths, assets)
     record_created(paths, marks, uid, gid)
     provision.ensure_cdi(paths, uid, gid)
     rec = provision.write_host_record(paths, uid, gid)
@@ -733,10 +724,7 @@ def main(argv=None):
     # settings: engine, idle timeout (the API port lives in /etc/cadger/cadger.env)
     settings_path = os.path.join(paths.state_dir, "settings.conf")
     models.set_key(settings_path, "ENGINE", engine)
-    if args.idle_timeout is not None or not existing_settings.get("IDLE_TIMEOUT"):
-        models.set_key(settings_path, "IDLE_TIMEOUT", str(idle_timeout))
-    else:
-        models.set_key(settings_path, "IDLE_TIMEOUT", str(idle_timeout))
+    models.set_key(settings_path, "IDLE_TIMEOUT", str(idle_timeout))
     try:
         os.chmod(settings_path, 0o640)
         os.chown(settings_path, uid, gid)
@@ -746,7 +734,7 @@ def main(argv=None):
     util.ok("engine=%s idle=%ss api port=%d" % (engine, idle_timeout, paths.proxy_port))
 
     python_bin = deploy_code(assets, paths)
-    write_env_file(paths, assets, gid)
+    write_env_file(paths, assets, gid, args.poweroff_backend)
     token = ensure_token(paths, gid)
     write_controller_unit(paths, assets, python_bin)
     install_polkit(paths, assets, args.poweroff_backend)
@@ -754,46 +742,39 @@ def main(argv=None):
 
     util.step("Building the images (engine: %s)" % engine)
     try:
-        image = provision.build_engine(assets, paths, engine, desc,
-                                       engine_ref=args.engine_ref,
-                                       image_override=args.engine_image,
-                                       cuda_arch=cuda_arch)
+        provision.build_engine(assets, paths, engine, desc,
+                               engine_ref=args.engine_ref,
+                               image_override=args.engine_image,
+                               cuda_arch=cuda_arch)
         provision.write_quadlet(assets, paths, engine, desc)
         util.ok("quadlet %s" % paths.quadlet_path(engine))
     except provision.ProvisionError as exc:
         util.die(str(exc))
 
     # Model downloads (before the controller starts, so the first boot already has the model).
-    served_ref = ""
-    if selected:
-        for pos, offer in enumerate(selected):
-            util.step("Model: %s (%s)" % (offer["name"], human_size(offer["size"])))
-            ok = True
+    served = False
+    for offer in selected:
+        util.step("Model: %s (%s)" % (offer["name"], human_size(offer["size"])))
+        ok = True
+        for part in offer["parts"]:
+            util.info("%s (%s) from %s" % (part["name"], human_size(part["bytes"]),
+                                           url_host(part["url"])))
+            if not fetch_file(paths, uid, gid, part):
+                ok = False
+                break
+        if not ok:
+            util.warn("Model: %s did not finish. The install is complete without it." % offer["name"])
             for part in offer["parts"]:
-                util.info("%s (%s) from %s" % (part["name"], human_size(part["bytes"]),
-                                               url_host(part["url"])))
-                if not fetch_file(paths, uid, gid, part):
-                    ok = False
-                    break
-            if not ok:
-                util.warn("Model: %s did not finish. The install is complete without it." % offer["name"])
-                for part in offer["parts"]:
-                    util.warn("  cadger fetch --url %s --name %s --sha256 %s"
-                              % (part["url"], part["name"], part["sha"]))
-                continue
-            if pos == 0 or not served_ref:
-                ref = choose_model_ref(paths, uid, gid, offer["ref"], "downloaded", engine, old_engine)
-                served_ref = ref
+                util.warn("  cadger fetch --url %s --name %s --sha256 %s"
+                          % (part["url"], part["name"], part["sha"]))
+            continue
+        if not served:
+            choose_model_ref(paths, uid, gid, offer["ref"], "downloaded", engine, old_engine)
+            served = True
     if vision_offer is not None:
         spec = vision_offer["mmproj"]
         util.step("Vision: %s (%s)" % (spec["name"], human_size(spec["bytes"])))
-        dest = os.path.join(paths.gguf_dir, spec["name"])
-        if os.path.exists(dest) and not spec["sha"]:
-            util.ok("already fetched: %s" % spec["name"])
-            got = True
-        else:
-            got = fetch_file(paths, uid, gid, spec)
-        if got:
+        if fetch_file(paths, uid, gid, spec):
             models.set_key(os.path.join(paths.state_dir, "models.conf"), "VISION", "yes")
             try:
                 os.chmod(os.path.join(paths.state_dir, "models.conf"), 0o640)
@@ -842,13 +823,8 @@ def main(argv=None):
         util.warn("the API does not answer yet on port %d (journalctl -u cadger-controller)"
                   % paths.proxy_port)
     first_diagnostic(paths.proxy_port)
-    closing(paths, token, net, engine, desc, served_ref)
+    closing(paths, token, net, engine)
     return 0
-
-
-def engine_problems(desc):
-    from .engine import validate_descriptor
-    return validate_descriptor(desc)
 
 
 def fetch_file(paths, uid, gid, spec):
@@ -895,7 +871,6 @@ def first_diagnostic(port):
     util.step("First diagnostic")
     try:
         with urllib.request.urlopen("http://127.0.0.1:%d/api/v1/doctor" % port, timeout=5) as resp:
-            import json
             report = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:  # noqa: BLE001
         util.warn("cannot run the first diagnostic: %s" % exc)
@@ -904,12 +879,11 @@ def first_diagnostic(port):
         label = {"ok": " OK ", "warn": "WARN", "fail": "FAIL", "info": " -- ", "skip": "skip"}.get(
             item.get("status"), " -- ")
         print("  [%s] %s" % (label, item.get("message", "")))
-    counts = report.get("counts", {})
     if not report.get("ok"):
         util.warn("the diagnostic reported problems (details: cadger doctor)")
 
 
-def closing(paths, token, net, engine, desc, served_ref):
+def closing(paths, token, net, engine):
     cfg = util.read_kv(os.path.join(paths.state_dir, "models.conf"))
     ref = cfg.get("REF") or ("%s/%s" % (cfg.get("FAMILY", ""), cfg.get("MODEL", ""))).strip("/")
     api = "http://%s:%d" % (net.get("ip") or "<PC-IP>", paths.proxy_port)

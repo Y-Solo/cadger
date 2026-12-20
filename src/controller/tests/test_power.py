@@ -1,4 +1,3 @@
-import types
 import unittest
 
 from ctrl.power import PowerManager, SleepInhibitor

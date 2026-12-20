@@ -995,12 +995,10 @@ def validate_descriptor(desc):
                 problems.append("%s uses unknown placeholder {%s}" % (key, token))
     image = (desc.get("IMAGE") or "").strip()
     url = (desc.get("BUILD_URL") or "").strip()
-    if image:
-        if "{flavor}" in image or "{digest}" in image:
-            pass  # resolved for this GPU by the installer / admin
-    elif not url:
+    if not image and not url:
         problems.append("neither IMAGE nor BUILD_URL: there is nothing to run")
-    elif not (desc.get("BUILD_REPO") or "").strip() and (desc.get("BUILD_REF") or "").strip() in ("latest", "LATEST"):
+    elif not image and not (desc.get("BUILD_REPO") or "").strip() \
+            and (desc.get("BUILD_REF") or "").strip().lower() == "latest":
         problems.append("BUILD_REF=latest needs BUILD_REPO")
     count = (desc.get("MODEL_COUNT") or "").strip()
     if count:

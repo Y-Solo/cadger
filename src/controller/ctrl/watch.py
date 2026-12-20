@@ -6,8 +6,6 @@ controller.py.
 """
 import logging
 
-from .controller import engine_listening  # noqa: F401  (re-exported for tests)
-
 log = logging.getLogger("ctrl.watch")
 
 

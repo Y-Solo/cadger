@@ -25,10 +25,11 @@ import os
 import secrets
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 
 from . import download, engine, lastgood
-from .proxy import unavailable_payload  # noqa: F401  (re-exported for handlers/tests)
 from .sessions import human_session_present
 
 log = logging.getLogger("ctrl.controller")
@@ -83,10 +84,6 @@ class Controller:
 
     def _engine_running(self):
         return self.phase in ("starting", "serving", "benchmarking") and self._running_engine
-
-    def engine_running(self):
-        with self._lock:
-            return bool(self._engine_running())
 
     def _bench_summary(self):
         if self._bench is not None:
@@ -245,15 +242,16 @@ class Controller:
                                           "gaming off, then wake it (Wake-on-LAN) to arm it again")
             if self.phase == "powering_off":
                 return False, "powering_off", "this PC gaming is powering off"
-            self.ctx.idle.touch()
-            self._retry_at = 0.0
-            self._wake_requested = True
-            if self.phase == "draining" and self._drain_target == "poweroff":
-                self._drain_target = "idle"
             if self.phase in ("starting", "serving", "benchmarking", "draining"):
+                self.ctx.idle.touch()
+                if self.phase == "draining" and self._drain_target == "poweroff":
+                    self._drain_target = "idle"
                 return True, None, "already on its way"
             if not engine.model_selected(self.ctx.models.read()):
                 return False, "no_model", "no model is selected: POST /api/v1/model first"
+            self.ctx.idle.touch()
+            self._retry_at = 0.0
+            self._wake_requested = True
             return True, None, "the engine starts within seconds"
 
     def request_restart(self):
@@ -389,7 +387,7 @@ class Controller:
             if human:
                 self._set_phase("human")
                 return
-            if self._maybe_poweroff(human, now):
+            if self._maybe_poweroff(human):
                 self._set_phase("powering_off", "idle power-off")
             return
 
@@ -398,7 +396,7 @@ class Controller:
             if human:
                 self._set_phase("human")
                 return
-            if self._maybe_poweroff(human, now):
+            if self._maybe_poweroff(human):
                 self._set_phase("powering_off", "idle power-off")
                 return
             models_cfg = self.ctx.models.read()
@@ -447,7 +445,7 @@ class Controller:
             if listening:
                 lastgood.keep_or_take_back(self.ctx, listening=lambda _c: True)
                 if self.host.unit_active(unit):
-                    if self._maybe_poweroff(human, now):
+                    if self._maybe_poweroff(human):
                         self._begin_drain("poweroff", now)
                     return
             if not self.host.unit_active(unit):
@@ -470,8 +468,8 @@ class Controller:
             return
 
         if phase == "powering_off":
+            self.power.keep_awake(False)
             if human:
-                self.power.keep_awake(False)
                 self._set_phase("human")
                 return
             if self.power.due():
@@ -552,8 +550,6 @@ class Controller:
         self._drain_deadline = now + STOP_TIMEOUT
         if target != "restart":
             self._restart_requested = False
-        if target in ("human", "poweroff"):
-            pass
         log.info("stopping engine %s (unit %s, target: %s)", eng, unit, target)
         if self.host.unit_active(unit):
             self.host.stop_unit(unit)
@@ -595,7 +591,7 @@ class Controller:
             self._running_engine = None
             self._set_phase("off" if self.ctx.boot.retired else "idle")
 
-    def _maybe_poweroff(self, human, now):
+    def _maybe_poweroff(self, human):
         if human:
             return False
         limit = self.ctx.idle_limit()
@@ -677,7 +673,7 @@ class Controller:
         cfg = self.config
         eng = b["engine"]
         unit = cfg.engine_unit(eng)
-        if engine_listening(cfg):
+        if self.host.unit_active(unit) and engine_listening(cfg):
             tail, _ = engine.log_tail(cfg, eng, self.ctx.models.read())
             self._bench = None
             self._update_op(op, state="done", finished_at=_iso_now(),
@@ -775,9 +771,6 @@ def engine_listening(config, opener=None):
     handshake: any HTTP status means the engine is up (503 while it is still loading
     is an answer), and refused / reset / silent means it is gone.
     """
-    import urllib.error
-    import urllib.request
-
     if opener is None:
         opener = _http_answer
     try:
@@ -787,9 +780,6 @@ def engine_listening(config, opener=None):
 
 
 def _http_answer(url, timeout):
-    import urllib.error
-    import urllib.request
-
     try:
         with urllib.request.urlopen(url, timeout=timeout):
             return True

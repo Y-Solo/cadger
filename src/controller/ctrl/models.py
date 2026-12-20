@@ -3,8 +3,8 @@
 Both files are read by shells, so a reference that lands in them is restricted
 to a charset with no shell meaning, and every write is atomic (a rename in the
 same directory) - a half-written models.conf would make the engine supervisor
-read garbage. The file keeps the group it already had and stays mode 0664, so
-the human group can go on editing it after the controller rewrote it.
+read garbage. Files are written mode 0640 and keep the owner/group they had
+(the cadger state directory is owned by the cadger service account).
 """
 import os
 import tempfile
@@ -17,7 +17,7 @@ import re
 # models.conf.
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+/:-]{0,127}\Z")
 
-_FILE_MODE = 0o664
+_FILE_MODE = 0o640
 
 # Keys written first, in this order, so the file reads the same everywhere.
 _PREFERRED = ("FAMILY", "MODEL", "CONTEXT", "KV", "VISION")

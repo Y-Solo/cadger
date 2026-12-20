@@ -69,7 +69,12 @@ class InstallHelpersTests(unittest.TestCase):
         env_text = provision.env_file_text(paths)
         self.assertIn("CADGER_STATE_DIR=/tmp/root/var/lib/cadger", slash(env_text))
         self.assertIn("CADGER_PROXY_PORT=8081", env_text)
+        self.assertIn("CADGER_POWEROFF_BACKEND=auto", env_text)
         self.assertNotIn("@@", env_text)
+        off_text = provision.env_file_text(paths, REPO_ROOT, "none")
+        self.assertIn("CADGER_POWEROFF_BACKEND=none", off_text)
+        with self.assertRaises(provision.ProvisionError):
+            provision.env_file_text(paths, REPO_ROOT, "magic")
         polkit = provision.polkit_text(assets, paths)
         self.assertIn('subject.user !== "cadger"', polkit)
         self.assertIn("cadger-engine-", polkit)

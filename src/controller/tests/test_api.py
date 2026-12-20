@@ -1,5 +1,4 @@
 import json
-import os
 import time
 import unittest
 from unittest import mock
@@ -72,6 +71,18 @@ class ApiControlTests(ServerTestCase):
         status, doc, _ = self.h.request("PUT", "/api/v1/settings", body={"engine": "polystrata"})
         self.assertEqual(status, 200)
         self.assertEqual(doc["engine"], "polystrata")
+        self.assertIn("applies within seconds", doc["note"])
+
+    def test_putting_the_same_engine_while_serving_does_not_restart_it(self):
+        self.h.set_ready(True)
+        self.h.tick()
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        status, doc, _ = self.h.request("PUT", "/api/v1/settings", body={"engine": "polystrata"})
+        self.assertEqual(status, 200)
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        self.assertEqual(self.h.calls().count(("stop", UNIT)), 0)
 
     def test_engine_env_get_put_and_refusals(self):
         status, doc, _ = self.h.request("GET", "/api/v1/engine/env")

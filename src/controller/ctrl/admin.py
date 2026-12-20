@@ -12,6 +12,7 @@
 """
 import argparse
 import glob
+import json
 import os
 import secrets
 import shutil
@@ -22,9 +23,8 @@ import urllib.request
 
 try:
     import pwd
-    import grp
 except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Linux)
-    pwd = grp = None
+    pwd = None
 
 from . import engine, provision, util
 from .layout import Paths, assets_base
@@ -33,20 +33,19 @@ from .util import fail, info, ok, step, warn
 SERVICE = "cadger-controller.service"
 
 
-def _version(assets=None):
+def _version():
     try:
-        assets = assets or assets_base()
-        return util.read_text(os.path.join(assets, "version")).strip() or "unknown"
+        return util.read_text(os.path.join(assets_base(), "version")).strip() or "unknown"
     except Exception:  # noqa: BLE001
         return "unknown"
 
 
 # --- token ---------------------------------------------------------------------
 def cmd_token_rotate(paths):
-    pw = _ids_or_die(paths)
+    _uid, gid = _ids_or_die(paths)
     token = secrets.token_urlsafe(32)
     os.makedirs(paths.etc_dir, mode=0o750, exist_ok=True)
-    util.write_atomic(paths.token_path, token + "\n", mode=0o640, uid=0, gid=pw[1])
+    util.write_atomic(paths.token_path, token + "\n", mode=0o640, uid=0, gid=gid)
     ok("new API token written in %s (0640 root:%s)" % (paths.token_path, paths.group))
     print("\n  TOKEN: %s\n" % token)
     print("  Paste it into Hermes (Comptes/fournisseur cadger) and the cadger tool plugin.")
@@ -112,12 +111,12 @@ def _cdi_state(paths):
     return "ok", "CDI specification %s (driver %s)" % (spec, driver), None
 
 
-def _wol_state(net=None):
-    if os.path.isfile(Paths.from_env().wol_fallback):
-        if "WakeOnLan=magic" in util.read_text(Paths.from_env().wol_fallback):
-            return "ok", "Wake-on-LAN link %s" % Paths.from_env().wol_fallback
+def _wol_state(paths):
+    if os.path.isfile(paths.wol_fallback):
+        if "WakeOnLan=magic" in util.read_text(paths.wol_fallback):
+            return "ok", "Wake-on-LAN link %s" % paths.wol_fallback
     if util.have("nmcli"):
-        iface = (net or {}).get("iface", "")
+        iface = _default_iface()
         if iface:
             conn = util.output(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", iface]).splitlines()
             conn = conn[0].strip() if conn else ""
@@ -126,6 +125,16 @@ def _wol_state(net=None):
                 if "magic" in val.lower() or "64" in val:
                     return "ok", "Wake-on-LAN enabled on the NetworkManager profile '%s'" % conn
     return "warn", "no Wake-on-LAN configuration found: the PC gaming cannot be woken from power off"
+
+
+def _default_iface():
+    words = util.output(["ip", "-o", "route", "get", "1.1.1.1"]).split()
+    if "dev" in words:
+        try:
+            return words[words.index("dev") + 1]
+        except IndexError:
+            pass
+    return ""
 
 
 def root_checks(paths):
@@ -205,30 +214,30 @@ def root_checks(paths):
         else:
             checks.append(_check("image:%s" % name, "fail", "engine image %s is missing" % image,
                                  "sudo cadger-admin engine add %s" % name))
-    # polkit
-    if _env_backend(paths) == "none":
-        checks.append(_check("polkit", "info", "idle power-off disabled (CADGER_POWEROFF_BACKEND=none)"))
-    elif os.path.isfile(paths.polkit_file):
+    # polkit: always required (engine start/stop + sleep inhibitor; power-off unless disabled)
+    if os.path.isfile(paths.polkit_file):
         if _polkit_ok(paths.polkit_file):
-            checks.append(_check("polkit", "ok", "%s (power-off + sleep inhibitor + cadger-engine-*.service)"
+            checks.append(_check("polkit", "ok", "%s (engine start/stop + sleep inhibitor + power-off)"
                                  % paths.polkit_file))
         else:
             checks.append(_check("polkit", "fail", "%s does not look like the cadger rule" % paths.polkit_file,
                                  "re-run sudo ./install.sh"))
     else:
-        checks.append(_check("polkit", "fail", "%s is missing: no idle power-off, no engine start"
+        checks.append(_check("polkit", "fail", "%s is missing: no engine start, no idle power-off"
                              % paths.polkit_file, "re-run sudo ./install.sh"))
+    if _env_backend(paths) == "none":
+        checks.append(_check("poweroff", "info",
+                             "automatic power-off disabled (CADGER_POWEROFF_BACKEND=none)"))
     # CDI
     status, message, hint = _cdi_state(paths)
     checks.append(_check("cdi", status, message, hint))
     # WOL
-    status, message = _wol_state()
+    status, message = _wol_state(paths)
     checks.append(_check("wol", status, message))
     # API
-    port = Paths.from_env().proxy_port
+    port = paths.proxy_port
     try:
         with urllib.request.urlopen("http://127.0.0.1:%d/api/v1/health" % port, timeout=3) as resp:
-            import json
             doc = json.loads(resp.read().decode("utf-8"))
             checks.append(_check("api", "ok", "http://127.0.0.1:%d/api/v1/health -> ok (v%s)"
                                  % (port, doc.get("version", "?"))))
@@ -260,29 +269,26 @@ def paths_as_config(paths):
 
 
 def _print_checks(checks):
-    labels = {"ok": " OK ", "warn": "WARN", "fail": "FAIL", "info": " -- ", "skip": "skip"}
     for item in checks:
-        line = "  [%s] %s" % (labels.get(item["status"], " -- "), item["message"])
         if item["status"] == "ok":
-            print(line)
-        elif item["status"] in ("fail",):
+            print("  [ OK ] %s" % item["message"])
+        elif item["status"] == "fail":
             fail(item["message"])
-            if item.get("hint"):
-                print("         hint: %s" % item["hint"])
         elif item["status"] == "warn":
             warn(item["message"])
-            if item.get("hint"):
-                print("         hint: %s" % item["hint"])
         else:
             info(item["message"])
+        if item.get("hint") and item["status"] in ("fail", "warn"):
+            print("         hint: %s" % item["hint"])
 
 
 def _fix(paths):
     step("Repairing (doctor --fix)")
     uid, gid = _ids_or_die(paths)
     # permissions / ownership of everything in the state directory
-    for root, dirs, files in os.walk(paths.state_dir):
-        if os.path.abspath(root).startswith(os.path.abspath(paths.build_dir)):
+    build_dir = os.path.abspath(paths.build_dir)
+    for root, _dirs, files in os.walk(paths.state_dir):
+        if os.path.abspath(root) == build_dir or os.path.abspath(root).startswith(build_dir + os.sep):
             continue
         try:
             os.chown(root, uid, gid)
@@ -297,8 +303,7 @@ def _fix(paths):
             except OSError:
                 pass
     ok("state directory ownership and modes repaired")
-    if provision.ensure_cdi(paths, uid, gid):
-        pass
+    provision.ensure_cdi(paths, uid, gid)
     if not os.path.isfile(os.path.join(paths.state_dir, "host")):
         if provision.write_host_record(paths, uid, gid):
             ok("host record rewritten")
@@ -312,8 +317,7 @@ def _fix(paths):
             ok("quadlet re-rendered for %s" % name)
         except Exception as exc:  # noqa: BLE001
             warn("cannot re-render quadlet for %s: %s" % (name, exc))
-    if _env_backend(paths) != "none" and not os.path.isfile(paths.polkit_file) \
-            and os.path.isdir(os.path.dirname(paths.polkit_file)):
+    if not os.path.isfile(paths.polkit_file) and os.path.isdir(os.path.dirname(paths.polkit_file)):
         try:
             util.write_atomic(paths.polkit_file, provision.polkit_text(assets, paths), mode=0o644)
             ok("polkit rule restored")

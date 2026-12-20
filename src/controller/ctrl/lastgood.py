@@ -83,7 +83,7 @@ def keep(ctx):
     try:
         os.makedirs(directory, exist_ok=True)
         for src, dst in todo:
-            shutil.copyfile(src, dst)
+            _copy_atomic(src, dst)
         with open(served, "w", encoding="utf-8") as fh:
             fh.write("%d\n" % time.time_ns())
     except OSError as exc:
@@ -126,7 +126,7 @@ def take_back(ctx):
     back = []
     for src, saved in changed:
         try:
-            shutil.copyfile(saved, src)
+            _copy_atomic(saved, src)
         except OSError as exc:
             log.warning("cannot put %s back: %s", os.path.basename(src), exc)
             continue
@@ -139,6 +139,21 @@ def take_back(ctx):
                 "last_start and launch_tail say what it was trying.",
                 verdict.get("rc") or "?", ", ".join(back))
     return "restored"
+
+
+def _copy_atomic(src, dst):
+    """Copy `src` over `dst` through a temp file + rename: the supervisor never sees
+    a half-written models.conf / engine.env / run config (it polls them every 2 s)."""
+    tmp = "%s.lastgood.%d" % (dst, os.getpid())
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _differs(src, dst):

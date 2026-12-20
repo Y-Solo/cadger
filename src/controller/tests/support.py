@@ -8,7 +8,6 @@ the human-session / engine-listening probes are patched on the controller module
 import http.client
 import json
 import os
-import shutil
 import tempfile
 import threading
 import unittest

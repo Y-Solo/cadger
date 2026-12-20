@@ -18,10 +18,10 @@ changed (except `--dry-run`, which only reports).
 - **python3** (stdlib only; the controller, CLI, admin helper and installer are
   Python). No pip, no virtualenv, no third-party module.
 - **polkit** (`/etc/polkit-1/rules.d`) for idle power-off, the sleep inhibitor
-  and start/stop of `cadger-engine-*.service`. Without polkit the controller
-  cannot start the engine or power off: install polkit, or use
-  `--poweroff-backend=none` (no rule, no power-off; the controller still needs
-  the rule to start the engine!).
+  and start/stop of `cadger-engine-*.service`. Without it the controller cannot
+  start the engine, hold the sleep inhibitor or power off. `--poweroff-backend
+  none` only disables automatic power-off in the controller; the rule is still
+  installed because engine start/stop and the inhibitor need it.
 - **A GPU** usable by the engine (see below).
 
 ### Helpful (warnings, not fatal)

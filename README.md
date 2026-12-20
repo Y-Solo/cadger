@@ -124,6 +124,10 @@ Useful flags: `--engine NAME`, `--engine-ref REF`, `--engine-image REF`,
 `--idle-timeout SECONDS` (0 = never power off), `--poweroff-backend auto|none`,
 `--download-model` / `--no-download-model`, `--download-vision` /
 `--no-download-vision`, `--no-wol`, `--yes`, `--dry-run`, `--help`.
+`--poweroff-backend none` only disables automatic power-off in the controller
+(`CADGER_POWEROFF_BACKEND=none` in `/etc/cadger/cadger.env`); the polkit rule is
+still installed because the controller also needs it to start/stop the engine
+unit and hold the sleep inhibitor.
 
 Right after install you are logged in, so cadger is **retired** for the current
 boot (this is the intended behaviour). Reboot once, or power off completely and

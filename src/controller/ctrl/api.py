@@ -11,6 +11,7 @@ import hmac
 import json
 import logging
 import os
+import queue
 import shutil
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -249,16 +250,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             self.wfile.flush()
-            first = True
             while not getattr(self.server, "stopping", False):
                 try:
                     seq, kind, payload = q.get(timeout=10)
-                except Exception:  # queue.Empty
+                except queue.Empty:
                     self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
                     continue
-                if first:
-                    first = False
                 data = json.dumps({"seq": seq, "type": kind, "state": payload})
                 self.wfile.write(("event: %s\ndata: %s\n\n" % (kind, data)).encode("utf-8"))
                 self.wfile.flush()
@@ -698,6 +696,7 @@ class Handler(BaseHTTPRequestHandler):
                         % ", ".join(unknown))
             return
         planned = []
+        old_engine = self.ctx.engine()
         if "idle_timeout" in data:
             seconds = str(data.get("idle_timeout", "")).strip()
             if not (seconds.isascii() and seconds.isdigit()):
@@ -726,7 +725,7 @@ class Handler(BaseHTTPRequestHandler):
         self.ctx.idle.touch()
         log.info("runtime settings changed -> %s", ", ".join("%s=%s" % pair for pair in planned))
         note = "idle_timeout applies within seconds"
-        if any(key == "ENGINE" for key, _ in planned):
+        if any(key == "ENGINE" and value != old_engine for key, value in planned):
             _, _, note = self.ctx.controller.request_restart()
             note += ("; which model this engine serves comes from models.conf: GET /api/v1/models "
                      "says what exists for it")
