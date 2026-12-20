@@ -54,7 +54,7 @@ if ! command -v tar >/dev/null 2>&1; then
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/cadger-install.XXXXXX")
-# shellcheck disable=SC2317  # run by the trap below
+# shellcheck disable=SC2317,SC2329  # run by the trap below
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
