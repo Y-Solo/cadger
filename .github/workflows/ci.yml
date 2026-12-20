@@ -28,7 +28,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          make lint
+          shellcheck --version | head -2
+          if ! make lint > /tmp/lint.out 2>&1; then
+            echo "::error title=lint-output::$(tr '\n' '|' < /tmp/lint.out | head -c 1800)"
+            cat /tmp/lint.out
+            exit 1
+          fi
       - name: The supervisor must assemble
         run: |
           make build
