@@ -173,9 +173,14 @@ jobs:
           LATEST_IMAGE: ${{ steps.release.outputs.latest_image }}
         run: |
           set -eu
-          docker push "${VERSION_IMAGE}"
-          docker tag "${VERSION_IMAGE}" "${LATEST_IMAGE}"
-          docker push "${LATEST_IMAGE}"
+          if docker image inspect "${VERSION_IMAGE}" >/dev/null 2>&1; then
+            docker push "${VERSION_IMAGE}"
+            docker tag "${VERSION_IMAGE}" "${LATEST_IMAGE}"
+            docker push "${LATEST_IMAGE}"
+          else
+            # Already in GHCR (nothing rebuilt this run): move the rolling tag remotely.
+            docker buildx imagetools create --tag "${LATEST_IMAGE}" "${VERSION_IMAGE}"
+          fi
           # The PC gaming pulls anonymously: prove the rolling tag is readable without credentials.
           repo_path="${ENGINE_IMAGE#ghcr.io/}"
           token=$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" |
