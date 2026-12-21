@@ -418,8 +418,9 @@ class RecoveryScriptTests(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="cadger-recovery-")
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.mod.STATE_DIR = self.root
-        self.mod.STATE_FILE = os.path.join(self.root, "cadger-update.json")
         self.mod.UPDATE_DIR = os.path.join(self.root, "update")
+        self.mod.STATE_FILE = os.path.join(self.mod.UPDATE_DIR, "state.json")
+        self.mod.PUBLIC_STATE_FILE = os.path.join(self.root, "cadger-update.json")
         self.mod.BACKUP_DIR = os.path.join(self.mod.UPDATE_DIR, "backup")
         os.makedirs(self.mod.BACKUP_DIR, exist_ok=True)
         self.target = os.path.join(self.root, "installed-admin")
@@ -434,11 +435,10 @@ class RecoveryScriptTests(unittest.TestCase):
         self.mod.run = lambda *a, **k: mock.Mock(returncode=0, stdout="", stderr="")
 
     def test_verify_pending_marks_a_healthy_update_verified(self):
-        selfupdate.write_state(Paths.from_env({"CADGER_STATE_DIR": self.root}),
-                               {"state": "pending", "attempt_version": "0.9.9",
-                                "downloaded_version": "0.9.9"})
+        with open(self.mod.STATE_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"state": "pending", "attempt_version": "0.9.9",
+                       "downloaded_version": "0.9.9"}, fh)
         self.mod.controller_api = lambda: {"version": "0.9.9"}
-        self.mod.STATE_FILE = os.path.join(self.root, "cadger-update.json")
         self.assertEqual(self.mod.verify_pending(), 0)
         with open(self.mod.STATE_FILE, encoding="utf-8") as fh:
             state = json.load(fh)
