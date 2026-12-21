@@ -302,6 +302,130 @@ class ProvisionTrackingTests(unittest.TestCase):
         self.assertEqual(record.call_args.args[2], "b" * 40)
 
 
+class SelftestTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="cadger-selftest-")
+        self.paths = Paths.from_env({"CADGER_ROOT": self.root})
+        os.makedirs(self.paths.engines_dir, exist_ok=True)
+        os.makedirs(self.paths.build_dir, exist_ok=True)
+        os.makedirs(os.path.join(self.paths.data_dir, ".cadger"), exist_ok=True)
+        self.built = update.built_path(self.paths, "e")
+        with open(self.built, "w", encoding="utf-8") as fh:
+            fh.write("ref=working@sha256:%s\ncommit=c\nimage=localhost/cadger-engine-e:latest\n"
+                     % ("1" * 64))
+        self.update_file = update.update_path(self.paths, "e")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def test_selftest_success_keeps_and_restores_the_working_engine_and_clears_the_warning(self):
+        with open(self.update_file, "w", encoding="utf-8") as fh:
+            fh.write('{"state": "verified", "checked_at": "2026-01-01T00:00:00Z"}\n')
+        original_update = update.read_state(self.update_file)
+        restored = []
+
+        def fake_trigger(paths, engine, state_path):
+            update.write_state(state_path, {"state": "pending", "attempt_ref": "drill"}, paths)
+
+        def fake_wait_serving(paths, **kwargs):
+            return {"phase": "serving"}
+
+        with mock.patch.object(update, "_build_drill_image") as build, \
+                mock.patch.object(update, "_trigger_restart_and_mark_pending",
+                                  side_effect=fake_trigger), \
+                mock.patch.object(update, "_wait_rolled_back",
+                                  return_value={"reason": "the new engine died during start",
+                                                "failed_ref": "drill-broken@sha256:" + "0" * 64}), \
+                mock.patch.object(update, "_wait_serving", side_effect=fake_wait_serving), \
+                mock.patch.object(update, "_restore_previous",
+                                  side_effect=lambda *a: restored.append(a)), \
+                mock.patch.object(update, "controller_state",
+                                  return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "_write_root",
+                                  side_effect=lambda path, text, paths: update.util.write_atomic(
+                                      path, text, mode=0o644)), \
+                mock.patch("ctrl.provision.ids", side_effect=KeyError("no account")):
+            result = update.run_selftest(self.paths, "e", visible=0, sleep=lambda _s: None)
+        self.assertTrue(result["ok"])
+        self.assertIn("died", result["reason"])
+        build.assert_called_once()
+        self.assertEqual(restored, [])                    # rollback itself restored the image
+        self.assertEqual(update.read_state(self.update_file), original_update)  # warning cleared
+        status = update.selftest_status(self.paths.engines_dir, "e")
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["failed_ref"], "drill-broken@sha256:" + "0" * 64)
+        with open(self.built, encoding="utf-8") as fh:
+            self.assertIn("working@sha256:", fh.read())
+
+    def test_selftest_failure_restores_image_built_and_update_state_then_reports(self):
+        restored = []
+        with mock.patch.object(update, "_build_drill_image", side_effect=update.UpdateError("boom")), \
+                mock.patch.object(update, "_restore_previous",
+                                  side_effect=lambda *a: restored.append(a)), \
+                mock.patch.object(update, "controller_state",
+                                  return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch("ctrl.provision.ids", side_effect=KeyError("no account")):
+            with self.assertRaises(update.UpdateError) as ctx:
+                update.run_selftest(self.paths, "e", visible=0, sleep=lambda _s: None)
+        self.assertIn("boom", str(ctx.exception))
+        self.assertEqual(len(restored), 1)
+        status = update.selftest_status(self.paths.engines_dir, "e")
+        self.assertFalse(status["ok"])
+        self.assertIn("boom", status["error"])
+        self.assertFalse(os.path.exists(self.update_file))
+
+    def test_selftest_refuses_when_the_engine_is_not_serving(self):
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "human", "boot_id": "boot-1"}):
+            with self.assertRaises(update.UpdateError) as ctx:
+                update.run_selftest(self.paths, "e", visible=0, sleep=lambda _s: None)
+        self.assertIn("serving", str(ctx.exception))
+        self.assertFalse(os.path.exists(update.selftest_path(self.paths, "e")))
+
+
+class SelftestApiTests(unittest.TestCase):
+    def setUp(self):
+        from tests.support import Harness
+        self.h = Harness(ready=True)
+        self.h.write("settings.conf", "IDLE_TIMEOUT=0\nENGINE=polystrata\n")
+        self.h.tick()
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        self.h.start_server()
+        self.addCleanup(self.h.close)
+
+    def test_route_needs_an_explicit_confirmation(self):
+        status, doc, _ = self.h.request("POST", "/api/v1/engine/update-selftest", body={})
+        self.assertEqual(status, 400)
+        self.assertEqual(doc["error"]["code"], "bad_request")
+        status, doc, _ = self.h.request("POST", "/api/v1/engine/update-selftest",
+                                        body={"confirm": "nope"})
+        self.assertEqual(status, 400)
+        self.assertNotIn(("start", update.SELFTEST_UNIT), self.h.host.calls)
+
+    def test_route_starts_the_root_selftest_unit_while_serving(self):
+        status, doc, _ = self.h.request("POST", "/api/v1/engine/update-selftest",
+                                        body={"confirm": "rollback-drill"})
+        self.assertEqual(status, 202)
+        self.assertTrue(doc["started"])
+        self.assertEqual(doc["unit"], update.SELFTEST_UNIT)
+        self.assertIn(("start", update.SELFTEST_UNIT), self.h.host.calls)
+
+    def test_route_refuses_when_not_serving_or_unit_missing(self):
+        self.h.host.units_loaded = False
+        self.h.host.loaded = {"cadger-engine-polystrata.service"}
+        status, doc, _ = self.h.request("POST", "/api/v1/engine/update-selftest",
+                                        body={"confirm": "rollback-drill"})
+        self.assertEqual(status, 503)
+        self.assertEqual(doc["error"]["code"], "not_installed")
+        self.h.host.units_loaded = True
+        self.h.host.start_result = False
+        self.h.set_human(True)
+        self.h.tick()
+        status, doc, _ = self.h.request("POST", "/api/v1/engine/update-selftest",
+                                        body={"confirm": "rollback-drill"})
+        self.assertEqual(status, 409)
+        self.assertEqual(doc["error"]["code"], "not_serving")
+
+
 class UpdateValidationTests(unittest.TestCase):
     def test_polystrata_follows_the_prebuilt_image_and_refreshes_its_checkout_per_commit(self):
         from ctrl import engine

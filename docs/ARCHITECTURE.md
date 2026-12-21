@@ -192,6 +192,7 @@ Routes and payloads are documented in [AGENT.md](AGENT.md). Design rules:
 | `…/models.conf`, `known.list`, `engine.env` | cadger 0640 | model, history, extra env |
 | `…/engines/<name>.conf` (+ `.built`, `.built.previous`) | cadger 0640 | engine descriptors and build records |
 | `…/engines/<name>.update` | root:cadger 0640 | automatic engine update status / rollback record |
+| `…/engines/<name>.selftest` | root:cadger 0640 | last rollback self-test result |
 | `…/data/` (`gguf/`, `.cadger/`, engine state) | cadger 0750 | model store and supervisor records |
 | `…/run/<name>.env` | cadger 0600 | quadlet `EnvironmentFile` |
 | `…/state.json` | cadger 0640 | boot latch |
@@ -203,6 +204,7 @@ Routes and payloads are documented in [AGENT.md](AGENT.md). Design rules:
 | `/etc/systemd/system/cadger-controller.service` | root 0644 | controller unit (enabled) |
 | `/etc/systemd/system/cadger-engine-update.{service,timer}` | root 0644 | automatic engine update pass (timer enabled) |
 | `/etc/systemd/system/cadger-engine-update-now.service` | root 0644 | pre-poweroff update hook (oneshot, controller-started) |
+| `/etc/systemd/system/cadger-engine-selftest.service` | root 0644 | rollback self-test (oneshot, on demand via API/CLI) |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | root 0644 | engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | root 0644 | the one privilege grant |
 | `/usr/local/lib/cadger/` | root 0644/0755 | Python package `ctrl/` + assets |

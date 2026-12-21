@@ -131,6 +131,8 @@ class InstallHelpersTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "assets", "version")))
             self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "assets", "systemd",
                                                         "cadger-engine.container.in")))
+            self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "assets", "systemd",
+                                                        "cadger-engine-selftest.service.in")))
             self.assertTrue(os.path.isfile(paths.cadger_bin))
             self.assertFalse(os.path.exists(paths.lib_dir + ".new"))
         finally:

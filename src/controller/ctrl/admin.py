@@ -222,6 +222,17 @@ def root_checks(paths):
             checks.append(_check("engine_update:%s" % name, "info",
                                  "new image applied (%s), waiting for verification on the next "
                                  "engine start" % upd.get("attempt_ref", "?")))
+        tested = update.selftest_status(paths.engines_dir, name)
+        if tested:
+            if tested.get("ok"):
+                checks.append(_check("engine_selftest:%s" % name, "ok",
+                                     "rollback self-test passed at %s (%s)"
+                                     % (tested.get("at", "?"), tested.get("reason", ""))))
+            else:
+                checks.append(_check("engine_selftest:%s" % name, "warn",
+                                     "rollback self-test FAILED: %s" % tested.get("error", "?"),
+                                     "the working image was restored; inspect the journal of "
+                                     "cadger-engine-selftest.service"))
     # polkit: always required (engine start/stop + sleep inhibitor; power-off unless disabled)
     if os.path.isfile(paths.polkit_file):
         if _polkit_ok(paths.polkit_file):
@@ -431,8 +442,18 @@ def _active_engine(paths):
     return (settings.get("ENGINE") or "polystrata").strip()
 
 
-def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False):
+def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False, drill=False):
     name = _active_engine(paths)
+    if drill:
+        try:
+            result = update.run_selftest(paths, name)
+        except update.UpdateError as exc:
+            fail("engine %s: rollback self-test FAILED: %s" % (name, exc))
+            return 1
+        ok("engine %s: rollback self-test passed (%s)" % (name, result.get("reason", "")))
+        info("the rolled_back warning was visible for %ds and then cleared automatically"
+             % update.SELFTEST_WARNING_SECS)
+        return 0
     if rollback_now:
         state_path = update.update_path(paths, name)
         state = update.read_state(state_path)
@@ -497,7 +518,8 @@ def cmd_uninstall(paths, keep_data=False):
     util.run(["systemctl", "stop", SERVICE], capture=True, quiet=True)
     util.run(["systemctl", "disable", SERVICE], capture=True, quiet=True)
     util.run(["systemctl", "disable", "--now", "cadger-engine-update.timer"], capture=True, quiet=True)
-    for unit in (paths.update_unit, paths.update_now_unit, paths.update_timer):
+    for unit in (paths.update_unit, paths.update_now_unit, paths.update_timer,
+                 paths.selftest_unit):
         util.run(["systemctl", "stop", os.path.basename(unit)], capture=True, quiet=True)
 
     step("2/5 model store")
@@ -532,7 +554,7 @@ def cmd_uninstall(paths, keep_data=False):
     if os.path.isdir(paths.build_dir):
         util.rm(paths.build_dir)
     for path in (paths.controller_unit, paths.update_unit, paths.update_now_unit,
-                 paths.update_timer, paths.polkit_file, paths.cadger_bin,
+                 paths.update_timer, paths.selftest_unit, paths.polkit_file, paths.cadger_bin,
                  paths.admin_bin, paths.uninstall_bin):
         if os.path.exists(path):
             util.rm(path)
@@ -587,6 +609,8 @@ def build_parser():
                        help="apply an already downloaded update now (controller hook)")
     p_upd.add_argument("--rollback", action="store_true",
                        help="restore the previous engine image now")
+    p_upd.add_argument("--drill", action="store_true",
+                       help="run the automatic-rollback self-test on the serving engine")
     p_add = eng_sub.add_parser("add", help="build/pull the engine image and write its quadlet")
     p_add.add_argument("name")
     p_add.add_argument("--ref", default="", help="source ref for a source-only engine")
@@ -628,7 +652,7 @@ def main(argv=None):
             return cmd_engine_list(paths)
         if args.engine_cmd == "update":
             return cmd_engine_update(paths, check=args.check, at_poweroff=args.at_poweroff,
-                                     rollback_now=args.rollback)
+                                     rollback_now=args.rollback, drill=args.drill)
         parser.parse_args(["engine", "--help"])
         return 2
     if args.cmd == "restart":

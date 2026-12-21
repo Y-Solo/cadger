@@ -43,6 +43,8 @@ class Paths:
             root, "/etc/systemd/system/cadger-engine-update-now.service")
         self.update_timer = env.get("CADGER_UPDATE_TIMER_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-engine-update.timer")
+        self.selftest_unit = env.get("CADGER_SELFTEST_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-engine-selftest.service")
         self.quadlet_dir = _rooted(root, "/etc/containers/systemd")
         self.polkit_file = env.get("CADGER_POLKIT_FILE") or _rooted(
             root, "/etc/polkit-1/rules.d/50-cadger.rules")

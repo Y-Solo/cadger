@@ -54,6 +54,8 @@ class AdminTests(unittest.TestCase):
         self.assertEqual((args.engine_cmd, args.check, args.at_poweroff), ("update", False, True))
         args = parser.parse_args(["engine", "update", "--rollback"])
         self.assertTrue(args.rollback)
+        args = parser.parse_args(["engine", "update", "--drill"])
+        self.assertEqual((args.engine_cmd, args.drill), ("update", True))
         self.assertEqual(parser.parse_args(["uninstall"]).cmd, "uninstall")
 
     def test_paths_with_root_and_overrides(self):

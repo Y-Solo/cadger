@@ -62,7 +62,17 @@ not retried, and reports `state: rolled_back` / `reason` in `/api/v1/state`
 (`engine_update`), `/api/v1/doctor` (warning check), the Hermes pane banner and
 `sudo cadger-admin engine update --rollback` (manual rollback) / `--check`
 (immediate registry check). A pre-apply smoke-test failure is reported the same
-way as `state: failed`. The GitHub workflow validates `REQUIRED_FLAGS` and only
+way as `state: failed`.
+
+**Rollback self-test:** `sudo cadger-admin engine update --drill` (or, while the
+engine serves, `POST /api/v1/engine/update-selftest {"confirm": "rollback-drill"}`
+which starts the root oneshot `cadger-engine-selftest.service`) builds a broken
+wrapper image from the local working image in about a second (no engine
+compilation), swaps it in as a pending update, restarts the engine and waits for
+the real update timer to roll back automatically. The `rolled_back` warning
+stays visible for 30 s (state, doctor, Hermes pane), then the previous update
+state is restored automatically. The result is kept in `<name>.selftest` and
+exposed as `engine_selftest` in `/api/v1/state` and `cadger doctor`. The GitHub workflow validates `REQUIRED_FLAGS` and only
 moves `latest` when that passes; a failed build/validation opens a GitHub issue
 mentioning the maintainer and leaves `latest` untouched.
 

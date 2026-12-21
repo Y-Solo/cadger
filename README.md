@@ -262,7 +262,7 @@ Root helper (not on `PATH`):
 sudo cadger-admin token-rotate | token-show
 sudo cadger-admin engine validate <file|name>
 sudo cadger-admin engine add <name> [--ref REF] [--image REF]
-sudo cadger-admin engine update [--check] [--at-poweroff] [--rollback]
+sudo cadger-admin engine update [--check] [--at-poweroff] [--rollback] [--drill]
 sudo cadger-admin engine list
 sudo cadger-admin doctor [--fix]
 sudo cadger-admin restart

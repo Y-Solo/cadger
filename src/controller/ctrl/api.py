@@ -17,7 +17,7 @@ import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import engine
+from . import engine, update
 from . import proxy
 from .models import kv_error, set_key, valid_context, valid_file_name, valid_name, valid_vision
 
@@ -54,6 +54,7 @@ _ROUTES = {
     "/api/v1/engine/env":        {"GET": "_engine_env", "PUT": "_set_engine_env"},
     "/api/v1/engine/flags":      {"GET": "_engine_flags", "PUT": "_set_engine_flags"},
     "/api/v1/engine/bench":      {"POST": "_bench"},
+    "/api/v1/engine/update-selftest": {"POST": "_selftest"},
     "/api/v1/engine/logs":       {"GET": "_engine_logs"},
     "/api/v1/models":            {"GET": "_models"},
     "/api/v1/model":             {"POST": "_select_model"},
@@ -754,6 +755,36 @@ class Handler(BaseHTTPRequestHandler):
             self._error(409, code, message)
             return
         self._json(200, dict({"ok": True, "message": message}, **self._snapshot()))
+
+    def _selftest(self):
+        """Start the root oneshot unit that proves the automatic rollback on the real engine."""
+        data = self._body_object()
+        if data is None:
+            return
+        if data.get("confirm") != "rollback-drill":
+            self._error(400, "bad_request",
+                        'confirm must be "rollback-drill" to start the rollback self-test')
+            return
+        if self.ctx.phase() != "serving":
+            self._error(409, "not_serving",
+                        "the rollback self-test needs the engine serving (phase: %s)"
+                        % self.ctx.phase())
+            return
+        host = self.ctx.controller.host
+        if not host.unit_loaded(update.SELFTEST_UNIT):
+            self._error(503, "not_installed",
+                        "%s is not installed; re-run the cadger installer" % update.SELFTEST_UNIT)
+            return
+        if host.unit_active(update.SELFTEST_UNIT):
+            self._error(409, "busy", "a rollback self-test is already running")
+            return
+        if not host.start_unit(update.SELFTEST_UNIT):
+            self._error(500, "start_failed", "cannot start %s" % update.SELFTEST_UNIT)
+            return
+        self.ctx.idle.touch()
+        self._json(202, {"ok": True, "started": True, "unit": update.SELFTEST_UNIT,
+                         "note": "rollback self-test started; watch engine_update (pending -> "
+                                 "rolled_back) for ~30s, then the warning clears automatically"})
 
     def _host(self):
         self._json(200, {"object": "host", **engine.host_facts(self.ctx.config)})

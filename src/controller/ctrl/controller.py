@@ -134,6 +134,7 @@ class Controller:
                 "inflight": ctx.idle.inflight(),
                 "benchmark": self._bench_summary(),
                 "engine_update": update.public_status(cfg.engines_dir, ctx.engine()),
+                "engine_selftest": update.selftest_status(cfg.engines_dir, ctx.engine()),
                 "poweroff_enabled": bool(self.power.enabled),
                 "proxy_port": ctx.proxy_port(),
                 "capabilities": {"openai_proxy": "/v1",

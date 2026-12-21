@@ -105,6 +105,8 @@ The whole picture:
   "benchmark": null,
   "engine_update": {"state": "verified", "attempt_ref": "ghcr.io/…@sha256:…",
                     "current_ref": "ghcr.io/…@sha256:…", "verified_at": "…"},
+  "engine_selftest": {"ok": true, "at": "…", "engine": "polystrata",
+                      "reason": "the new engine died during start; previous image restored"},
   "poweroff_enabled": true,
   "proxy_port": 8081,
   "capabilities": {"openai_proxy": "/v1", "events": "/api/v1/events",
@@ -113,6 +115,14 @@ The whole picture:
   "updated_at": "2026-…Z"
 }
 ```
+
+### `POST /api/v1/engine/update-selftest`
+Starts the rollback self-test (root oneshot `cadger-engine-selftest.service`)
+while the engine is serving. Body: `{"confirm": "rollback-drill"}`. Returns
+`202` with `{"started": true, "unit": …}`; `400 bad_request` without the exact
+confirmation, `409 not_serving` / `busy`, `503 not_installed`. The drill shows
+`engine_update.state = rolled_back` for about 30 s, then clears the warning and
+records the result in `engine_selftest`.
 
 ### `GET /api/v1/events` (SSE)
 Server-Sent Events. Sends an initial snapshot and then every state transition:

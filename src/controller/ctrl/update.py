@@ -32,6 +32,8 @@ from .layout import INSTALLED_ASSETS
 CHECK_INTERVAL = 3600.0
 VERIFY_TIMEOUT = 180.0
 APPLY_PHASES = ("human", "off", "powering_off")
+SELFTEST_UNIT = "cadger-engine-selftest.service"
+SELFTEST_WARNING_SECS = 30.0
 
 
 class UpdateError(RuntimeError):
@@ -183,8 +185,8 @@ def _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot):
     write_state(state_path, state, paths)
 
 
-def rollback(paths, engine, state, state_path, now, reason):
-    """Put the previous image and built record back, quarantine the failed digest."""
+def _restore_previous(paths, engine):
+    """Put the previous wrapper image and built record back and stop the engine unit."""
     previous_built = built_previous_path(paths, engine)
     if os.path.isfile(previous_built):
         _write_root(built_path(paths, engine), util.read_text(previous_built), paths)
@@ -195,6 +197,11 @@ def rollback(paths, engine, state, state_path, now, reason):
     # Stop a broken container so the controller retries with the restored image.
     util.run(["systemctl", "stop", "--no-block", "cadger-engine-%s.service" % engine],
              capture=True, quiet=True)
+
+
+def rollback(paths, engine, state, state_path, now, reason):
+    """Put the previous image and built record back, quarantine the failed digest."""
+    _restore_previous(paths, engine)
     attempt = state.get("attempt_ref", "")
     state.update({
         "state": "rolled_back", "failed_ref": attempt, "rejected_ref": attempt,
@@ -331,3 +338,184 @@ def public_status(engines_dir, engine):
     if built.get("ref"):
         out["current_ref"] = built["ref"]
     return out
+
+
+# --- rollback self-test ---------------------------------------------------------
+def selftest_path(paths, engine):
+    return os.path.join(paths.engines_dir, "%s.selftest" % engine)
+
+
+def selftest_status(engines_dir, engine):
+    """Last rollback self-test result (written by `cadger-admin engine update --drill`)."""
+    path = os.path.join(engines_dir, "%s.selftest" % engine)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_DRILL_SUPERVISOR = """#!/bin/sh
+# cadger rollback self-test: pretend the new engine died during start.
+mkdir -p "${CADGER_STORE:-/data}/.cadger" 2>/dev/null || true
+now=$(date +%s%N 2>/dev/null || date +%s)
+printf 'result=died\\ntime=%s\\npid=1\\nrc=1\\n' "${now}" > "${CADGER_STORE:-/data}/.cadger/last-start" 2>/dev/null || true
+echo "cadger rollback self-test: simulated engine death" >&2
+exit 1
+"""
+
+
+def _api_post(paths, path, body=None, timeout=10.0):
+    url = "http://127.0.0.1:%d%s" % (paths.proxy_port, path)
+    data = json.dumps(body if body is not None else {}).encode("utf-8")
+    request = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            raw = resp.read()
+            return getattr(resp, "status", 200), json.loads(raw.decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, {}
+    except Exception as exc:  # noqa: BLE001 - controller unreachable
+        raise UpdateError("cannot reach the controller API: %s" % exc) from exc
+
+
+def _build_drill_image(paths, engine):
+    """Build a one-second broken wrapper image from the current working image."""
+    image = "localhost/cadger-engine-%s:latest" % engine
+    previous = image + ".previous"
+    stage = os.path.join(paths.build_dir, "selftest")
+    util.rm(stage)
+    os.makedirs(stage, mode=0o700, exist_ok=True)
+    with open(os.path.join(stage, "supervise.sh"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(_DRILL_SUPERVISOR)
+    os.chmod(os.path.join(stage, "supervise.sh"), 0o755)
+    with open(os.path.join(stage, "Containerfile"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("FROM %s\nCOPY supervise.sh /opt/cadger/supervise.sh\n"
+                 "RUN chmod 0755 /opt/cadger/supervise.sh\n"
+                 "ENTRYPOINT [\"/opt/cadger/supervise.sh\"]\n" % previous)
+    tag = util.run(["podman", "tag", image, previous], capture=True, quiet=True, timeout=60)
+    if tag.returncode != 0:
+        raise UpdateError("cannot keep the current image as :latest.previous: %s" % _tail(tag))
+    build = util.run(["podman", "build", "-q", "-t", image, stage], capture=True, timeout=180)
+    if build.returncode != 0:
+        raise UpdateError("cannot build the broken self-test image: %s" % _tail(build))
+
+
+def _trigger_restart_and_mark_pending(paths, engine, state_path):
+    state = controller_state(paths) or {}
+    if state.get("phase") != "serving":
+        raise UpdateError("the PC gaming must be serving before the self-test (phase: %s)"
+                          % (state.get("phase") or "unknown"))
+    boot = str(state.get("boot_id") or "")
+    status, _payload = _api_post(paths, "/api/v1/restart", {})
+    if status != 200:
+        raise UpdateError("the controller refused the restart (HTTP %s)" % status)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        current = controller_state(paths) or {}
+        if current.get("phase") not in (None, "", "serving"):
+            break
+        time.sleep(0.2)
+    else:
+        raise UpdateError("the controller did not leave serving after the restart")
+    pending = {
+        "state": "pending", "attempt_ref": "drill-broken@sha256:" + "0" * 64,
+        "applied_at": _now_iso(), "applied_boot": boot, "seen_boot": "", "seen_at": "",
+        "verified_at": "", "failed_at": "", "failed_ref": "", "reason": "",
+        "rejected_ref": "", "last_error": "", "checked_at": _now_iso(),
+        "available_ref": "", "pulled_ref": "",
+    }
+    write_state(state_path, pending, paths)
+
+
+def _wait_rolled_back(state_path, timeout=180.0, sleep=time.sleep):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = read_state(state_path)
+        if state.get("state") == "rolled_back":
+            return state
+        sleep(1.0)
+    raise UpdateError("automatic rollback was not observed within %ds" % timeout)
+
+
+def _wait_serving(paths, timeout=120.0, sleep=time.sleep):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = controller_state(paths) or {}
+        if state.get("phase") == "serving":
+            return state
+        sleep(1.0)
+    raise UpdateError("the engine did not serve again within %ds after rollback" % timeout)
+
+
+def _restore_update_file(paths, engine, original):
+    path = update_path(paths, engine)
+    if original is None:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    _write_root(path, original, paths)
+
+
+def run_selftest(paths, engine, visible=SELFTEST_WARNING_SECS, sleep=time.sleep):
+    """End-to-end rollback drill on the real unit, without compiling anything.
+
+    Builds a broken wrapper image from the local working image, swaps it in as a
+    pending update, restarts the engine and waits for the real update timer to
+    roll back. The rolled_back warning stays visible for `visible` seconds, then
+    the previous update state is restored and the result is saved to
+    `<engine>.selftest` (shown by /api/v1/state and `cadger-admin doctor`).
+    """
+    if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
+        raise UpdateError("the rollback self-test must run as root (sudo)")
+    built_file = built_path(paths, engine)
+    if not os.path.isfile(built_file):
+        raise UpdateError("no working engine image recorded in %s" % built_file)
+    state = controller_state(paths) or {}
+    if state.get("phase") != "serving":
+        raise UpdateError("the PC gaming must be serving before the self-test (phase: %s)"
+                          % (state.get("phase") or "unknown"))
+    original_built = util.read_text(built_file)
+    update_file = update_path(paths, engine)
+    original_update = util.read_text(update_file) if os.path.isfile(update_file) else None
+    result = {"ok": False, "at": _now_iso(), "engine": engine}
+    error = None
+    try:
+        _write_root(built_previous_path(paths, engine), original_built, paths)
+        _build_drill_image(paths, engine)
+        _trigger_restart_and_mark_pending(paths, engine, update_file)
+        info = _wait_rolled_back(update_file, sleep=sleep)
+        _wait_serving(paths, sleep=sleep)
+        result.update({"reason": info.get("reason", ""), "failed_ref": info.get("failed_ref", "")})
+        if visible > 0:
+            sleep(visible)
+    except Exception as exc:  # noqa: BLE001 - always restore the working image
+        error = str(exc)
+    finally:
+        cleanup_errors = []
+        if error is not None:
+            try:
+                _restore_previous(paths, engine)
+            except Exception as exc:  # noqa: BLE001
+                cleanup_errors.append("restore image: %s" % exc)
+        try:
+            _write_root(built_file, original_built, paths)
+        except Exception as exc:  # noqa: BLE001
+            cleanup_errors.append("restore built record: %s" % exc)
+        try:
+            _restore_update_file(paths, engine, original_update)
+        except Exception as exc:  # noqa: BLE001
+            cleanup_errors.append("restore update state: %s" % exc)
+        util.rm(os.path.join(paths.build_dir, "selftest"))
+        if cleanup_errors:
+            error = ((error + "; ") if error else "") + "cleanup failed: " + "; ".join(cleanup_errors)
+    result["ok"] = error is None
+    if error:
+        result["error"] = error
+    _write_root(selftest_path(paths, engine),
+                json.dumps(result, sort_keys=True, indent=2) + "\n", paths)
+    if error:
+        raise UpdateError(error)
+    return result

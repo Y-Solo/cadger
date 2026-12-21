@@ -1,0 +1,20 @@
+# =============================================================================
+# systemd/cadger-engine-selftest.service.in - rollback self-test (oneshot).
+#
+# Not enabled: started on demand by the controller when the token-protected
+# POST /api/v1/engine/update-selftest {"confirm": "rollback-drill"} route is
+# called (or by `sudo cadger-admin engine update --drill`). It builds a broken
+# wrapper image from the current local image in a second, swaps it in as a
+# pending update, waits for the real update timer to roll back automatically,
+# keeps the warning visible for 30 s, then clears it. No engine compilation.
+# =============================================================================
+[Unit]
+Description=cadger engine rollback self-test
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=/usr/local/libexec/cadger-admin engine update --drill
+TimeoutStartSec=300
