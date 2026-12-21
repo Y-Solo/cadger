@@ -144,7 +144,7 @@ jobs:
         run: |
           set -eu
           rm -rf validate && mkdir -p validate
-          docker run --rm --entrypoint sh -e HOME=/data -v "${PWD}/validate:/data" "${VERSION_IMAGE}" -c '
+          docker run --rm --entrypoint sh -e HOME=/data -e COMMIT="${COMMIT}" -v "${PWD}/validate:/data" "${VERSION_IMAGE}" -c '
             set -eu
             /opt/strata/terminal/bin/strata --version
             python3 --version
