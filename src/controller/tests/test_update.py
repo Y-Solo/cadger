@@ -291,6 +291,31 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(update.tick(self.paths, "e", now=1020,
                                          force_check=True)["event"], "up_to_date")
 
+    def test_a_candidate_outside_the_descriptor_repository_is_refused(self):
+        foreign = "ghcr.io/evil/engine@sha256:" + "4" * 64
+        with mock.patch.object(update, "latest_candidate",
+                               return_value={"ref": foreign, "commit": "x"}):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "check_failed")
+        self.assertIn("outside the descriptor", result["error"])
+        self.assertEqual(self._built_ref(), OLD)
+
+    def test_missing_previous_image_is_reported_as_a_failed_rollback(self):
+        with mock.patch.object(provision, "image_exists", return_value=False):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+            self.assertEqual(result["event"], "applied")
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "starting", "boot_id": "boot-2"}), \
+                mock.patch.object(provision, "image_exists", return_value=False):
+            update.tick(self.paths, "e", now=1010)
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "idle", "boot_id": "boot-2"}), \
+                mock.patch.object(provision, "image_exists", return_value=False):
+            result = update.tick(self.paths, "e", now=1020)
+        self.assertEqual(result["event"], "rollback_failed")
+        self.assertEqual(self._state()["state"], "failed")
+        self.assertIn("rollback failed", self._state()["reason"])
+
     def test_automatic_engine_updates_are_off_by_default(self):
         with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
             fh.write("")          # no switch = disabled
@@ -455,6 +480,12 @@ class SelftestApiTests(unittest.TestCase):
         self.assertEqual(self.h.phase, "serving")
         self.h.start_server()
         self.addCleanup(self.h.close)
+
+    def test_mutating_requests_must_be_json_to_block_cross_site_forms(self):
+        status, doc, _ = self.h.request("POST", "/api/v1/wake", body={},
+                                        headers={"Content-Type": "text/plain"})
+        self.assertEqual(status, 415)
+        self.assertEqual(doc["error"]["code"], "unsupported_media_type")
 
     def test_route_needs_an_explicit_confirmation(self):
         status, doc, _ = self.h.request("POST", "/api/v1/engine/update-selftest", body={})

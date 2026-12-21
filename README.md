@@ -246,7 +246,7 @@ sudo cadger-admin token-rotate     # new token, printed once
 | `/etc/cadger/api-token` | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | the controller unit (enabled) |
 | `/etc/systemd/system/cadger-engine-update.{service,timer}`, `cadger-engine-update-now.service` | opt-in engine image update pass, timer, and pre-poweroff hook |
-| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service` | opt-in cadger self-update pass, timer, and pre-poweroff hook |
+| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service`, `cadger-update-rollback.service` | opt-in cadger self-update pass, timer, pre-poweroff hook and OnFailure rollback |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | the engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
 | `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin` | Python package, CLI, root-only helper |

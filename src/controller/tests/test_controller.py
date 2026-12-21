@@ -168,6 +168,22 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.assertEqual(self.h.phase, "powering_off")
         self.assertEqual(self.h.power.performs, 1)
 
+    def test_a_deferred_cadger_update_from_this_boot_never_holds_the_poweroff(self):
+        import json
+        import os
+        self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")
+        self.h.set_ready(True)
+        self.h.tick()
+        self.h.tick()
+        path = os.path.join(self.h.dir, "cadger-update.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"state": "pending", "attempt_version": "9.9.9", "deferred": True,
+                       "applied_host_boot": self.h.host.boot_id()}, fh)
+        self.h.ctx.idle._last = time.monotonic() - 1000
+        self.h.tick()
+        self.assertEqual(self.h.phase, "powering_off")
+        self.assertEqual(self.h.power.performs, 1)
+
     def test_poweroff_is_held_while_a_cadger_update_is_waiting_for_verification(self):
         import json
         import os

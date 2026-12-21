@@ -836,6 +836,16 @@ class Handler(BaseHTTPRequestHandler):
                         details={"realm": "cadger"},
                         headers={"WWW-Authenticate": "Bearer"})
             return
+        # CSRF guard for the trusted-loopback model: browsers cannot send
+        # application/json cross-origin without a CORS preflight (which this
+        # server refuses), so HTML forms / simple fetch cannot drive the API.
+        if method in ("POST", "PUT", "PATCH"):
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self.close_connection = True
+                self._error(415, "unsupported_media_type",
+                            "Content-Type must be application/json")
+                return
         routes = _ROUTES.get(key)
         if routes is not None:
             handler = routes.get(method)

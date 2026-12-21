@@ -114,6 +114,20 @@ def latest_candidate(desc):
             "min_cadger": meta.get("min_cadger", "")}
 
 
+def _candidate_allowed(desc, ref):
+    """A candidate digest must belong to the descriptor's own tracked repository."""
+    tag_ref = tracked_ref(desc)
+    if not tag_ref or not ref:
+        return False
+    base = tag_ref.split("@", 1)[0]
+    repo = base.rsplit(":", 1)[0] if ":" in base.rsplit("/", 1)[-1] else base
+    prefix = repo + "@sha256:"
+    if not ref.startswith(prefix):
+        return False
+    digest = ref[len(prefix):]
+    return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+
+
 def _rejected_active(state):
     """The quarantined digest, unless cadger itself changed since that rejection."""
     rejected = state.get("rejected_ref", "")
@@ -205,25 +219,37 @@ def _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot):
 
 
 def _restore_previous(paths, engine):
-    """Put the previous wrapper image and built record back and stop the engine unit."""
+    """Put the previous wrapper image and built record back and stop the engine unit.
+
+    Returns False when the previous image tag does not exist: restoring the built
+    record alone would leave the broken image active, so the caller reports a
+    failed rollback instead of claiming success.
+    """
+    image = "localhost/cadger-engine-%s:latest" % engine
+    previous_image = image + ".previous"
+    if not provision.image_exists(previous_image):
+        return False
+    tagged = util.run(["podman", "tag", previous_image, image], capture=True, quiet=True)
+    if tagged.returncode != 0:
+        return False
     previous_built = built_previous_path(paths, engine)
     if os.path.isfile(previous_built):
         _write_root(built_path(paths, engine), util.read_text(previous_built), paths)
-    image = "localhost/cadger-engine-%s:latest" % engine
-    previous_image = image + ".previous"
-    if provision.image_exists(previous_image):
-        util.run(["podman", "tag", previous_image, image], capture=True, quiet=True)
     # Stop a broken container so the controller retries with the restored image.
     util.run(["systemctl", "stop", "--no-block", "cadger-engine-%s.service" % engine],
              capture=True, quiet=True)
+    return True
 
 
 def rollback(paths, engine, state, state_path, now, reason):
     """Put the previous image and built record back, quarantine the failed digest."""
-    _restore_previous(paths, engine)
     attempt = state.get("attempt_ref", "")
+    restored = _restore_previous(paths, engine)
+    if not restored:
+        reason = "previous engine image is missing; automatic rollback failed: " + reason
     state.update({
-        "state": "rolled_back", "failed_ref": attempt, "rejected_ref": attempt,
+        "state": "rolled_back" if restored else "failed",
+        "failed_ref": attempt, "rejected_ref": attempt,
         "rejected_version": installed_version(),
         "failed_at": _now_iso(now), "reason": reason,
         "available_ref": "", "pulled_ref": "",
@@ -241,6 +267,11 @@ def _verify_pending(paths, engine, state, state_path, now, phase, boot):
     simply stays `booting`/`starting` until VERIFY_MAX_SECS (30 min safety net).
     """
     if phase == "serving":
+        same_boot = bool(state.get("applied_boot")) and boot == state.get("applied_boot")
+        if same_boot and not state.get("seen_starting"):
+            # The controller was already serving when pending was written (stale
+            # phase race): never accept that old container as proof of the new image.
+            return {"event": "waiting", "phase": phase}
         state.update({"state": "verified", "verified_at": _now_iso(now),
                       "available_ref": "", "pulled_ref": ""})
         write_state(state_path, state, paths)
@@ -264,7 +295,8 @@ def _verify_pending(paths, engine, state, state_path, now, phase, boot):
     if _last_start_died_since(paths, engine, state.get("applied_at", "")):
         rollback(paths, engine, state, state_path, now,
                  "the new engine died during start; previous image restored")
-        return {"event": "rolled_back", "reason": state["reason"]}
+        event = "rolled_back" if state.get("state") == "rolled_back" else "rollback_failed"
+        return {"event": event, "reason": state["reason"]}
     if phase == "starting":
         if not state.get("seen_starting"):
             state.update({"seen_starting": True, "starting_at": _now_iso(now)})
@@ -275,12 +307,14 @@ def _verify_pending(paths, engine, state, state_path, now, phase, boot):
             reason = ("the new engine did not become ready within %d min; previous image restored"
                       % int(VERIFY_MAX_SECS // 60))
             rollback(paths, engine, state, state_path, now, reason)
-            return {"event": "rolled_back", "reason": reason}
+            event = "rolled_back" if state.get("state") == "rolled_back" else "rollback_failed"
+            return {"event": event, "reason": reason}
         return {"event": "verifying"}
     if phase == "idle" and state.get("seen_starting"):
         reason = "the new engine failed to start; previous image restored"
         rollback(paths, engine, state, state_path, now, reason)
-        return {"event": "rolled_back", "reason": reason}
+        event = "rolled_back" if state.get("state") == "rolled_back" else "rollback_failed"
+        return {"event": event, "reason": reason}
     if changed:
         write_state(state_path, state, paths)
     return {"event": "waiting", "phase": phase}
@@ -304,9 +338,14 @@ def _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
         return {"event": "rejected", "error": str(exc)}
     state.update({"pulled_ref": ref, "last_error": ""})
     write_state(state_path, state, paths)
-    if phase in APPLY_PHASES:
+    # Re-read the phase right before applying: a slow pull/verify must never
+    # apply on a stale "human/off" snapshot if the engine is now serving.
+    fresh = controller_state(paths) or {}
+    fresh_phase = str(fresh.get("phase") or "")
+    fresh_boot = str(fresh.get("boot_id") or "")
+    if fresh_phase in APPLY_PHASES:
         try:
-            _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot)
+            _apply_now(desc, paths, engine, ref, commit, state, state_path, now, fresh_boot)
         except UpdateError as exc:
             state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": ""})
             write_state(state_path, state, paths)
@@ -348,7 +387,7 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
     current = built.get("ref", "")
     rejected = _rejected_active(state)
     candidate = state.get("available_ref", "")
-    if candidate == rejected:
+    if candidate == rejected or (candidate and not _candidate_allowed(desc, candidate)):
         candidate = ""
     if candidate and candidate != current:
         commit = state.get("available_commit", "")
@@ -382,6 +421,11 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
     ref = candidate_meta["ref"]
     commit = candidate_meta["commit"]
     min_cadger = candidate_meta.get("min_cadger", "")
+    if not _candidate_allowed(desc, ref):
+        state.update({"checked_at": _now_iso(now), "last_error":
+                      "registry returned an image outside the descriptor's repository: %s" % ref})
+        write_state(state_path, state, paths)
+        return {"event": "check_failed", "error": state["last_error"]}
     state.update({"checked_at": _now_iso(now), "available_ref": ref,
                   "available_commit": commit, "available_min_cadger": min_cadger})
     if state.get("rejected_ref") and rejected != state.get("rejected_ref"):
@@ -406,8 +450,8 @@ def public_status(engines_dir, engine):
         return {}
     out = {}
     for key in ("state", "reason", "attempt_ref", "failed_ref", "rejected_ref",
-                "available_ref", "pulled_ref", "applied_at", "verified_at",
-                "failed_at", "checked_at", "last_error"):
+                "rejected_version", "available_ref", "available_min_cadger", "pulled_ref",
+                "applied_at", "verified_at", "failed_at", "checked_at", "last_error"):
         if state.get(key):
             out[key] = state[key]
     built = util.read_kv(os.path.join(engines_dir, "%s.built" % engine))

@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Standalone cadger self-update recovery (stdlib only, no ctrl imports).
+
+This tiny root-owned script is installed at /usr/local/libexec/cadger-recovery
+OUTSIDE the Python package, so it still works when the newly installed cadger
+package itself cannot start or import. It is used by:
+  * cadger-update.service (ExecStartPre --verify-pending): verifies a pending
+    self-update on every timer pass and rolls back on real failure signals;
+  * cadger-update-rollback.service (OnFailure of the controller): immediately
+    rolls back a pending self-update when systemd marks the controller failed.
+
+Failure is decided from systemd state and the API, never from boot duration:
+unit failed/Result != success -> rollback; slow boot (activating/inactive) waits
+(30 min safety net); once active, the API must report the target version within
+ACTIVE_API_GRACE; otherwise the backup is restored, the controller restarted on
+the old version, and the target version quarantined.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+try:
+    import fcntl
+except ImportError:  # tests on Windows; the installed script runs on Linux
+    fcntl = None
+try:
+    import grp
+except ImportError:
+    grp = None
+
+ACTIVE_API_GRACE = 120.0
+BOOT_FALLBACK_TIMEOUT = 1800.0
+STATE_DIR = (os.environ.get("CADGER_STATE_DIR") or "/var/lib/cadger").rstrip("/")
+PROXY_PORT = int(os.environ.get("CADGER_PROXY_PORT") or "8081")
+UPDATE_DIR = (os.environ.get("CADGER_SELF_UPDATE_DIR") or "/var/lib/cadger-update").rstrip("/")
+STATE_FILE = os.path.join(UPDATE_DIR, "state.json")
+PUBLIC_STATE_FILE = os.path.join(STATE_DIR, "cadger-update.json")
+BACKUP_DIR = os.path.join(UPDATE_DIR, "backup")
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+GROUP = os.environ.get("CADGER_GROUP") or "cadger"
+
+
+def log(message):
+    sys.stderr.write("cadger-recovery: %s\n" % message)
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(value):
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def read_state():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_file(path, text, mode, gid):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cadger.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        if grp is not None and hasattr(os, "chown"):
+            try:
+                os.chown(tmp, 0, gid)
+            except (KeyError, OSError):
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_state(state):
+    text = json.dumps(state, sort_keys=True, indent=2) + "\n"
+    _write_file(STATE_FILE, text, 0o600, 0)
+    try:
+        gid = grp.getgrnam(GROUP).gr_gid if grp is not None else 0
+    except KeyError:
+        gid = 0
+    try:
+        _write_file(PUBLIC_STATE_FILE, text, 0o640, gid)
+    except OSError:
+        pass
+
+
+@contextmanager
+def exclusive():
+    os.makedirs(UPDATE_DIR, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(UPDATE_DIR, 0o700)
+        try:
+            os.chown(UPDATE_DIR, 0, 0)
+        except OSError:
+            pass
+    with open(os.path.join(UPDATE_DIR, ".lock"), "w", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def run(cmd, timeout=30):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log("command %s failed: %s" % (cmd[0], exc))
+        return None
+
+
+def controller_api():
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/api/v1/state" % PROXY_PORT, timeout=4) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return {}
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001 - controller restarting or broken
+        return {}
+
+
+def unit_status():
+    result = run(["systemctl", "show", "-p", "ActiveState", "-p", "Result",
+                  "-p", "NRestarts", "cadger-controller.service"])
+    if result is None or result.returncode != 0:
+        return {}
+    status = {}
+    for line in (result.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            status[key.strip()] = value.strip()
+    return status
+
+
+def host_boot_id():
+    try:
+        with open(BOOT_ID_FILE, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def cleanup_downloads():
+    try:
+        names = os.listdir(UPDATE_DIR)
+    except OSError:
+        return
+    for name in names:
+        if name in ("backup", ".lock", "state.json"):
+            continue
+        path = os.path.join(UPDATE_DIR, name)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def restore_installation():
+    manifest = os.path.join(BACKUP_DIR, "manifest.json")
+    with open(manifest, "r", encoding="utf-8") as fh:
+        entries = json.load(fh)
+    for entry in entries:
+        target = entry["path"]
+        expected_parent = entry.get("parent_real")
+        if expected_parent and os.path.realpath(os.path.dirname(target)) != expected_parent:
+            raise RuntimeError("refusing to restore through a symlinked directory: %s" % target)
+        if entry["kind"] is None:
+            base = os.path.basename(target)
+            if base.startswith("cadger-") and base.endswith((".service", ".timer")):
+                run(["systemctl", "disable", "--now", base])
+            if os.path.exists(target):
+                os.remove(target) if not os.path.isdir(target) else shutil.rmtree(target)
+            continue
+        if os.path.exists(target):
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target)
+            else:
+                os.remove(target)
+        if entry["kind"] == "dir":
+            shutil.copytree(entry["saved"], target, symlinks=True)
+        elif entry["kind"] == "file":
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            shutil.copy2(entry["saved"], target)
+    images_file = os.path.join(BACKUP_DIR, "images.txt")
+    if os.path.isfile(images_file):
+        with open(images_file, "r", encoding="utf-8") as fh:
+            for line in fh.read().splitlines():
+                parts = line.split()
+                if len(parts) != 2:
+                    continue
+                tagged = run(["podman", "tag", parts[1], parts[0]])
+                if tagged is None or tagged.returncode != 0:
+                    raise RuntimeError("cannot restore engine image tag %s" % parts[0])
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "reset-failed", "cadger-controller.service"])
+    run(["systemctl", "restart", "cadger-controller.service"])
+
+
+def rollback(state, reason):
+    with exclusive():
+        fresh = read_state()
+        if fresh.get("state") != "pending":
+            return fresh or state
+        target = fresh.get("attempt_version", "")
+        restored = True
+        try:
+            restore_installation()
+        except Exception as exc:  # noqa: BLE001
+            reason += "; restore failed: %s" % exc
+            restored = False
+        fresh.update({
+            "state": "rolled_back" if restored else "failed",
+            "failed_version": target, "rejected_version": target,
+            "failed_at": now_iso(), "reason": reason,
+            "downloaded_version": "", "tree": "",
+        })
+        write_state(fresh)
+        cleanup_downloads()
+        log("rolled back %s: %s" % (target, reason))
+        return fresh
+
+
+def verify_pending():
+    state = read_state()
+    if state.get("state") != "pending":
+        return 0
+    target = state.get("attempt_version", "")
+    api = controller_api()
+    if api.get("version") == target:
+        with exclusive():
+            fresh = read_state()
+            if fresh.get("state") == "pending":
+                fresh.update({
+                    "state": "verified", "verified_at": now_iso(),
+                    "failed_version": "", "reason": "",
+                    "downloaded_version": "", "available_version": "", "tree": "",
+                })
+                write_state(fresh)
+                cleanup_downloads()
+                log("verified cadger %s" % target)
+        return 0
+    boot = host_boot_id()
+    deferred = bool(state.get("deferred"))
+    if deferred and (not boot or boot == state.get("applied_host_boot")):
+        return 0
+    unit = unit_status()
+    active = unit.get("ActiveState", "")
+    result = unit.get("Result", "")
+    restarts = unit.get("NRestarts", "0")
+    if active == "failed" or (result and result != "success"):
+        rollback(state, "controller unit failed after cadger %s update (Result=%s, NRestarts=%s)"
+                 % (target, result or active, restarts))
+        return 0
+    now = time.time()
+    if active in ("active", "reloading"):
+        with exclusive():
+            fresh = read_state()
+            if fresh.get("state") != "pending":
+                return 0
+            if not fresh.get("active_since"):
+                fresh["active_since"] = now_iso()
+                write_state(fresh)
+                return 0
+            if now - parse_iso(fresh.get("active_since", "")) < ACTIVE_API_GRACE:
+                return 0
+        rollback(state, "controller is active but its API did not report cadger %s within %ds "
+                 "(observed: %s)" % (target, int(ACTIVE_API_GRACE),
+                                     api.get("version") or "unreachable"))
+        return 0
+    if deferred:
+        if state.get("seen_host_boot") != boot:
+            with exclusive():
+                fresh = read_state()
+                if fresh.get("state") == "pending":
+                    fresh.update({"seen_host_boot": boot, "seen_at": now_iso(),
+                                  "active_since": ""})
+                    write_state(fresh)
+            return 0
+        anchor = state.get("seen_at", "")
+    else:
+        anchor = state.get("applied_at", "")
+    if anchor and now - parse_iso(anchor) >= BOOT_FALLBACK_TIMEOUT:
+        rollback(state, "controller did not become active within %d min after cadger %s update"
+                 % (int(BOOT_FALLBACK_TIMEOUT // 60), target))
+    return 0
+
+
+def rollback_pending():
+    state = read_state()
+    if state.get("state") != "pending":
+        return 0
+    api = controller_api()
+    if api.get("version") == state.get("attempt_version"):
+        return verify_pending()
+    unit = unit_status()
+    rollback(state, "controller unit failed after cadger %s update (Result=%s, NRestarts=%s)"
+             % (state.get("attempt_version", "?"), unit.get("Result", "?"),
+                unit.get("NRestarts", "?")))
+    return 0
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] not in ("--verify-pending", "--rollback-pending"):
+        sys.stderr.write("usage: cadger-recovery --verify-pending | --rollback-pending\n")
+        return 2
+    try:
+        return verify_pending() if argv[1] == "--verify-pending" else rollback_pending()
+    except Exception as exc:  # noqa: BLE001 - never crash the systemd hook silently
+        log("recovery failed: %s" % exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

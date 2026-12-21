@@ -10,7 +10,8 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
 
-[*.{sh,container,in,conf}]     ; shell, Quadlets and descriptors: 4 spaces, never tabs
+# shell, Quadlets and descriptors: 4 spaces, never tabs
+[*.{sh,container,in,conf}]
 indent_style = space
 indent_size = 4
 
@@ -21,8 +22,9 @@ indent_size = 2
 indent_size = 4
 max_line_length = 100
 
+# make requires tabs in recipes
 [Makefile]
-indent_style = tab             ; make requires tabs, in recipes
+indent_style = tab
 
 [*.md]
 trim_trailing_whitespace = false

@@ -69,8 +69,14 @@ class Paths:
         self.self_update_rollback_unit = env.get("CADGER_SELF_UPDATE_ROLLBACK_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-update-rollback.service")
         self.boot_id_file = env.get("CADGER_BOOT_ID_FILE") or "/proc/sys/kernel/random/boot_id"
-        self.self_update_state = os.path.join(self.state_dir, "cadger-update.json")
-        self.self_update_dir = os.path.join(self.state_dir, "update")
+        # Root-only: self-update downloads/backups/state must never live in a
+        # directory owned by the service account (root never executes code or
+        # trusts paths from a service-writable directory).
+        self.self_update_dir = env.get("CADGER_SELF_UPDATE_DIR") or _rooted(
+            root, "/var/lib/cadger-update")
+        self.self_update_state = os.path.join(self.self_update_dir, "state.json")
+        # Read-only status copy for the controller API/doctor (sanitized JSON).
+        self.self_update_public = os.path.join(self.state_dir, "cadger-update.json")
         self.quadlet_dir = _rooted(root, "/etc/containers/systemd")
         self.polkit_file = env.get("CADGER_POLKIT_FILE") or _rooted(
             root, "/etc/polkit-1/rules.d/50-cadger.rules")
@@ -82,6 +88,7 @@ class Paths:
         self.lib_dir = _rooted(root, "/usr/local/lib/cadger")
         self.cadger_bin = os.path.join(self.bin_dir, "cadger")
         self.admin_bin = os.path.join(self.libexec_dir, "cadger-admin")
+        self.recovery_bin = os.path.join(self.libexec_dir, "cadger-recovery")
         self.uninstall_bin = os.path.join(self.libexec_dir, "cadger", "uninstall.sh")
         self.proxy_port = _int(env.get("CADGER_PROXY_PORT"), 8081)
         self.llm_port = _int(env.get("LLM_PORT"), 8080)

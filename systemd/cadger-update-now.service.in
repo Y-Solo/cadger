@@ -18,4 +18,4 @@ Type=oneshot
 EnvironmentFile=@@ENV_FILE@@
 ExecStart=/usr/local/libexec/cadger-admin self-update --at-poweroff
 Nice=19
-TimeoutStartSec=180
+TimeoutStartSec=120

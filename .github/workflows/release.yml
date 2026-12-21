@@ -19,6 +19,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Checks before publishing (same gates as CI)
+        run: make check lint test
+
       - name: Check the tag matches the version in the tree
         # The installer reports the version it installed, and 'cadger version'
         # prints it: a release whose tarball disagrees with its tag is a support

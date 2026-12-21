@@ -52,7 +52,8 @@ class ModelsTests(unittest.TestCase):
 
     def test_select_rewrites_in_canonical_order(self):
         self.m.select("file", "x.gguf", vision="yes", context=131072, kv="q8_0")
-        text = open(self.models_path, encoding="utf-8").read()
+        with open(self.models_path, encoding="utf-8") as fh:
+            text = fh.read()
         self.assertIn("REF=file:x.gguf", text)
         self.assertIn("FAMILY=file", text)
         self.assertIn("MODEL=x.gguf", text)
@@ -98,7 +99,8 @@ class ModelsTests(unittest.TestCase):
             fh.write("# c\nKEY=1\n# KEY=2\nKEY=3\nOTHER=x\n")
         models.set_key(path, "KEY", "9")
         models.set_key(path, "NEW", "v")
-        text = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
         self.assertIn("# c", text)
         self.assertIn("# KEY=2", text)
         self.assertEqual(text.count("\nKEY="), 1)

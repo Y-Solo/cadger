@@ -4,6 +4,7 @@ Renders the systemd/polkit/quadlet templates, resolves and builds an engine
 image (rootful podman, the quadlet runs it as the unprivileged cadger uid),
 generates the NVIDIA CDI specification and records the GPU facts.
 """
+import glob
 import hashlib
 import json
 import os
@@ -124,9 +125,31 @@ def env_file_text(paths, assets, backend="auto"):
     })
 
 
-def polkit_text(assets, paths):
+FIXED_POLKIT_UNITS = (
+    "cadger-engine-update-now.service",
+    "cadger-engine-selftest.service",
+    "cadger-update-now.service",
+)
+
+
+def installed_engine_names(paths):
+    names = []
+    for path in sorted(glob.glob(os.path.join(paths.engines_dir, "*.conf"))):
+        name = (util.read_kv(path).get("NAME") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def polkit_units(engine_names):
+    return sorted(set(FIXED_POLKIT_UNITS)
+                  | {"cadger-engine-%s.service" % name for name in engine_names})
+
+
+def polkit_text(assets, paths, engine_names=()):
     text = _read_asset(assets, "polkit/50-cadger.rules")
-    return render(text, {"CADGER_USER": paths.account})
+    return render(text, {"CADGER_USER": paths.account,
+                         "UNITS": json.dumps(polkit_units(engine_names))})
 
 
 def engine_quadlet_text(assets, desc, engine, paths, uid, gid):

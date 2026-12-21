@@ -15,6 +15,7 @@ log = logging.getLogger("ctrl.download")
 
 CHUNK = 256 * 1024
 TIMEOUT = 60
+MAX_BYTES = 256 * 1024 * 1024 * 1024   # hard cap for a fetch without a declared size
 
 
 class DownloadError(Exception):
@@ -107,6 +108,8 @@ def download(url, dest, sha256=None, size=None, progress=None, opener=None):
                 if sha256:
                     digest.update(block)
                 done += len(block)
+                if done > (size if size is not None else MAX_BYTES):
+                    raise DownloadError("download exceeds its size limit")
                 if progress is not None:
                     progress(done, total)
     except (OSError, urllib.error.URLError) as exc:

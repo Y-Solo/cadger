@@ -129,6 +129,27 @@ class SelfUpdateHelpersTests(unittest.TestCase):
             with self.assertRaises(selfupdate.SelfUpdateError):
                 selfupdate.download_release(self.paths, release)
 
+    def test_safe_extract_refuses_traversal_and_special_members(self):
+        dest = os.path.join(self.root, "extract")
+        os.makedirs(dest, exist_ok=True)
+        for name, kind in (("../evil", "file"), ("/abs", "file"), ("cadger/link", "symlink")):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                info = tarfile.TarInfo(name)
+                if kind == "file":
+                    info.size = 1
+                    tf.addfile(info, io.BytesIO(b"x"))
+                else:
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "/etc/passwd"
+                    tf.addfile(info)
+            archive = os.path.join(self.root, "bad.tgz")
+            with open(archive, "wb") as fh:
+                fh.write(buf.getvalue())
+            with self.assertRaises(selfupdate.SelfUpdateError):
+                selfupdate._safe_extract(archive, dest)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "evil")))
+
     def test_backup_and_restore_replaces_the_installation_and_removes_new_units(self):
         os.makedirs(os.path.join(self.paths.lib_dir, "ctrl"), exist_ok=True)
         util.write_atomic(os.path.join(self.paths.lib_dir, "ctrl", "old.py"), "old", mode=0o644)
@@ -382,6 +403,64 @@ class SelfUpdateTickTests(unittest.TestCase):
             result = selfupdate.tick(self.paths, now=2000, force_check=True)
         self.assertEqual(result["event"], "ready")
         dl.assert_called_once()
+
+
+class RecoveryScriptTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        loader = SourceFileLoader("cadger_recovery_under_test",
+                                  os.path.join(repo, "tools", "cadger-recovery"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        self.mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.mod)
+        self.root = tempfile.mkdtemp(prefix="cadger-recovery-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.mod.STATE_DIR = self.root
+        self.mod.STATE_FILE = os.path.join(self.root, "cadger-update.json")
+        self.mod.UPDATE_DIR = os.path.join(self.root, "update")
+        self.mod.BACKUP_DIR = os.path.join(self.mod.UPDATE_DIR, "backup")
+        os.makedirs(self.mod.BACKUP_DIR, exist_ok=True)
+        self.target = os.path.join(self.root, "installed-admin")
+        with open(self.target, "w", encoding="utf-8") as fh:
+            fh.write("new-broken")
+        saved = os.path.join(self.mod.BACKUP_DIR, "0")
+        with open(saved, "w", encoding="utf-8") as fh:
+            fh.write("old-working")
+        with open(os.path.join(self.mod.BACKUP_DIR, "manifest.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump([{"path": self.target, "kind": "file", "saved": saved}], fh)
+        self.mod.run = lambda *a, **k: mock.Mock(returncode=0, stdout="", stderr="")
+
+    def test_verify_pending_marks_a_healthy_update_verified(self):
+        selfupdate.write_state(Paths.from_env({"CADGER_STATE_DIR": self.root}),
+                               {"state": "pending", "attempt_version": "0.9.9",
+                                "downloaded_version": "0.9.9"})
+        self.mod.controller_api = lambda: {"version": "0.9.9"}
+        self.mod.STATE_FILE = os.path.join(self.root, "cadger-update.json")
+        self.assertEqual(self.mod.verify_pending(), 0)
+        with open(self.mod.STATE_FILE, encoding="utf-8") as fh:
+            state = json.load(fh)
+        self.assertEqual(state["state"], "verified")
+        self.assertEqual(state["downloaded_version"], "")
+
+    def test_failed_unit_rolls_back_the_backup_even_after_the_package_broke(self):
+        with open(self.mod.STATE_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"state": "pending", "attempt_version": "0.9.9",
+                       "applied_host_boot": "boot-1", "deferred": True}, fh)
+        self.mod.controller_api = lambda: {}
+        self.mod.host_boot_id = lambda: "boot-2"
+        self.mod.unit_status = lambda: {"ActiveState": "failed", "Result": "exit-code",
+                                        "NRestarts": "5"}
+        self.assertEqual(self.mod.verify_pending(), 0)
+        with open(self.target, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "old-working")
+        with open(self.mod.STATE_FILE, encoding="utf-8") as fh:
+            state = json.load(fh)
+        self.assertEqual(state["state"], "rolled_back")
+        self.assertEqual(state["rejected_version"], "0.9.9")
+        self.assertIn("controller unit failed", state["reason"])
 
 
 class AutoUpdateSettingsApiTests(unittest.TestCase):

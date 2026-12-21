@@ -52,7 +52,10 @@ MAX_OPS = 50
 # in an already downloaded engine image update (no download, no compilation).
 UPDATE_NOW_UNIT = "cadger-engine-update-now.service"
 SELF_UPDATE_NOW_UNIT = "cadger-update-now.service"
-UPDATE_WAIT_SECS = 30
+# Longer than both update-now units' TimeoutStartSec, so a power-off never
+# interrupts an install/swap midway: the unit finishes (or systemd kills it)
+# before the machine goes down.
+UPDATE_WAIT_SECS = 200
 
 
 def _iso_now():
@@ -630,8 +633,14 @@ class Controller:
         """
         cfg = self.config
         ctx = self.ctx
-        if selfupdate.public_status(cfg.state_dir).get("state") == "pending":
-            return True
+        cad = selfupdate.public_status(cfg.state_dir)
+        if cad.get("state") == "pending":
+            # A deferred install waits for the NEXT boot to verify/roll back;
+            # it must never hold the power-off of the current boot (otherwise a
+            # human login/logout after the pre-poweroff install livelocks).
+            if not (cad.get("deferred")
+                    and cad.get("applied_host_boot") == self.host.boot_id()):
+                return True
         eng = ctx.engine()
         if update.public_status(cfg.engines_dir, eng).get("state") != "pending":
             return False

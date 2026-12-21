@@ -14,6 +14,7 @@ src/controller/ctrl/      Python package (stdlib only)
   sessions.py             logind human-session probe
   power.py                power-off backends + sleep inhibitor
   engine.py / models.py / settings.py / lastgood.py / download.py / doctor.py
+  registry.py / update.py / selfupdate.py  image digest, engine/cadger update+rollback
   cli.py / admin.py / install.py / provision.py / layout.py / util.py
 src/controller/tests/     unittest suite (no GPU, root or podman needed)
 src/supervisor/           POSIX sh supervisor (assembled by tools/assemble.sh)

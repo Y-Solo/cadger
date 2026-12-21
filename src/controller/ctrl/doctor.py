@@ -6,7 +6,8 @@ CDI, polkit, journal) live in ctrl.admin.
 """
 import os
 
-from . import engine
+from . import engine, selfupdate, update
+from .layout import installed_version
 
 
 def _version():
@@ -144,6 +145,37 @@ def api_checks(ctx):
             checks.append(_check("benchmark", "warn",
                                  "benchmark %s running (mode %s)"
                                  % (bench["op"]["id"], bench["mode"])))
+
+    eng_upd = update.public_status(cfg.engines_dir, active)
+    if eng_upd.get("state") in ("rolled_back", "failed"):
+        checks.append(_check("engine_update", "warn",
+                             "automatic engine update %s (%s): %s"
+                             % (eng_upd["state"], eng_upd.get("failed_ref", "?"),
+                                eng_upd.get("reason", "no detail")),
+                             "the previous image was kept/restored; report this to the cadger "
+                             "maintainer"))
+    elif eng_upd.get("available_min_cadger") \
+            and selfupdate.version_lt(installed_version(), eng_upd["available_min_cadger"]):
+        checks.append(_check("engine_update", "warn",
+                             "new engine image requires cadger >= %s (installed: %s)"
+                             % (eng_upd["available_min_cadger"], installed_version()),
+                             "enable cadger_auto_update or install a newer cadger"))
+    elif eng_upd.get("state") == "pending":
+        checks.append(_check("engine_update", "info",
+                             "new image applied (%s), waiting for verification on the next engine "
+                             "start" % eng_upd.get("attempt_ref", "?")))
+    cad_upd = selfupdate.public_status(cfg.state_dir)
+    if cad_upd.get("state") in ("rolled_back", "failed"):
+        checks.append(_check("cadger_update", "warn",
+                             "automatic cadger update %s (%s): %s"
+                             % (cad_upd["state"], cad_upd.get("failed_version", "?"),
+                                cad_upd.get("reason", "no detail")),
+                             "the previous cadger installation was kept/restored; report this "
+                             "to the cadger maintainer"))
+    elif cad_upd.get("state") == "pending":
+        checks.append(_check("cadger_update", "info",
+                             "cadger %s installed, waiting for controller verification"
+                             % cad_upd.get("attempt_version", "?")))
     return checks
 
 

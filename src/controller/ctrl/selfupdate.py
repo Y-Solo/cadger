@@ -91,18 +91,40 @@ def read_state(paths):
         return {}
 
 
-def _write_root(path, text, paths):
+def _ensure_private_dir(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path, 0o700)
+        try:
+            os.chown(path, 0, 0)
+        except OSError:
+            pass
+
+
+def _write_private(path, text, paths):
+    _ensure_private_dir(os.path.dirname(path))
+    util.write_atomic(path, text, mode=0o600,
+                      uid=0 if os.name == "posix" else None,
+                      gid=0 if os.name == "posix" else None)
+
+
+def _write_public(paths, text):
     try:
         from . import provision
         gid = provision.ids(paths)[1]
     except (KeyError, OSError, AttributeError, ImportError):
         gid = None
-    util.write_atomic(path, text, mode=0o640, uid=0 if os.name == "posix" else None, gid=gid)
+    util.write_atomic(paths.self_update_public, text, mode=0o640,
+                      uid=0 if os.name == "posix" else None, gid=gid)
 
 
 def write_state(paths, state):
-    _write_root(paths.self_update_state,
-                json.dumps(state, sort_keys=True, indent=2) + "\n", paths)
+    text = json.dumps(state, sort_keys=True, indent=2) + "\n"
+    _write_private(paths.self_update_state, text, paths)
+    try:
+        _write_public(paths, text)
+    except OSError:
+        pass
 
 
 def public_status(state_dir):
@@ -117,7 +139,8 @@ def public_status(state_dir):
     out = {}
     for key in ("state", "available_version", "downloaded_version", "attempt_version",
                 "previous_version", "failed_version", "rejected_version", "reason",
-                "applied_at", "verified_at", "failed_at", "checked_at", "last_error"):
+                "applied_at", "verified_at", "failed_at", "checked_at", "last_error",
+                "deferred", "applied_host_boot"):
         if state.get(key):
             out[key] = state[key]
     out["installed_version"] = installed_version()
@@ -203,12 +226,41 @@ def _verify_cosign(tar_path, bundle_path):
 
 
 def _safe_extract(archive, dest):
+    """Extract regular files/directories only, each one confined under `dest`."""
+    base = os.path.realpath(dest)
     with tarfile.open(archive, "r:gz") as tf:
         for member in tf.getmembers():
             name = member.name.replace("\\", "/")
-            if name.startswith("/") or ".." in name.split("/") or member.issym() or member.islnk():
+            parts = [part for part in name.split("/") if part not in ("", ".")]
+            if not parts or name.startswith("/") or ".." in parts:
                 raise SelfUpdateError("unsafe member in release archive: %s" % member.name)
-        tf.extractall(dest)
+            if not (member.isfile() or member.isdir()):
+                raise SelfUpdateError("unsupported member in release archive: %s" % member.name)
+            target = os.path.realpath(os.path.join(base, *parts))
+            if os.path.commonpath([base, target]) != base:
+                raise SelfUpdateError("member escapes the release directory: %s" % member.name)
+            if member.isdir():
+                os.makedirs(target, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            source = tf.extractfile(member)
+            if source is None:
+                raise SelfUpdateError("cannot read member from release archive: %s" % member.name)
+            with source, open(target, "wb") as out:
+                shutil.copyfileobj(source, out)
+            os.chmod(target, member.mode & 0o777 or 0o644)
+
+
+def _cleanup_downloads(paths):
+    """Remove old release downloads; the rollback backup is preserved."""
+    try:
+        names = os.listdir(paths.self_update_dir)
+    except OSError:
+        return
+    for name in names:
+        if name in ("backup", ".lock", "state.json"):
+            continue
+        util.rm(os.path.join(paths.self_update_dir, name))
 
 
 def download_release(paths, release, timeout=60.0):
@@ -218,14 +270,10 @@ def download_release(paths, release, timeout=60.0):
     for name in ("cadger.tar.gz", "SHA256SUMS"):
         if name not in assets:
             raise SelfUpdateError("release %s has no %s asset" % (version, name))
-    os.makedirs(paths.self_update_dir, mode=0o700, exist_ok=True)
-    try:
-        os.chmod(paths.self_update_dir, 0o700)
-    except OSError:
-        pass
+    _ensure_private_dir(paths.self_update_dir)
+    _cleanup_downloads(paths)
     work = os.path.join(paths.self_update_dir, version)
-    util.rm(work)
-    os.makedirs(work, mode=0o700, exist_ok=True)
+    _ensure_private_dir(work)
     tar_path = os.path.join(work, "cadger.tar.gz")
     sums_path = os.path.join(work, "SHA256SUMS")
     _download(assets["cadger.tar.gz"]["url"], tar_path, timeout)
@@ -244,7 +292,7 @@ def download_release(paths, release, timeout=60.0):
         _download(assets["cadger.tar.gz.bundle"]["url"], bundle_path, timeout)
         _verify_cosign(tar_path, bundle_path)
     extract = os.path.join(work, "extract")
-    os.makedirs(extract, mode=0o700, exist_ok=True)
+    _ensure_private_dir(extract)
     _safe_extract(tar_path, extract)
     tree = os.path.join(extract, "cadger")
     if not os.path.isfile(os.path.join(tree, "src", "controller", "ctrl", "install.py")):
@@ -257,26 +305,36 @@ def download_release(paths, release, timeout=60.0):
 # --- backup / restore -----------------------------------------------------------
 def _backup_paths(paths):
     files = [
-        paths.lib_dir, paths.cadger_bin, paths.admin_bin, paths.uninstall_bin,
+        paths.lib_dir, paths.cadger_bin, paths.admin_bin, paths.recovery_bin,
+        paths.uninstall_bin,
         paths.polkit_file, paths.env_file,
         paths.controller_unit, paths.update_unit, paths.update_now_unit,
         paths.update_timer, paths.selftest_unit,
         paths.self_update_unit, paths.self_update_now_unit, paths.self_update_timer,
         paths.self_update_rollback_unit,
     ]
+    unit_dir = os.path.dirname(paths.controller_unit)
+    for pattern in ("cadger-*.service", "cadger-*.timer"):
+        for path in sorted(glob.glob(os.path.join(unit_dir, pattern))):
+            if path not in files:
+                files.append(path)
     for pattern in ("*.conf", "*.built", "*.built.previous"):
         files.extend(sorted(glob.glob(os.path.join(paths.engines_dir, pattern))))
     return files
 
 
 def backup_installation(paths):
+    _ensure_private_dir(paths.self_update_dir)
     backup_root = os.path.join(paths.self_update_dir, "backup")
     util.rm(backup_root)
-    os.makedirs(backup_root, mode=0o700, exist_ok=True)
+    _ensure_private_dir(backup_root)
     entries = []
     for index, source in enumerate(_backup_paths(paths)):
+        if os.path.islink(source):
+            continue
         saved = os.path.join(backup_root, str(index))
-        entry = {"path": source, "kind": None, "saved": None}
+        parent_real = os.path.realpath(os.path.dirname(source))
+        entry = {"path": source, "kind": None, "saved": None, "parent_real": parent_real}
         if os.path.isdir(source):
             shutil.copytree(source, saved, symlinks=True)
             entry.update(kind="dir", saved=saved)
@@ -286,6 +344,15 @@ def backup_installation(paths):
         entries.append(entry)
     with open(os.path.join(backup_root, "manifest.json"), "w", encoding="utf-8") as fh:
         json.dump(entries, fh, indent=2)
+    images = []
+    for line in util.output(["podman", "images",
+                             "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"]).splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].startswith("localhost/cadger-engine-") \
+                and (parts[0].endswith(":latest") or parts[0].endswith(":latest.previous")):
+            images.append(line)
+    with open(os.path.join(backup_root, "images.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(images) + ("\n" if images else ""))
     return backup_root
 
 
@@ -297,19 +364,38 @@ def restore_installation(paths):
             entries = json.load(fh)
     except (OSError, ValueError) as exc:
         raise SelfUpdateError("no installation backup to restore: %s" % exc) from exc
+    unit_dir = os.path.dirname(paths.controller_unit)
     for entry in entries:
         target = entry["path"]
+        expected_parent = entry.get("parent_real")
+        if expected_parent and os.path.realpath(os.path.dirname(target)) != expected_parent:
+            raise SelfUpdateError("refusing to restore through a symlinked directory: %s" % target)
+        if entry["kind"] is None:
+            if os.path.dirname(target) == unit_dir:
+                util.run(["systemctl", "disable", "--now", os.path.basename(target)],
+                         capture=True, quiet=True)
+            if os.path.exists(target):
+                util.rm(target)
+            continue
         if os.path.exists(target):
             util.rm(target)
         if entry["kind"] == "dir":
             shutil.copytree(entry["saved"], target, symlinks=True)
         elif entry["kind"] == "file":
             shutil.copy2(entry["saved"], target)
-        elif entry["path"] in (paths.self_update_unit, paths.self_update_now_unit,
-                               paths.self_update_timer, paths.self_update_rollback_unit):
-            unit = os.path.basename(entry["path"])
-            util.run(["systemctl", "disable", "--now", unit], capture=True, quiet=True)
+    images_file = os.path.join(backup_root, "images.txt")
+    if os.path.isfile(images_file):
+        for line in util.read_text(images_file).splitlines():
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            tagged = util.run(["podman", "tag", parts[1], parts[0]],
+                              capture=True, quiet=True)
+            if tagged.returncode != 0:
+                raise SelfUpdateError("cannot restore engine image tag %s" % parts[0])
     util.run(["systemctl", "daemon-reload"], capture=True, quiet=True)
+    util.run(["systemctl", "reset-failed", "cadger-controller.service"],
+             capture=True, quiet=True)
     util.run(["systemctl", "restart", "cadger-controller.service"], capture=True, quiet=True)
 
 
@@ -317,7 +403,7 @@ def restore_installation(paths):
 @contextmanager
 def _exclusive(paths):
     """Serialise apply/rollback between the timer and the OnFailure rollback unit."""
-    os.makedirs(paths.self_update_dir, mode=0o700, exist_ok=True)
+    _ensure_private_dir(paths.self_update_dir)
     fh = open(os.path.join(paths.self_update_dir, ".lock"), "w", encoding="utf-8")
     locked = False
     try:
@@ -397,8 +483,17 @@ def apply_update(paths, state, defer_restart, now):
     if not target or not tree or not os.path.isdir(tree):
         raise SelfUpdateError("no downloaded cadger release to apply")
     with _exclusive(paths):
+        fresh = read_state(paths)
+        if fresh.get("state") == "pending":
+            return fresh
+        if fresh.get("downloaded_version") != target or fresh.get("tree") != tree:
+            raise SelfUpdateError("downloaded release changed before installation")
+        state = fresh
         previous = installed_version()
-        backup_installation(paths)
+        try:
+            backup_installation(paths)
+        except OSError as exc:
+            raise SelfUpdateError("cannot back up the current installation: %s" % exc) from exc
         state.update({
             "state": "pending", "attempt_version": target, "previous_version": previous,
             "applied_at": _now_iso(now), "deferred": bool(defer_restart),
@@ -415,14 +510,18 @@ def apply_update(paths, state, defer_restart, now):
                 raise SelfUpdateError("installer failed: %s" % _tail(result))
         except Exception as exc:  # noqa: BLE001 - restore the previous installation
             reason = "cadger %s could not be installed: %s" % (target, exc)
+            restored = True
             try:
                 restore_installation(paths)
             except Exception as restore_exc:  # noqa: BLE001
                 reason += "; restore failed: %s" % restore_exc
-            state.update({"state": "rolled_back", "failed_version": target,
-                          "rejected_version": target, "failed_at": _now_iso(),
-                          "reason": reason, "downloaded_version": "", "tree": ""})
+                restored = False
+            state.update({"state": "rolled_back" if restored else "failed",
+                          "failed_version": target, "rejected_version": target,
+                          "failed_at": _now_iso(), "reason": reason,
+                          "downloaded_version": "", "tree": ""})
             write_state(paths, state)
+            _cleanup_downloads(paths)
             raise SelfUpdateError(reason) from exc
     return state
 
@@ -433,14 +532,18 @@ def rollback(paths, state, now, reason):
         if fresh.get("state") != "pending":
             return fresh or state
         target = fresh.get("attempt_version", state.get("attempt_version", ""))
+        restored = True
         try:
             restore_installation(paths)
         except Exception as exc:  # noqa: BLE001
             reason += "; restore failed: %s" % exc
-        fresh.update({"state": "rolled_back", "failed_version": target,
-                      "rejected_version": target, "failed_at": _now_iso(now),
-                      "reason": reason, "downloaded_version": "", "tree": ""})
+            restored = False
+        fresh.update({"state": "rolled_back" if restored else "failed",
+                      "failed_version": target, "rejected_version": target,
+                      "failed_at": _now_iso(now), "reason": reason,
+                      "downloaded_version": "", "tree": ""})
         write_state(paths, fresh)
+        _cleanup_downloads(paths)
         return fresh
 
 
@@ -457,8 +560,9 @@ def rollback_pending(paths, now=None):
     reason = ("controller unit failed after cadger %s update (Result=%s, NRestarts=%s)"
               % (state.get("attempt_version", "?"), unit.get("Result", "?"),
                  unit.get("NRestarts", "?")))
-    rollback(paths, state, now, reason)
-    return {"event": "rolled_back", "reason": reason}
+    new_state = rollback(paths, state, now, reason)
+    event = "rolled_back" if new_state.get("state") == "rolled_back" else "rollback_failed"
+    return {"event": event, "reason": new_state.get("reason", reason)}
 
 
 def _enabled(paths):
@@ -483,10 +587,15 @@ def _verify_pending_state(paths, state, now, ctl):
     """Judge a pending self-update from systemd state + the API, not a boot timeout."""
     target = state.get("attempt_version", "")
     if ctl.get("version") == target:
-        state.update({"state": "verified", "verified_at": _now_iso(now),
-                      "failed_version": "", "reason": "",
-                      "downloaded_version": "", "available_version": "", "tree": ""})
-        write_state(paths, state)
+        with _exclusive(paths):
+            fresh = read_state(paths)
+            if fresh.get("state") != "pending":
+                return {"event": fresh.get("state", "waiting"), "version": target}
+            fresh.update({"state": "verified", "verified_at": _now_iso(now),
+                          "failed_version": "", "reason": "",
+                          "downloaded_version": "", "available_version": "", "tree": ""})
+            write_state(paths, fresh)
+            _cleanup_downloads(paths)
         return {"event": "verified", "version": target}
     boot = host_boot_id(paths)
     deferred = bool(state.get("deferred"))
@@ -499,8 +608,9 @@ def _verify_pending_state(paths, state, now, ctl):
     if active == "failed" or (result and result not in ("success",)):
         reason = ("controller unit failed after cadger %s update (Result=%s, NRestarts=%s)"
                   % (target, result or active, restarts))
-        rollback(paths, state, now, reason)
-        return {"event": "rolled_back", "reason": reason}
+        new_state = rollback(paths, state, now, reason)
+        event = "rolled_back" if new_state.get("state") == "rolled_back" else "rollback_failed"
+        return {"event": event, "reason": new_state.get("reason", reason)}
     if active in ("active", "reloading"):
         if not state.get("active_since"):
             state["active_since"] = _now_iso(now)
@@ -510,8 +620,9 @@ def _verify_pending_state(paths, state, now, ctl):
         reason = ("controller is active but its API did not report cadger %s within %ds "
                   "(observed: %s)" % (target, int(ACTIVE_API_GRACE),
                                       ctl.get("version") or "unreachable"))
-        rollback(paths, state, now, reason)
-        return {"event": "rolled_back", "reason": reason}
+        new_state = rollback(paths, state, now, reason)
+        event = "rolled_back" if new_state.get("state") == "rolled_back" else "rollback_failed"
+        return {"event": event, "reason": new_state.get("reason", reason)}
     # inactive / activating / deactivating / unknown: slow boots are allowed to take
     # their time. Only a very generous safety net (30 min) ends the wait here.
     if deferred:
@@ -524,8 +635,9 @@ def _verify_pending_state(paths, state, now, ctl):
     if anchor and now - _parse_iso(anchor) >= BOOT_FALLBACK_TIMEOUT:
         reason = ("controller did not become active within %d min after cadger %s update"
                   % (int(BOOT_FALLBACK_TIMEOUT // 60), target))
-        rollback(paths, state, now, reason)
-        return {"event": "rolled_back", "reason": reason}
+        new_state = rollback(paths, state, now, reason)
+        event = "rolled_back" if new_state.get("state") == "rolled_back" else "rollback_failed"
+        return {"event": event, "reason": new_state.get("reason", reason)}
     return {"event": "verifying", "version": target}
 
 

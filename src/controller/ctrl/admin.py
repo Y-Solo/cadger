@@ -225,6 +225,12 @@ def root_checks(paths):
             checks.append(_check("engine_update:%s" % name, "info",
                                  "new image applied (%s), waiting for verification on the next "
                                  "engine start" % upd.get("attempt_ref", "?")))
+        elif upd.get("available_min_cadger"):
+            checks.append(_check("engine_update:%s" % name, "warn",
+                                 "new engine image requires cadger >= %s (installed: %s)"
+                                 % (upd["available_min_cadger"], installed_version()),
+                                 "enable cadger_auto_update or install a newer cadger, then "
+                                 "PUT /api/v1/settings {\"engine_auto_update\": true}"))
         tested = update.selftest_status(paths.engines_dir, name)
         if tested:
             if tested.get("ok"):
@@ -324,9 +330,18 @@ def _print_checks(checks):
 def _fix(paths):
     step("Repairing (doctor --fix)")
     uid, gid = _ids_or_die(paths)
-    # permissions / ownership of everything in the state directory
+    # permissions / ownership of everything in the state directory. Symlinks and
+    # the root-only update tree are never followed or touched.
     build_dir = os.path.abspath(paths.build_dir)
-    for root, _dirs, files in os.walk(paths.state_dir):
+    state_real = os.path.realpath(paths.state_dir)
+    for root, dirs, files in os.walk(paths.state_dir, followlinks=False):
+        if os.path.islink(root) or not (
+                os.path.realpath(root) == state_real
+                or os.path.realpath(root).startswith(state_real + os.sep)):
+            dirs[:] = []
+            continue
+        dirs[:] = [name for name in dirs
+                   if not os.path.islink(os.path.join(root, name))]
         if os.path.abspath(root) == build_dir or os.path.abspath(root).startswith(build_dir + os.sep):
             continue
         try:
@@ -336,6 +351,8 @@ def _fix(paths):
             pass
         for name in files:
             path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
             try:
                 os.chown(path, uid, gid)
                 os.chmod(path, 0o600 if name.endswith(".env") and "run" in root else 0o640)
@@ -358,7 +375,10 @@ def _fix(paths):
             warn("cannot re-render quadlet for %s: %s" % (name, exc))
     if not os.path.isfile(paths.polkit_file) and os.path.isdir(os.path.dirname(paths.polkit_file)):
         try:
-            util.write_atomic(paths.polkit_file, provision.polkit_text(assets, paths), mode=0o644)
+            util.write_atomic(paths.polkit_file,
+                              provision.polkit_text(assets, paths,
+                                                    provision.installed_engine_names(paths)),
+                              mode=0o644)
             ok("polkit rule restored")
         except Exception as exc:  # noqa: BLE001
             warn("cannot restore the polkit rule: %s" % exc)
@@ -434,6 +454,11 @@ def cmd_engine_add(paths, name, ref="", image=""):
         provision.write_quadlet(assets, paths, name, desc)
     except provision.ProvisionError as exc:
         util.die(str(exc))
+    if os.path.isdir(os.path.dirname(paths.polkit_file)):
+        util.write_atomic(paths.polkit_file,
+                          provision.polkit_text(assets, paths,
+                                                provision.installed_engine_names(paths)),
+                          mode=0o644, uid=0, gid=0)
     util.run(["systemctl", "daemon-reload"], check=True)
     ok("engine '%s' added: image localhost/cadger-engine-%s:latest, quadlet %s"
        % (name, name, paths.quadlet_path(name)))
@@ -490,9 +515,10 @@ def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False,
            % (name, result.get("ref", "")))
     elif event == "verified":
         ok("engine %s: update verified (serving)" % name)
-    elif event == "rolled_back":
-        fail("engine %s: update ROLLED BACK automatically: %s"
-             % (name, result.get("reason", "")))
+    elif event in ("rolled_back", "rollback_failed"):
+        fail("engine %s: %s automatically: %s"
+             % (name, "update ROLLED BACK" if event == "rolled_back"
+                else "ROLLBACK FAILED", result.get("reason", "")))
     elif event in ("rejected", "apply_failed", "check_failed", "pull_failed"):
         fail("engine %s: %s: %s" % (name, event, result.get("error", "")))
     elif event == "disabled":
@@ -524,8 +550,10 @@ def cmd_self_update(paths, check=False, at_poweroff=False, rollback_pending=Fals
             " - the controller restarts on the new version"))
     elif event == "verified":
         ok("cadger %s: update verified" % result.get("version", "?"))
-    elif event == "rolled_back":
-        fail("cadger: update ROLLED BACK automatically: %s" % result.get("reason", ""))
+    elif event in ("rolled_back", "rollback_failed"):
+        fail("cadger: %s automatically: %s" % (
+            "update ROLLED BACK" if event == "rolled_back" else "ROLLBACK FAILED",
+            result.get("reason", "")))
     elif event in ("check_failed", "download_failed", "apply_failed"):
         fail("cadger self-update: %s: %s" % (event, result.get("error", "")))
     elif event == "ready":
@@ -586,7 +614,10 @@ def cmd_uninstall(paths, keep_data=False):
         util.run(["systemctl", "stop", os.path.basename(unit)], capture=True, quiet=True)
 
     step("2/5 model store")
-    if keep_data and os.path.isdir(paths.data_dir) and caller != "root":
+    if keep_data and caller == "root":
+        util.die("--keep-data needs a human caller (run: sudo cadger-admin uninstall --keep-data "
+                 "from your user account), refusing to delete the model store")
+    if keep_data and os.path.isdir(paths.data_dir):
         try:
             home = pwd.getpwnam(caller).pw_dir
         except KeyError:
@@ -620,7 +651,7 @@ def cmd_uninstall(paths, keep_data=False):
                  paths.update_timer, paths.selftest_unit, paths.self_update_unit,
                  paths.self_update_now_unit, paths.self_update_timer,
                  paths.self_update_rollback_unit, paths.polkit_file,
-                 paths.cadger_bin, paths.admin_bin, paths.uninstall_bin):
+                 paths.cadger_bin, paths.admin_bin, paths.recovery_bin, paths.uninstall_bin):
         if os.path.exists(path):
             util.rm(path)
             info("removed %s" % path)
@@ -637,6 +668,9 @@ def cmd_uninstall(paths, keep_data=False):
     step("4/5 removing %s" % paths.state_dir)
     util.rm(paths.state_dir)
     ok("removed %s" % paths.state_dir)
+    if os.path.isdir(paths.self_update_dir):
+        util.rm(paths.self_update_dir)
+        ok("removed %s" % paths.self_update_dir)
 
     step("5/5 the service account")
     if "account" in marks:

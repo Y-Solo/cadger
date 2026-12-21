@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 _COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -109,34 +110,47 @@ def read_text(path, default=""):
         return default
 
 
-def write_atomic(path, text, mode=0o644, uid=None, gid=None):
-    """Atomic write (tmp in the same directory + os.replace), optional chown."""
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    tmp = "%s.tmp.%d" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+def _finish_atomic(tmp, path, mode, uid, gid):
     os.chmod(tmp, mode)
     if uid is not None or gid is not None:
         try:
             os.chown(tmp, -1 if uid is None else uid, -1 if gid is None else gid)
-        except OSError:
+        except (OSError, AttributeError):
             pass
     os.replace(tmp, path)
+
+
+def write_atomic(path, text, mode=0o644, uid=None, gid=None):
+    """Atomic write via a private temp file in the same directory + os.replace."""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cadger.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        _finish_atomic(tmp, path, mode, uid, gid)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def copy_file(src, dst, mode=0o644, uid=None, gid=None):
     directory = os.path.dirname(dst) or "."
     os.makedirs(directory, exist_ok=True)
-    tmp = "%s.tmp.%d" % (dst, os.getpid())
-    shutil.copyfile(src, tmp)
-    os.chmod(tmp, mode)
-    if uid is not None or gid is not None:
+    fd, tmp = tempfile.mkstemp(prefix=".cadger.", dir=directory)
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        _finish_atomic(tmp, dst, mode, uid, gid)
+    except BaseException:
         try:
-            os.chown(tmp, -1 if uid is None else uid, -1 if gid is None else gid)
+            os.remove(tmp)
         except OSError:
             pass
-    os.replace(tmp, dst)
+        raise
 
 
 def rm(path):

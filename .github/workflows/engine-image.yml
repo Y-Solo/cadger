@@ -159,32 +159,30 @@ jobs:
             /opt/strata/terminal/python/bin/python3 terminal/setup.py --help
           ' > validate/help.txt
           python3 - <<'PY'
-          import os, sys
+          import os, re, sys
           sys.path.insert(0, "src/controller")
           from ctrl import util
           desc = util.read_kv(os.environ["ENGINE_DESCRIPTOR"])
           with open("validate/help.txt", encoding="utf-8", errors="replace") as fh:
               text = fh.read()
-          missing = [flag for flag in (desc.get("REQUIRED_FLAGS") or "").split() if flag not in text]
+          offered = set(re.findall(r"--[A-Za-z0-9][A-Za-z0-9._-]*", text))
+          missing = [flag for flag in (desc.get("REQUIRED_FLAGS") or "").split()
+                     if flag not in offered]
           if missing:
               raise SystemExit("new image lost required flags: " + " ".join(missing))
           print("new image exposes all required flags")
           PY
 
       - name: Promote the validated image (version + rolling latest tag)
+        if: steps.check.outputs.exists == 'no'
         env:
           VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
           LATEST_IMAGE: ${{ steps.release.outputs.latest_image }}
         run: |
           set -eu
-          if docker image inspect "${VERSION_IMAGE}" >/dev/null 2>&1; then
-            docker push "${VERSION_IMAGE}"
-            docker tag "${VERSION_IMAGE}" "${LATEST_IMAGE}"
-            docker push "${LATEST_IMAGE}"
-          else
-            # Already in GHCR (nothing rebuilt this run): move the rolling tag remotely.
-            docker buildx imagetools create --tag "${LATEST_IMAGE}" "${VERSION_IMAGE}"
-          fi
+          docker push "${VERSION_IMAGE}"
+          docker tag "${VERSION_IMAGE}" "${LATEST_IMAGE}"
+          docker push "${LATEST_IMAGE}"
           # The PC gaming pulls anonymously: prove the rolling tag is readable without credentials.
           repo_path="${ENGINE_IMAGE#ghcr.io/}"
           token=$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" |

@@ -21,6 +21,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=@@ENV_FILE@@
+# The standalone recovery script runs first so a broken new cadger package cannot
+# prevent verification/rollback of its own update.
+ExecStartPre=/usr/local/libexec/cadger-recovery --verify-pending
 ExecStart=/usr/local/libexec/cadger-admin self-update
 Nice=19
 TimeoutStartSec=900

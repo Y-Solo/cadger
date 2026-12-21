@@ -1,3 +1,4 @@
+// =============================================================================
 // cadger — the single privilege grant cadger installs:
 // /etc/polkit-1/rules.d/50-cadger.rules.
 //
@@ -18,10 +19,11 @@
 //       suspend while the engine holds the GPU. Shutdown is NOT inhibited, so
 //       cadger's own idle power-off keeps working.
 //
-//   (c) manage-units on EXACTLY cadger-engine-*.service and
-//       cadger-update-*.service, and only start / stop / restart. The unit
-//       names are checked HERE, in the rule: granting the account
-//       manage-units outright would let it restart ANY service on the machine.
+//   (c) manage-units on EXACTLY the root-owned cadger unit names listed in
+//       @@UNITS@@ (the installed engine units, the rollback self-test and the
+//       pre-power-off update hooks), and only start / stop / restart. The list
+//       is exact so a transient unit with a made-up name cannot be started as
+//       root through this rule.
 //
 // No human user is a member of any cadger group and no human needs any of
 // this: models, settings and engines are managed through the API.
@@ -30,6 +32,7 @@
 // the grants above apply. Keep this file valid JavaScript.
 //
 // Installed by the installer (idempotent), removed by the uninstaller.
+// =============================================================================
 
 polkit.addRule(function(action, subject) {
     if (subject.user !== "@@CADGER_USER@@") {
@@ -51,14 +54,13 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 
-    // (c) Our own engine units — and only these verbs.
+    // (c) Our own units — exact names, start / stop / restart only.
     if (id === "org.freedesktop.systemd1.manage-units") {
         var unit = action.lookup("unit");
         var verb = action.lookup("verb");
+        var allowed = @@UNITS@@;
         if (typeof unit === "string" &&
-            (unit.indexOf("cadger-engine-") === 0 ||
-             unit.indexOf("cadger-update-") === 0) &&
-            unit.slice(-8) === ".service" &&
+            allowed.indexOf(unit) !== -1 &&
             (verb === "start" || verb === "stop" || verb === "restart")) {
             return polkit.Result.YES;
         }

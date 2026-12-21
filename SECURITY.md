@@ -101,7 +101,8 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
   `/etc/systemd/system/cadger-controller.service` (enabled),
   `/etc/containers/systemd/cadger-engine-<name>.container`, the polkit rule,
   `/usr/local/lib/cadger` (the Python package + assets), `/usr/local/bin/cadger`,
-  `/usr/local/libexec/cadger-admin`, `/usr/local/libexec/cadger/uninstall.sh`,
+  `/usr/local/libexec/cadger-admin`, `/usr/local/libexec/cadger-recovery`,
+  `/usr/local/libexec/cadger/uninstall.sh`,
   the engine image, the CDI specification (`/etc/cdi/nvidia.yaml`) and
   Wake-on-LAN (NetworkManager profile, or one `.link` fallback).
 - **No human group, no journal membership, no file access.** A human on the PC
@@ -114,9 +115,12 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
   2. logind sleep inhibition (`inhibit-block-sleep`, `inhibit-delay-sleep`):
      `systemd-inhibit --what=sleep --mode=block` holds the machine awake while
      the engine serves. Shutdown is not inhibited.
-  3. systemd `manage-units` on unit names starting with `cadger-engine-` and
-     ending with `.service`, verbs `start`, `stop`, `restart` **only** — checked
-     in the rule. Any other unit or verb is refused.
+  3. systemd `manage-units` on unit names starting with `cadger-engine-` or
+     `cadger-update-` and ending with `.service`, verbs `start`, `stop`,
+     `restart` **only** — checked in the rule. Any other unit or verb is refused.
+     These names cover the engine quadlet, the rollback self-test, and the
+     pre-power-off update hooks; every one of them is a root-owned unit installed
+     by the installer.
 - **Controller hardening** (`cadger-controller.service`): `NoNewPrivileges`,
   empty `CapabilityBoundingSet`, `ProtectSystem=strict` with
   `ReadWritePaths=/var/lib/cadger` only, `ProtectHome`, `PrivateTmp`,
@@ -151,17 +155,43 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
 
 ## Supply chain
 
-- **Registry engine images** must be pinned by `@sha256:` digest in their
-  descriptor; the installer/admin refuses a moving tag (an explicit
+- **Prebuilt engine images** (the shipped PolyStrata): `.github/workflows/
+  engine-image.yml` compiles the latest stable PolyStrata release on a GitHub
+  runner, validates it against cadger's `REQUIRED_FLAGS`, and only then publishes
+  it to GHCR and moves `latest-cuda13`. The PC resolves that tag to its manifest
+  `@sha256:` digest (pinned in `<name>.built` with the OCI revision commit), pulls
+  it from GHCR, and only adds the local supervisor layer. A validation failure
+  opens a GitHub issue and leaves `latest-cuda13` untouched.
+- **Static registry engine images** remain pinned by `@sha256:` digest in their
+  descriptor; the installer/admin refuses an unpinned registry image (an explicit
   `--engine-image` override is allowed with a warning).
-- **Source-built engines** (PolyStrata) are compiled inside the image from a
-  ref resolved at build time (a tag, or the newest GitHub release for
-  `BUILD_REF=latest`) and recorded with its commit in
-  `/var/lib/cadger/engines/<name>.built`. At runtime the engine fetches its
-  sources at that commit, not at the tag. The trust anchor is the commit: read
-  the descriptor before installing, as you would read `install.sh`.
+- **Source-built engines** (for engines without a prebuilt image) are compiled
+  inside the image from a ref resolved at build time and recorded with its
+  commit. The trust anchor is the commit: read the descriptor before installing,
+  as you would read `install.sh`.
+- **Automatic updates are off by default** (`ENGINE_AUTO_UPDATE=off`,
+  `CADGER_AUTO_UPDATE=off`) and enabled explicitly through the token-protected
+  API (`PUT /api/v1/settings`). When enabled, cadger self-updates verify the
+  release tarball against both the release's `SHA256SUMS` and the SHA-256 digest
+  reported by GitHub's release API (plus the keyless cosign bundle when
+  `cosign` is installed), install only while the engine is not serving, and roll
+  back automatically to the backed-up installation if the controller unit fails
+  (systemd `OnFailure`, which triggers the standalone `/usr/local/libexec/
+  cadger-recovery` outside the Python package) or does not answer with the target
+  version once active. The self-update state, downloads and backup live in the
+  root-only `/var/lib/cadger-update` directory; engine images/quadlets and
+  install files are backed up and restored, and the idle power-off is held while
+  a verification is pending (except a deferred install waiting for the next boot).
+- **CSRF**: loopback is trusted without a token, but every POST/PUT/PATCH must
+  carry `Content-Type: application/json`; cross-origin browser forms/simple
+  requests cannot set it without a CORS preflight, which the API refuses.
+- **Installer bootstrap**: `install.sh` verifies a remote release against the
+  release `SHA256SUMS` and extracts only regular files/directories inside a
+  temporary directory before running the installer.
 - **Model downloads** verify the descriptor's SHA-256 (and size when given)
   before the file becomes visible; `.part` files are removed on hash mismatch.
+  A fetch without a declared size is capped at 256 GiB and never exceeds a
+  declared size.
 - **Releases**: `.github/workflows/release.yml` builds the tarball,
   `SHA256SUMS`, and a keyless cosign bundle. Verify before running:
 
@@ -178,9 +208,9 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
 
 - **No TLS** and no user accounts/OAuth: the LAN (plus bearer token) is the
   trust boundary; use a VPN or TLS reverse proxy beyond it.
-- **No automatic privilege daemon**: a major GPU driver update invalidates the
-  CDI spec; `sudo cadger-admin doctor` detects it and `doctor --fix` regenerates
-  it. Nothing escalates silently.
+- **No hidden privilege escalation via updates**: automatic updates are opt-in
+  and off by default; a major GPU driver update still needs the explicit
+  `sudo cadger-admin doctor --fix`. Nothing escalates silently.
 - **No rate limiting**: a token holder can drive the API; the human-presence
   latch and the idle power-off bound how long the engine can run.
 

@@ -26,6 +26,7 @@ help: ## show this help
 
 check: ## syntax-check everything
 	$(PYTHON) -m compileall -q src/controller/ctrl src/controller/tests
+	@$(PYTHON) -c "compile(open('tools/cadger-recovery', encoding='utf-8').read(), 'tools/cadger-recovery', 'exec')"
 	@for f in $(SUPERVISOR_PARTS); do $(SH_POSIX) -n "$$f" || exit 1; done
 	@for f in install.sh uninstall.sh tools/assemble.sh; do $(SH_POSIX) -n "$$f" || exit 1; done
 	@echo "check: ok"

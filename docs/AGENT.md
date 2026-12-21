@@ -239,6 +239,10 @@ declared offers whose files are all present plus standalone `.gguf` files
   model; optional `context` (`131072` or `"128k"`, 4096..1048576), `kv` (format
   name, or `null` to remove it; `q4_0` is refused with the reason), `vision`
   (`yes|no|gpu|cpu`, default `no`);
+- **Content-Type**: every `POST`/`PUT`/`PATCH` (including `/v1/*` and
+  body-less actions such as `/restart` and `/wake`) must send
+  `Content-Type: application/json`, otherwise `415 unsupported_media_type`
+  (blocks cross-site browser forms against the trusted loopback API).
 - settings only (`{"context": ...}`, `{"kv": ...}`, `{"vision": ...}`) tune the
   model in force.
 

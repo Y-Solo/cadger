@@ -74,10 +74,11 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertIn("CADGER_POWEROFF_BACKEND=none", off_text)
         with self.assertRaises(provision.ProvisionError):
             provision.env_file_text(paths, REPO_ROOT, "magic")
-        polkit = provision.polkit_text(assets, paths)
+        polkit = provision.polkit_text(assets, paths, ["polystrata"])
         self.assertIn('subject.user !== "cadger"', polkit)
-        self.assertIn("cadger-engine-", polkit)
-        self.assertIn("cadger-update-", polkit)
+        self.assertIn("cadger-engine-polystrata.service", polkit)
+        self.assertIn("cadger-update-now.service", polkit)
+        self.assertNotIn("cadger-update.service\"", polkit)
         self.assertIn("inhibit-block-sleep", polkit)
         self.assertNotIn("isInGroup", polkit)
         self.assertNotIn("@@", polkit)
@@ -123,10 +124,12 @@ class InstallHelpersTests(unittest.TestCase):
             paths = Paths.from_env(env)
             with mock.patch("ctrl.install.provision.ids", return_value=(0, 0)):
                 install.deploy_code(REPO_ROOT, paths)
-                first = open(os.path.join(paths.lib_dir, "ctrl", "VERSION"), encoding="utf-8").read()
+                with open(os.path.join(paths.lib_dir, "ctrl", "VERSION"), encoding="utf-8") as fh:
+                    first = fh.read()
                 # second run (the reinstall that used to delete the assets it was reading)
                 install.deploy_code(REPO_ROOT, paths)
-            second = open(os.path.join(paths.lib_dir, "ctrl", "VERSION"), encoding="utf-8").read()
+            with open(os.path.join(paths.lib_dir, "ctrl", "VERSION"), encoding="utf-8") as fh:
+                second = fh.read()
             self.assertEqual(first.strip(), second.strip())
             self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "ctrl", "install.py")))
             self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "assets", "version")))
@@ -168,7 +171,7 @@ class InstallHelpersTests(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def test_polkit_rule_is_valid_javascript_shape(self):
-        text = provision.polkit_text(REPO_ROOT, Paths.from_env({}))
+        text = provision.polkit_text(REPO_ROOT, Paths.from_env({}), ["polystrata"])
         self.assertEqual(text.count("{"), text.count("}"))
         self.assertEqual(text.count("("), text.count(")"))
         self.assertTrue(text.strip().endswith("});") or text.strip().endswith("});"))

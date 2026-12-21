@@ -425,10 +425,16 @@ def ask_vision(args, selected):
 def ensure_state(paths, assets):
     uid, gid = provision.ids(paths)
     util.step("State directory (%s)" % paths.state_dir)
+    base_real = os.path.realpath(paths.state_dir)
     for directory, mode in ((paths.state_dir, 0o750), (paths.engines_dir, 0o750),
                             (paths.run_dir, 0o750), (paths.data_dir, 0o750),
                             (paths.gguf_dir, 0o750), (os.path.join(paths.data_dir, ".cadger"), 0o750)):
+        if os.path.islink(directory):
+            util.die("refusing symlinked state directory: %s" % directory)
         os.makedirs(directory, mode=mode, exist_ok=True)
+        real = os.path.realpath(directory)
+        if real != base_real and not real.startswith(base_real + os.sep):
+            util.die("state directory %s escapes %s through a symlink" % (directory, paths.state_dir))
         os.chmod(directory, mode)
         os.chown(directory, uid, gid)
 
@@ -506,7 +512,8 @@ def deploy_code(assets, paths):
     util.copy_file(os.path.join(assets, "version"), os.path.join(stage_ctrl, "VERSION"), mode=0o644)
 
     # 2. Assets cadger-admin needs once the checkout is gone (templates, descriptors, supervisor).
-    for rel in ("version", "config", "engines", "polkit", "src/supervisor", "tools/assemble.sh"):
+    for rel in ("version", "config", "engines", "polkit", "src/supervisor", "tools/assemble.sh",
+                "tools/cadger-recovery"):
         src = os.path.join(assets, rel)
         dst = os.path.join(stage_assets, rel)
         if os.path.isdir(src):
@@ -554,8 +561,11 @@ def deploy_code(assets, paths):
     }
     for path, text in wrappers.items():
         util.write_atomic(path, text, mode=0o755)
+    util.copy_file(os.path.join(assets, "tools", "cadger-recovery"),
+                   paths.recovery_bin, mode=0o755)
     util.ok(paths.cadger_bin)
-    util.ok("%s (sudo only), %s" % (paths.admin_bin, paths.uninstall_bin))
+    util.ok("%s (sudo only), %s, %s" % (paths.admin_bin, paths.recovery_bin,
+                                        paths.uninstall_bin))
     return python_bin
 
 
@@ -623,7 +633,8 @@ def install_polkit(paths, assets, backend):
         util.warn("Without it the controller cannot start/stop the engine unit, hold the "
                   "sleep inhibitor or power the PC off. Install polkit, then re-run.")
         return
-    text = provision.polkit_text(assets, paths)
+    names = provision.installed_engine_names(paths)
+    text = provision.polkit_text(assets, paths, names)
     util.write_atomic(paths.polkit_file, text, mode=0o644, uid=0, gid=0)
     util.ok("%s (engine start/stop + sleep inhibitor + power-off for '%s'%s)"
             % (paths.polkit_file, paths.account,
@@ -712,17 +723,25 @@ def main(argv=None):
     existing_settings = util.read_kv(os.path.join(paths.state_dir, "settings.conf"))
     old_engine = (existing_settings.get("ENGINE") or "").strip()
     shipped = shipped_engines(assets)
+    old_desc = ""
+    if old_engine:
+        candidate_desc = os.path.join(paths.engines_dir, "%s.conf" % old_engine)
+        if os.path.isfile(candidate_desc) and not validate_descriptor(
+                util.read_kv(candidate_desc)):
+            old_desc = candidate_desc
     if args.engine:
         engine = args.engine
-    elif old_engine and old_engine in shipped:
+    elif old_engine and (old_engine in shipped or old_desc):
         engine = old_engine
     else:
         if old_engine:
             util.warn("engine '%s' is no longer shipped; switching to %s" % (old_engine, DEFAULT_ENGINE))
         engine = DEFAULT_ENGINE
-    if engine not in shipped:
+    custom = engine == old_engine and bool(old_desc)
+    if engine not in shipped and not custom:
         util.die("unknown engine: %s (shipped: %s)" % (engine, ", ".join(shipped) or "none"))
-    desc = read_descriptor(os.path.join(assets, "engines"), engine)
+    desc = read_descriptor(paths.engines_dir if custom else os.path.join(assets, "engines"),
+                           engine)
     problems = validate_descriptor(desc)
     if problems:
         util.die("engine descriptor %s.conf is invalid: %s" % (engine, "; ".join(problems)))
