@@ -95,6 +95,27 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertIn("Restart=no", quadlet)
         self.assertNotIn("@@", quadlet)
 
+    def test_supervisor_fingerprint_tracks_the_supervisor_sources(self):
+        fp = provision._supervisor_fingerprint(REPO_ROOT)
+        self.assertEqual(len(fp), 16)
+        self.assertEqual(fp, provision._supervisor_fingerprint(REPO_ROOT))
+        tmp = tempfile.mkdtemp(prefix="cadger-assets-")
+        try:
+            import shutil
+            shutil.copytree(os.path.join(REPO_ROOT, "src", "supervisor"),
+                            os.path.join(tmp, "src", "supervisor"))
+            os.makedirs(os.path.join(tmp, "tools"))
+            shutil.copyfile(os.path.join(REPO_ROOT, "tools", "assemble.sh"),
+                            os.path.join(tmp, "tools", "assemble.sh"))
+            same = provision._supervisor_fingerprint(tmp)
+            self.assertEqual(same, fp)
+            with open(os.path.join(tmp, "src", "supervisor", "main.sh"), "a", encoding="utf-8") as fh:
+                fh.write("\n# changed\n")
+            self.assertNotEqual(provision._supervisor_fingerprint(tmp), fp)
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_render_detects_leftover_placeholder(self):
         with self.assertRaises(provision.ProvisionError):
             provision.render("a @@MISSING@@ b", {"OTHER": "x"})

@@ -4,6 +4,7 @@ Renders the systemd/polkit/quadlet templates, resolves and builds an engine
 image (rootful podman, the quadlet runs it as the unprivileged cadger uid),
 generates the NVIDIA CDI specification and records the GPU facts.
 """
+import hashlib
 import json
 import os
 import re
@@ -254,6 +255,34 @@ def latest_release(repo):
     return tag
 
 
+def _supervisor_fingerprint(assets):
+    """Short hash of the supervisor sources and assembler shipped in `assets`.
+
+    The engine image embeds the assembled supervisor: a cadger update that changes
+    only the supervisor script must rebuild that image layer, while an unchanged
+    supervisor keeps the image as-is (even when the engine source did not move).
+    """
+    digest = hashlib.sha256()
+    roots = [os.path.join(assets, "src", "supervisor")]
+    extra = os.path.join(assets, "tools", "assemble.sh")
+    files = [extra] if os.path.isfile(extra) else []
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for name in sorted(filenames):
+                files.append(os.path.join(dirpath, name))
+    for path in files:
+        rel = os.path.relpath(path, assets).replace(os.sep, "/")
+        digest.update(rel.encode("utf-8") + b"\0")
+        try:
+            with open(path, "rb") as fh:
+                digest.update(fh.read())
+        except OSError:
+            digest.update(b"<missing>")
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
 def _stage_supervisor(assets, paths):
     """Assemble the supervisor script and stage its build context. Returns the context dir."""
     stage = os.path.join(paths.build_dir, "supervisor")
@@ -300,6 +329,7 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
     previous = image + ".previous"
     built_path = os.path.join(paths.engines_dir, "%s.built" % engine)
     built = util.read_kv(built_path)
+    supervisor_fp = _supervisor_fingerprint(assets)
     os.makedirs(paths.build_dir, mode=0o700, exist_ok=True)
     try:
         os.chmod(paths.build_dir, 0o700)
@@ -319,13 +349,14 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
                 "with a DIGEST_<flavor>, or a rebuild would change what runs" % (engine, resolved))
         if image_override and "@sha256:" not in resolved:
             util.warn("engine image overridden by --engine-image and not digest-pinned: %s" % resolved)
-        if built.get("ref") == resolved and built.get("image") == image and image_exists(image):
+        if built.get("ref") == resolved and built.get("image") == image \
+                and built.get("supervisor") == supervisor_fp and image_exists(image):
             util.ok("engine image already built from %s: not rebuilding" % resolved)
             return image
         stage = _stage_supervisor(assets, paths)
         util.step("Building the %s image (from %s)" % (engine, resolved))
         _build("--build-arg", "ENGINE_IMAGE=%s" % resolved, "-t", image, stage)
-        _record_built(built_path, resolved, "", image, paths)
+        _record_built(built_path, resolved, "", image, paths, supervisor_fp)
         return image
 
     url = (desc.get("BUILD_URL") or "").strip()
@@ -356,7 +387,7 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
     if not commit:
         raise ProvisionError("cannot read the commit of the engine source in %s" % src)
     if built.get("ref") == ref and built.get("commit") == commit and built.get("image") == image \
-            and image_exists(image):
+            and built.get("supervisor") == supervisor_fp and image_exists(image):
         util.ok("engine image already built from %s (%s): not rebuilding" % (ref, commit[:12]))
         return image
 
@@ -385,16 +416,16 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
     stage = _stage_supervisor(assets, paths)
     util.step("Wrapping the engine image with cadger's supervisor")
     _build("--build-arg", "ENGINE_IMAGE=%s" % image, "-t", image, stage)
-    _record_built(built_path, ref, commit, image, paths)
+    _record_built(built_path, ref, commit, image, paths, supervisor_fp)
     util.ok("engine %s (%s)" % (ref, commit[:12]))
     return image
 
 
-def _record_built(path, ref, commit, image, paths):
+def _record_built(path, ref, commit, image, paths, supervisor=""):
     try:
         uid, gid = ids(paths)
     except (KeyError, OSError):
         uid = gid = None
-    text = ("ref=%s\ncommit=%s\nimage=%s\nbuilt=%s\n"
-            % (ref, commit, image, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    text = ("ref=%s\ncommit=%s\nimage=%s\nsupervisor=%s\nbuilt=%s\n"
+            % (ref, commit, image, supervisor, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
     util.write_atomic(path, text, mode=0o640, uid=uid, gid=gid)
