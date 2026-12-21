@@ -34,6 +34,7 @@ class FakeHost:
         self.active = set()
         self.calls = []
         self.start_result = True
+        self.start_marks_active = True
 
     def boot_id(self):
         return self.boot_id_value
@@ -48,7 +49,8 @@ class FakeHost:
         self.calls.append(("start", unit))
         if not self.start_result:
             return False
-        self.active.add(unit)
+        if self.start_marks_active:
+            self.active.add(unit)
         return True
 
     def stop_unit(self, unit):

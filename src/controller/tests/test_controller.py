@@ -182,6 +182,21 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.assertEqual(self.h.phase, "starting")
         self.assertEqual(self.h.calls().count(("start", UNIT)), 2)
 
+    def test_starting_waits_for_the_systemd_start_grace(self):
+        # `systemctl start --no-block` returns before systemd reports "active": a unit
+        # not active yet inside the grace window must not be declared failed.
+        self.h.host.start_marks_active = False
+        self.h.tick()
+        self.assertEqual(self.h.phase, "starting")
+        self.h.tick()
+        self.assertEqual(self.h.phase, "starting")
+        self.assertEqual(self.h.calls().count(("start", UNIT)), 1)
+        self.h.controller._started_at -= 11     # grace over, still inactive -> failure
+        self.h.tick()
+        self.assertEqual(self.h.phase, "idle")
+        self.h.tick()
+        self.assertEqual(self.h.calls().count(("start", UNIT)), 1)   # backoff, no spin
+
     def test_unit_not_loaded_waits_without_starting(self):
         self.h.host.units_loaded = False
         self.h.tick()
@@ -296,6 +311,24 @@ class ControllerBenchTests(unittest.TestCase):
         _, err = self.h.controller.request_bench("quick")
         self.assertEqual(err[:2], (409, "retired"))
 
+    def test_bench_tolerates_a_unit_that_is_not_yet_active(self):
+        self._serving()
+        self.h.set_ready(False)
+        self.h.host.start_marks_active = False
+        op, err = self.h.controller.request_bench("quick")
+        self.assertIsNone(err)
+        self.h.tick()                       # drain -> start bench (unit job queued)
+        self.assertEqual(self.h.phase, "benchmarking")
+        self.assertEqual(self.h.controller.get_operation(op["id"])["state"], "running")
+        self.h.tick()                       # not active yet, but inside the grace window
+        self.assertEqual(self.h.phase, "benchmarking")
+        self.assertEqual(self.h.controller.get_operation(op["id"])["state"], "running")
+        self.h.host.active.add(UNIT)        # systemd picked the job up, engine answers
+        self.h.set_ready(True)
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        self.assertEqual(self.h.controller.get_operation(op["id"])["state"], "done")
+
     def test_bench_aborts_and_restores_env_when_a_human_arrives(self):
         self._serving()
         self.h.set_ready(False)
@@ -322,8 +355,9 @@ class ControllerBenchTests(unittest.TestCase):
         self.h.tick()
         self.assertEqual(self.h.phase, "benchmarking")
         self.assertEqual(engine.read_kv(self.h.config.engine_env_path).get("TUNE"), "thorough")
-        # the engine exits during setup
+        # the engine exits during setup (after the start grace window)
         self.h.host.active.discard(UNIT)
+        self.h.controller._bench["started_at"] -= 11
         self.h.tick()
         self.assertEqual(self.h.phase, "idle")
         current = self.h.controller.get_operation(op["id"])

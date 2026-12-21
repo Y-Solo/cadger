@@ -54,7 +54,11 @@ capture_flags() {
         cadger_warn "cannot keep the engine's option list in ${CF_STORE%/}/.cadger - leaving it unknown"
         return 0
     fi
-    if [ -s "$CF_PATH" ] && [ -n "$(find "$CF_PATH" -newer "$CF_DESC" 2>/dev/null)" ]; then
+    # A cached answer only counts when it named at least one --option: on a source-built
+    # engine the very first capture runs before the checkout exists, produces an error
+    # instead of a catalogue, and must be retried on the next start (not cached for ever).
+    if [ -s "$CF_PATH" ] && grep -q -e '--[A-Za-z0-9]' "$CF_PATH" \
+       && [ -n "$(find "$CF_PATH" -newer "$CF_DESC" 2>/dev/null)" ]; then
         cadger_log "the engine's options are already known: $CF_PATH"
         return 0
     fi
@@ -73,12 +77,12 @@ capture_flags() {
     kill_tree KILL "$CF_TREE"
     wait "$CHILD" 2>/dev/null
     CHILD=""
-    if [ -s "$CF_PATH.part" ]; then
+    if [ -s "$CF_PATH.part" ] && grep -q -e '--[A-Za-z0-9]' "$CF_PATH.part"; then
         mv "$CF_PATH.part" "$CF_PATH"
-        cadger_log "the engine named $(grep -o -- '--[A-Za-z0-9][A-Za-z0-9._-]*' "$CF_PATH" | sort -u | wc -l) options"
+        cadger_log "the engine named $(grep -o -e '--[A-Za-z0-9][A-Za-z0-9._-]*' "$CF_PATH" | sort -u | wc -l) options"
     else
-        rm -f "$CF_PATH.part"
-        cadger_warn "the engine said nothing about its options (--help produced no output)"
+        rm -f "$CF_PATH.part" "$CF_PATH"
+        cadger_warn "the engine did not name any option (not ready yet?) - will ask again at the next start"
     fi
 }
 

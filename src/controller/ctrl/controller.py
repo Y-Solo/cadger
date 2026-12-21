@@ -39,6 +39,10 @@ PHASES = ("booting", "idle", "starting", "serving", "draining", "human", "off",
 
 # Engine unit stop deadline: the quadlet's TimeoutStopSec is 120s, give it a bit more.
 STOP_TIMEOUT = 130.0
+# After `systemctl start --no-block`, systemd needs a moment before `is-active`
+# reports activating/active. Without this grace the controller (and the benchmark)
+# mistook a unit that was still starting for a failed one and waited the retry delay.
+START_GRACE = 10.0
 # Delay before retrying a failed start (settings restored or not).
 RETRY_SECS = 30.0
 # Delay before restarting after a failed benchmark restored the previous settings.
@@ -427,7 +431,9 @@ class Controller:
                 log.info("engine %s answers on loopback: serving", self._running_engine)
                 self._set_phase("serving")
                 return
-            if not self.host.unit_active(unit):
+            # Only judge the unit failed once systemd had time to pick up the start job:
+            # right after `systemctl start --no-block` it may still answer "inactive".
+            if now - self._started_at >= START_GRACE and not self.host.unit_active(unit):
                 self._start_failed(now, unit)
             return
 
@@ -652,8 +658,10 @@ class Controller:
             self._bench_finish_failed(op, key, prev, "cannot write the engine environment: %s" % exc)
             return
         self._running_engine = eng
+        self._started_at = now
         self._bench = {"op": op, "mode": mode, "step": "starting", "engine": eng,
-                       "key": key, "prev": prev, "deadline": now + cfg.bench_timeout}
+                       "key": key, "prev": prev, "started_at": now,
+                       "deadline": now + cfg.bench_timeout}
         log.info("benchmark %s: mode=%s (%s=%s), removed %d recorded config(s)",
                  op["id"], mode, key, mode, len(removed))
         self._set_phase("benchmarking", "benchmark %s: %s=%s" % (op["id"], key, mode))
@@ -685,7 +693,7 @@ class Controller:
             self.ctx.idle.touch()
             self._set_phase("serving", "benchmark %s finished" % op["id"])
             return
-        if not self.host.unit_active(unit):
+        if now - b.get("started_at", 0.0) >= START_GRACE and not self.host.unit_active(unit):
             tail, _ = engine.log_tail(cfg, eng, self.ctx.models.read())
             launch, _ = engine.launch_tail(cfg, eng)
             self._bench_finish_failed(
