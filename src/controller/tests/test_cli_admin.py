@@ -20,8 +20,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual((args.lines, args.follow), (50, True))
         args = parser.parse_args(["fetch", "--url", "http://x/a.gguf", "--name", "a.gguf"])
         self.assertEqual(args.name, "a.gguf")
-        for cmd in ("wake", "models", "doctor", "restart", "version"):
+        for cmd in ("wake", "models", "doctor", "restart", "version", "uninstall"):
             self.assertEqual(parser.parse_args([cmd]).cmd, cmd)
+        self.assertTrue(parser.parse_args(["uninstall", "--keep-data"]).keep_data)
 
     def test_status_has_no_command_falls_back_to_usage(self):
         self.assertEqual(cli.main([]), 0)

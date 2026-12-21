@@ -230,9 +230,9 @@ sudo cadger-admin token-rotate     # new token, printed once
 | `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
 | `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin` | Python package, CLI, root-only helper |
 
-`sudo ./uninstall.sh` (`KEEP_DATA=1` to back the model store up first) removes all of it;
-the Wake-on-LAN setting on a NetworkManager profile and `/etc/cdi/nvidia.yaml` are left in
-place and reported.
+`cadger uninstall` (or `sudo ./uninstall.sh` from a checkout; `KEEP_DATA=1` / `--keep-data`
+to back the model store up first) removes all of it; the Wake-on-LAN setting on a
+NetworkManager profile and `/etc/cdi/nvidia.yaml` are left in place and reported.
 
 ## CLI (on the PC gaming, no root)
 
@@ -246,6 +246,7 @@ cadger logs [-n N] [--follow]
 cadger doctor               controller-side diagnostics
 cadger restart              restart the engine with the current settings
 cadger fetch --url U --name N [--sha256 H] [--size B]
+cadger uninstall [--keep-data]
 cadger version
 ```
 

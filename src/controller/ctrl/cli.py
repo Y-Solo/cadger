@@ -14,6 +14,7 @@ sitting in front of the PC gaming.
   doctor                 controller-side diagnostics (exit 1 on a failure)
   restart                restart the engine with the current settings
   fetch --url ... --name ...  download a model file into the store (operation)
+  uninstall [--keep-data]     remove cadger from this PC gaming (runs sudo)
   version
 """
 import argparse
@@ -295,6 +296,25 @@ def cmd_restart(args):
     return 0
 
 
+UNINSTALL_BIN = "/usr/local/libexec/cadger/uninstall.sh"
+
+
+def cmd_uninstall(args):
+    """Hand over to the root-owned uninstaller (asks for sudo's password itself)."""
+    if not os.path.exists(UNINSTALL_BIN):
+        print("cadger: %s not found - is cadger installed?" % UNINSTALL_BIN, file=sys.stderr)
+        return 1
+    root = getattr(os, "geteuid", lambda: 1)() == 0
+    cmd = [UNINSTALL_BIN] if root else ["sudo", UNINSTALL_BIN]
+    if args.keep_data:
+        cmd.append("--keep-data")
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as exc:
+        print("cadger: cannot run %s: %s" % (" ".join(cmd), exc), file=sys.stderr)
+        return 1
+
+
 def cmd_fetch(args):
     body = {"url": args.url, "name": args.name}
     if args.sha256:
@@ -343,6 +363,9 @@ def build_parser():
     p_fetch.add_argument("--name", required=True, help="plain .gguf file name")
     p_fetch.add_argument("--sha256", default="")
     p_fetch.add_argument("--size", type=int, default=None)
+    p_uninstall = sub.add_parser("uninstall", help="remove cadger from this PC gaming (sudo)")
+    p_uninstall.add_argument("--keep-data", action="store_true",
+                             help="back the model store up to <your home>/cadger-models.bak first")
     sub.add_parser("version", help="print the version")
     return parser
 
@@ -353,7 +376,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     handlers = {"status": cmd_status, "wake": cmd_wake, "models": cmd_models,
                 "model": cmd_model, "bench": cmd_bench, "logs": cmd_logs,
-                "doctor": cmd_doctor, "restart": cmd_restart, "fetch": cmd_fetch}
+                "doctor": cmd_doctor, "restart": cmd_restart, "fetch": cmd_fetch,
+                "uninstall": cmd_uninstall}
     if args.cmd is None:
         parser.print_help()
         return 0
