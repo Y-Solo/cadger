@@ -67,8 +67,9 @@ short timeout (30 min safety net only). Rollback restores the previous
 image/built record, stops the broken container, quarantines the failed digest
 (`rejected_ref` + `rejected_version`) so it is not retried until a newer image
 digest appears or **cadger itself changes version** (one retry per cadger
-version), and reports
-`state: rolled_back` / `reason` in `/api/v1/state`
+version). While a verification is pending, the controller holds the idle
+power-off (so a short `IDLE_TIMEOUT` can never cut verification/rollback short),
+and reports `state: rolled_back` / `reason` in `/api/v1/state`
 (`engine_update`), `/api/v1/doctor` (warning check), the Hermes pane banner and
 `sudo cadger-admin engine update --rollback` (manual rollback) / `--check`
 (immediate registry check). A pre-apply smoke-test failure is reported the same
