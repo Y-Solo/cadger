@@ -197,6 +197,28 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.h.tick()
         self.assertEqual(self.h.calls().count(("start", UNIT)), 1)   # backoff, no spin
 
+    def test_drain_waits_for_a_deactivating_unit_before_restarting(self):
+        # Real systemd answers "deactivating" right after `systemctl stop --no-block`:
+        # the drain must wait for the unit to be at rest, not start it during its stop.
+        self.h.host.deactivate_on_stop = True
+        self.h.set_ready(True)
+        self.h.tick()
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        self.h.set_ready(False)
+        accepted, _, _ = self.h.controller.request_restart()
+        self.assertTrue(accepted)
+        self.h.tick()                       # stop issued; unit is deactivating -> draining
+        self.assertEqual(self.h.phase, "draining")
+        self.assertEqual(self.h.calls().count(("start", UNIT)), 1)
+        self.h.tick()                       # still deactivating: no start issued
+        self.assertEqual(self.h.phase, "draining")
+        self.assertEqual(self.h.calls().count(("start", UNIT)), 1)
+        self.h.host.deactivating.discard(UNIT)   # the stop job is finished
+        self.h.tick()                       # now idle -> starting with a clean start
+        self.assertEqual(self.h.phase, "starting")
+        self.assertEqual(self.h.calls().count(("start", UNIT)), 2)
+
     def test_unit_not_loaded_waits_without_starting(self):
         self.h.host.units_loaded = False
         self.h.tick()

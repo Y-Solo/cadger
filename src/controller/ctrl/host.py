@@ -29,12 +29,14 @@ class SystemHost:
             return None
 
     def unit_active(self, unit):
-        # "activating" counts: `systemctl start --no-block` returns before the job
-        # is done, and the unit is on its way up, not failed.
+        # "activating" / "deactivating" / "reloading" all count as "the unit is in
+        # transition, not at rest": `systemctl start --no-block` returns before the job
+        # is done, and a unit that is still DEACTIVATING must not be reported stopped -
+        # otherwise the controller starts it again while its stop job is running.
         result = self._systemctl("is-active", unit, timeout=10)
         if result is None:
             return False
-        return result.stdout.strip() in ("active", "activating", "reloading")
+        return result.stdout.strip() in ("active", "activating", "reloading", "deactivating")
 
     def unit_loaded(self, unit):
         result = self._systemctl("show", "-p", "LoadState", "--value", unit, timeout=10)

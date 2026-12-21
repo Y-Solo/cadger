@@ -44,6 +44,25 @@ class WatchTests(unittest.TestCase):
         reply[0] = False
         self.assertFalse(engine_listening(cfg, opener=opener))
 
+    def test_system_host_unit_active_states(self):
+        import types
+        from ctrl.config import Config
+        from ctrl.host import SystemHost
+
+        states = {"active": "active", "deactivating": "deactivating", "activating": "activating",
+                  "reloading": "reloading", "inactive": "inactive", "failed": "failed"}
+
+        def runner(cmd, **kwargs):
+            unit = cmd[-1]
+            return types.SimpleNamespace(returncode=0 if states[unit] in ("active",) else 3,
+                                         stdout=states[unit] + "\n", stderr="")
+
+        host = SystemHost(Config.load({}), runner=runner)
+        for unit in ("active", "activating", "reloading", "deactivating"):
+            self.assertTrue(host.unit_active(unit), unit)
+        for unit in ("inactive", "failed"):
+            self.assertFalse(host.unit_active(unit), unit)
+
     def test_watch_loop_calls_tick_until_stopped(self):
         from ctrl import watch
 

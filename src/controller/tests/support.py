@@ -32,6 +32,8 @@ class FakeHost:
         self.units_loaded = True
         self.loaded = set()
         self.active = set()
+        self.deactivating = set()
+        self.deactivate_on_stop = False
         self.calls = []
         self.start_result = True
         self.start_marks_active = True
@@ -40,7 +42,7 @@ class FakeHost:
         return self.boot_id_value
 
     def unit_active(self, unit):
-        return unit in self.active
+        return unit in self.active or unit in self.deactivating
 
     def unit_loaded(self, unit):
         return self.units_loaded or unit in self.loaded
@@ -51,11 +53,14 @@ class FakeHost:
             return False
         if self.start_marks_active:
             self.active.add(unit)
+            self.deactivating.discard(unit)
         return True
 
     def stop_unit(self, unit):
         self.calls.append(("stop", unit))
         self.active.discard(unit)
+        if self.deactivate_on_stop:
+            self.deactivating.add(unit)
         return True
 
 
