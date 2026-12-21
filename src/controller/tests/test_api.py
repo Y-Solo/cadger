@@ -56,7 +56,9 @@ class ApiControlTests(ServerTestCase):
     def test_settings_get_and_put(self):
         status, doc, _ = self.h.request("GET", "/api/v1/settings")
         self.assertEqual(status, 200)
-        self.assertEqual(doc, {"idle_timeout": 300, "engine": "polystrata", "proxy_port": 8081})
+        self.assertEqual(doc, {"idle_timeout": 300, "engine": "polystrata",
+                               "engine_auto_update": False, "cadger_auto_update": False,
+                               "proxy_port": 8081})
         status, doc, _ = self.h.request("PUT", "/api/v1/settings", body={"idle_timeout": 120})
         self.assertEqual(status, 200)
         self.assertEqual(doc["changed"], ["IDLE_TIMEOUT"])

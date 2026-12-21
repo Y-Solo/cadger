@@ -178,6 +178,9 @@ def parse_args(argv):
     parser.add_argument("--no-wol", action="store_true", help="do not configure Wake-on-LAN")
     parser.add_argument("--yes", "-y", action="store_true", help="unattended: never ask a question")
     parser.add_argument("--dry-run", action="store_true", help="detect everything, change nothing")
+    parser.add_argument("--no-restart", action="store_true",
+                        help="update the files only; do not restart the controller "
+                             "(used by cadger's self-update before a power-off)")
     args = parser.parse_args(argv)
     if args.idle_timeout is not None:
         if not args.idle_timeout.strip().isascii() or not args.idle_timeout.strip().isdigit():
@@ -517,7 +520,9 @@ def deploy_code(assets, paths):
             util.copy_file(src, dst, mode=0o755 if rel.endswith(".sh") else 0o644)
     for tpl in ("cadger-engine.container.in", "cadger-controller.service.in",
                 "cadger-engine-update.service.in", "cadger-engine-update-now.service.in",
-                "cadger-engine-update.timer", "cadger-engine-selftest.service.in"):
+                "cadger-engine-update.timer", "cadger-engine-selftest.service.in",
+                "cadger-update.service.in", "cadger-update-now.service.in",
+                "cadger-update.timer"):
         util.copy_file(os.path.join(assets, "systemd", tpl),
                        os.path.join(stage_assets, "systemd", tpl), mode=0o644)
     for root, _dirs, _files in os.walk(stage):
@@ -589,10 +594,20 @@ def write_controller_unit(paths, assets, python_bin):
     util.write_atomic(paths.update_timer, provision.update_timer_text(assets), mode=0o644)
     util.write_atomic(paths.selftest_unit, provision.selftest_service_text(assets, paths),
                       mode=0o644)
+    util.write_atomic(paths.self_update_unit,
+                      provision.self_update_service_text(assets, paths), mode=0o644)
+    util.write_atomic(paths.self_update_now_unit,
+                      provision.self_update_service_text(assets, paths, at_poweroff=True),
+                      mode=0o644)
+    util.write_atomic(paths.self_update_timer, provision.self_update_timer_text(assets),
+                      mode=0o644)
     util.ok(paths.update_unit)
     util.ok(paths.update_now_unit)
     util.ok(paths.update_timer)
     util.ok(paths.selftest_unit)
+    util.ok(paths.self_update_unit)
+    util.ok(paths.self_update_now_unit)
+    util.ok(paths.self_update_timer)
 
 
 def install_polkit(paths, assets, backend):
@@ -767,6 +782,9 @@ def main(argv=None):
     settings_path = os.path.join(paths.state_dir, "settings.conf")
     models.set_key(settings_path, "ENGINE", engine)
     models.set_key(settings_path, "IDLE_TIMEOUT", str(idle_timeout))
+    for switch in ("ENGINE_AUTO_UPDATE", "CADGER_AUTO_UPDATE"):
+        if switch not in existing_settings:
+            models.set_key(settings_path, switch, "off")
     try:
         os.chmod(settings_path, 0o640)
         os.chown(settings_path, uid, gid)
@@ -838,6 +856,11 @@ def main(argv=None):
     util.run(["systemctl", "daemon-reload"], check=True)
     util.run(["systemctl", "enable", "cadger-controller.service"], capture=True)
     util.run(["systemctl", "enable", "--now", "cadger-engine-update.timer"], capture=True)
+    util.run(["systemctl", "enable", "--now", "cadger-update.timer"], capture=True)
+    if args.no_restart:
+        util.info("--no-restart: the updated cadger starts with the next controller start")
+        closing(paths, token, net, engine)
+        return 0
     util.run(["systemctl", "restart", "cadger-controller.service"])
     active = False
     for _ in range(15):

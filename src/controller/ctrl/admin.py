@@ -4,7 +4,9 @@
   token-show                   print the current token
   engine validate <file|name>  check an engine descriptor statically
   engine add <name>            build/pull the engine image and its quadlet
+  engine update [flags]        automatic engine updates (opt-in; --check, --drill, ...)
   engine list                  list installed descriptors and built records
+  self-update [flags]          automatic cadger updates (opt-in; --check, --at-poweroff)
   doctor [--fix]               root-level diagnostics, and the safe repairs
   restart                      restart cadger-controller.service
   uninstall [--keep-data]      remove everything the installer created
@@ -26,7 +28,8 @@ try:
 except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Linux)
     pwd = None
 
-from . import engine, provision, update, util
+from . import engine, provision, selfupdate, update, util
+from .layout import installed_version
 from .layout import INSTALLED_ASSETS, Paths
 from .util import fail, info, ok, step, warn
 
@@ -263,6 +266,23 @@ def root_checks(paths):
     except Exception as exc:  # noqa: BLE001
         checks.append(_check("api", "fail", "the controller API does not answer on port %d: %s"
                              % (port, exc), "sudo cadger-admin restart"))
+    cadupd = selfupdate.public_status(paths.state_dir)
+    if cadupd.get("state") in ("rolled_back", "failed"):
+        checks.append(_check("cadger_update", "warn",
+                             "cadger self-update %s (%s): %s"
+                             % (cadupd.get("state"), cadupd.get("failed_version", "?"),
+                                cadupd.get("reason", "no detail")),
+                             "the previous cadger installation was restored; report this to "
+                             "the cadger maintainer"))
+    elif cadupd.get("state") == "pending":
+        checks.append(_check("cadger_update", "info",
+                             "cadger %s installed, waiting for controller verification"
+                             % cadupd.get("attempt_version", "?")))
+    elif cadupd.get("state") == "verified":
+        checks.append(_check("cadger_update", "ok",
+                             "self-update verified: cadger %s"
+                             % cadupd.get("verified_version",
+                                          cadupd.get("attempt_version", installed_version()))))
     # recent journal warnings
     if util.have("journalctl"):
         out = util.run(["journalctl", "-q", "-u", SERVICE, "--since", "24h ago", "-n", "200",
@@ -475,9 +495,45 @@ def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False,
              % (name, result.get("reason", "")))
     elif event in ("rejected", "apply_failed", "check_failed", "pull_failed"):
         fail("engine %s: %s: %s" % (name, event, result.get("error", "")))
+    elif event == "disabled":
+        info("engine %s: automatic engine updates are disabled (ENGINE_AUTO_UPDATE=off in "
+             "settings.conf; enable with: PUT /api/v1/settings {\"engine_auto_update\": true})"
+             % name)
+    elif event == "waiting_cadger":
+        info("engine %s: the new image requires cadger >= %s; waiting for a cadger update"
+             % (name, result.get("version", "?")))
     elif event in ("ready",):
         info("engine %s: update downloaded (%s), waiting for a safe moment to apply"
              % (name, result.get("ref", "")))
+    return 0
+
+
+# --- cadger self-update ---------------------------------------------------------
+def cmd_self_update(paths, check=False, at_poweroff=False):
+    result = selfupdate.tick(paths, force_check=check, apply_only=at_poweroff)
+    event = result.get("event", "")
+    if event == "applied":
+        ok("cadger %s: update installed%s" % (
+            result.get("version", "?"),
+            " (takes effect at the next boot)" if result.get("deferred") else
+            " - the controller restarts on the new version"))
+    elif event == "verified":
+        ok("cadger %s: update verified" % result.get("version", "?"))
+    elif event == "rolled_back":
+        fail("cadger: update ROLLED BACK automatically: %s" % result.get("reason", ""))
+    elif event in ("check_failed", "download_failed", "apply_failed"):
+        fail("cadger self-update: %s: %s" % (event, result.get("error", "")))
+    elif event == "ready":
+        info("cadger %s: update downloaded, waiting for a safe moment to apply"
+             % result.get("version", "?"))
+    elif event == "up_to_date":
+        info("cadger %s is up to date" % result.get("version", installed_version()))
+    elif event == "quarantined":
+        info("cadger %s was rolled back earlier and is quarantined; waiting for a newer release"
+             % result.get("version", "?"))
+    elif event == "disabled":
+        info("automatic cadger updates are disabled (CADGER_AUTO_UPDATE=off in settings.conf; "
+             "enable with: PUT /api/v1/settings {\"cadger_auto_update\": true})")
     return 0
 
 
@@ -518,8 +574,10 @@ def cmd_uninstall(paths, keep_data=False):
     util.run(["systemctl", "stop", SERVICE], capture=True, quiet=True)
     util.run(["systemctl", "disable", SERVICE], capture=True, quiet=True)
     util.run(["systemctl", "disable", "--now", "cadger-engine-update.timer"], capture=True, quiet=True)
+    util.run(["systemctl", "disable", "--now", "cadger-update.timer"], capture=True, quiet=True)
     for unit in (paths.update_unit, paths.update_now_unit, paths.update_timer,
-                 paths.selftest_unit):
+                 paths.selftest_unit, paths.self_update_unit, paths.self_update_now_unit,
+                 paths.self_update_timer):
         util.run(["systemctl", "stop", os.path.basename(unit)], capture=True, quiet=True)
 
     step("2/5 model store")
@@ -554,8 +612,9 @@ def cmd_uninstall(paths, keep_data=False):
     if os.path.isdir(paths.build_dir):
         util.rm(paths.build_dir)
     for path in (paths.controller_unit, paths.update_unit, paths.update_now_unit,
-                 paths.update_timer, paths.selftest_unit, paths.polkit_file, paths.cadger_bin,
-                 paths.admin_bin, paths.uninstall_bin):
+                 paths.update_timer, paths.selftest_unit, paths.self_update_unit,
+                 paths.self_update_now_unit, paths.self_update_timer, paths.polkit_file,
+                 paths.cadger_bin, paths.admin_bin, paths.uninstall_bin):
         if os.path.exists(path):
             util.rm(path)
             info("removed %s" % path)
@@ -616,6 +675,11 @@ def build_parser():
     p_add.add_argument("--ref", default="", help="source ref for a source-only engine")
     p_add.add_argument("--image", default="", help="override the resolved engine image")
     eng_sub.add_parser("list", help="list installed descriptors")
+    p_self = sub.add_parser("self-update", help="check/install cadger releases (automatic)")
+    p_self.add_argument("--check", action="store_true",
+                        help="query GitHub now instead of waiting for the hourly check")
+    p_self.add_argument("--at-poweroff", action="store_true",
+                        help="install an already downloaded release (controller hook)")
     sub.add_parser("restart", help="restart cadger-controller.service")
     p_un = sub.add_parser("uninstall", help="remove cadger from this PC")
     p_un.add_argument("--keep-data", action="store_true",
@@ -655,6 +719,8 @@ def main(argv=None):
                                      rollback_now=args.rollback, drill=args.drill)
         parser.parse_args(["engine", "--help"])
         return 2
+    if args.cmd == "self-update":
+        return cmd_self_update(paths, check=args.check, at_poweroff=args.at_poweroff)
     if args.cmd == "restart":
         return cmd_restart(paths)
     if args.cmd == "uninstall":

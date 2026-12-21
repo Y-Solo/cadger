@@ -18,10 +18,10 @@
 //       suspend while the engine holds the GPU. Shutdown is NOT inhibited, so
 //       cadger's own idle power-off keeps working.
 //
-//   (c) manage-units on EXACTLY cadger-engine-*.service, and only
-//       start / stop / restart. The unit name is checked HERE, in the rule:
-//       granting the account manage-units outright would let it restart ANY
-//       service on the machine.
+//   (c) manage-units on EXACTLY cadger-engine-*.service and
+//       cadger-update-*.service, and only start / stop / restart. The unit
+//       names are checked HERE, in the rule: granting the account
+//       manage-units outright would let it restart ANY service on the machine.
 //
 // No human user is a member of any cadger group and no human needs any of
 // this: models, settings and engines are managed through the API.
@@ -56,7 +56,8 @@ polkit.addRule(function(action, subject) {
         var unit = action.lookup("unit");
         var verb = action.lookup("verb");
         if (typeof unit === "string" &&
-            unit.indexOf("cadger-engine-") === 0 &&
+            (unit.indexOf("cadger-engine-") === 0 ||
+             unit.indexOf("cadger-update-") === 0) &&
             unit.slice(-8) === ".service" &&
             (verb === "start" || verb === "stop" || verb === "restart")) {
             return polkit.Result.YES;

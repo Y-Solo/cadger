@@ -77,6 +77,7 @@ class InstallHelpersTests(unittest.TestCase):
         polkit = provision.polkit_text(assets, paths)
         self.assertIn('subject.user !== "cadger"', polkit)
         self.assertIn("cadger-engine-", polkit)
+        self.assertIn("cadger-update-", polkit)
         self.assertIn("inhibit-block-sleep", polkit)
         self.assertNotIn("isInGroup", polkit)
         self.assertNotIn("@@", polkit)

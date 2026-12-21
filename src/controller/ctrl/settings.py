@@ -41,3 +41,12 @@ class Settings:
 
     def get(self, key, default=None):
         return self.all().get(key, default)
+
+
+def auto_enabled(settings_path, key):
+    """True only when a settings.conf switch explicitly says on/1/yes/true.
+
+    Automatic updates are opt-in: missing or anything else means disabled.
+    """
+    raw = str(Settings(settings_path).get(key, "off") or "").strip().lower()
+    return raw in ("1", "on", "yes", "true")

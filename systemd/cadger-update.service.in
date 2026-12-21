@@ -1,0 +1,23 @@
+# =============================================================================
+# systemd/cadger-update.service.in - automatic cadger self-update pass.
+#
+# Run every 30 s by cadger-update.timer. Checks the latest stable GitHub release
+# at most once an hour; a newer cadger tarball is tiny and is downloaded and
+# verified in the background (SHA256SUMS + GitHub asset digest + cosign when
+# installed). It is installed only while the engine is not serving: during
+# human/off (controller restarted on the new version) or before power-off via
+# cadger-update-now.service (`--no-restart`; the new code starts at next boot).
+# The new version must answer as the controller within 90 s, otherwise the
+# previous installation is restored automatically and the version quarantined.
+# =============================================================================
+[Unit]
+Description=cadger self-update check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=/usr/local/libexec/cadger-admin self-update
+Nice=19
+TimeoutStartSec=900

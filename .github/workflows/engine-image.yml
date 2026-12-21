@@ -88,6 +88,7 @@ jobs:
           fi
 
       - name: Check cadger's descriptor and required engine flags
+        id: contract
         if: steps.check.outputs.exists == 'no'
         run: |
           set -eu
@@ -104,6 +105,8 @@ jobs:
               raise SystemExit("descriptor declares no REQUIRED_FLAGS")
           print("descriptor ok; required flags:", " ".join(flags))
           PY
+          min_cadger=$(python3 -c 'import os,sys; sys.path.insert(0,"src/controller"); from ctrl import util; print((util.read_kv(os.environ["ENGINE_DESCRIPTOR"]).get("MIN_CADGER") or "").strip())')
+          echo "min_cadger=${min_cadger}" >> "$GITHUB_OUTPUT"
 
       - name: Free disk space on the runner (a CUDA source build needs the room)
         if: steps.check.outputs.exists == 'no'
@@ -118,19 +121,20 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
           COMMIT: ${{ steps.release.outputs.commit }}
           VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
+          MIN_CADGER: ${{ steps.contract.outputs.min_cadger }}
         run: |
           set -eu
           git clone --depth 1 --branch "${TAG}" "https://github.com/${ENGINE_REPO}" engine-src
           actual=$(git -C engine-src rev-parse HEAD)
           [ "$actual" = "${COMMIT}" ] || { echo "tag ${TAG} moved: ${actual} != ${COMMIT}" >&2; exit 1; }
-          ( cd engine-src && docker build -f "${ENGINE_DOCKERFILE}" \
-              --build-arg "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04" \
-              --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
-              --build-arg "CUDA_ARCHITECTURES=${ENGINE_CUDA_ARCH}" \
-              --build-arg "STRATA_COMMIT=${COMMIT}" \
-              --label "org.opencontainers.image.revision=${COMMIT}" \
-              --label "org.opencontainers.image.version=${TAG}" \
-              -t "${VERSION_IMAGE}" . )
+          set -- --build-arg "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04" \
+                 --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
+                 --build-arg "CUDA_ARCHITECTURES=${ENGINE_CUDA_ARCH}" \
+                 --build-arg "STRATA_COMMIT=${COMMIT}" \
+                 --label "org.opencontainers.image.revision=${COMMIT}" \
+                 --label "org.opencontainers.image.version=${TAG}"
+          [ -z "${MIN_CADGER}" ] || set -- "$@" --label "com.cadger.min_version=${MIN_CADGER}"
+          ( cd engine-src && docker build -f "${ENGINE_DOCKERFILE}" "$@" -t "${VERSION_IMAGE}" . )
           docker build -f engines/extra-packages.Containerfile \
             --build-arg "ENGINE_IMAGE=${VERSION_IMAGE}" \
             --build-arg "BUILD_PACKAGES=${ENGINE_PACKAGES}" \

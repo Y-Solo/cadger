@@ -130,4 +130,6 @@ def image_metadata(image, timeout=DEFAULT_TIMEOUT):
     except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError) as exc:
         raise RegistryError("cannot read image metadata for %s: %s" % (image, exc)) from exc
     labels = (blob.get("config") or {}).get("Labels") or (blob.get("config") or {}).get("labels") or {}
-    return {"digest": digest, "revision": str(labels.get("org.opencontainers.image.revision") or "")}
+    return {"digest": digest,
+            "revision": str(labels.get("org.opencontainers.image.revision") or ""),
+            "min_cadger": str(labels.get("com.cadger.min_version") or "")}

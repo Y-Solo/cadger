@@ -15,6 +15,21 @@ INSTALL_DIR = os.path.dirname(PACKAGE_DIR)
 INSTALLED_ASSETS = os.path.join(INSTALL_DIR, "assets")
 
 
+def installed_version():
+    """The installed cadger version: ctrl/VERSION once installed, ./version in a checkout."""
+    for path in (os.path.join(PACKAGE_DIR, "VERSION"),
+                 os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(PACKAGE_DIR))),
+                              "version")):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                value = fh.read().strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return "0.0.0"
+
+
 def _rooted(root, path):
     return (root.rstrip("/") + path) if root else path
 
@@ -45,6 +60,15 @@ class Paths:
             root, "/etc/systemd/system/cadger-engine-update.timer")
         self.selftest_unit = env.get("CADGER_SELFTEST_UNIT_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-engine-selftest.service")
+        self.self_update_unit = env.get("CADGER_SELF_UPDATE_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-update.service")
+        self.self_update_now_unit = env.get("CADGER_SELF_UPDATE_NOW_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-update-now.service")
+        self.self_update_timer = env.get("CADGER_SELF_UPDATE_TIMER_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-update.timer")
+        self.boot_id_file = env.get("CADGER_BOOT_ID_FILE") or "/proc/sys/kernel/random/boot_id"
+        self.self_update_state = os.path.join(self.state_dir, "cadger-update.json")
+        self.self_update_dir = os.path.join(self.state_dir, "update")
         self.quadlet_dir = _rooted(root, "/etc/containers/systemd")
         self.polkit_file = env.get("CADGER_POLKIT_FILE") or _rooted(
             root, "/etc/polkit-1/rules.d/50-cadger.rules")

@@ -99,6 +99,15 @@ def selftest_service_text(assets, paths):
                   {"ENV_FILE": paths.env_file})
 
 
+def self_update_service_text(assets, paths, at_poweroff=False):
+    tpl = "cadger-update-now.service.in" if at_poweroff else "cadger-update.service.in"
+    return render(_read_asset(assets, "systemd/" + tpl), {"ENV_FILE": paths.env_file})
+
+
+def self_update_timer_text(assets):
+    return _read_asset(assets, "systemd/cadger-update.timer")
+
+
 def env_file_text(paths, assets, backend="auto"):
     if backend not in ("auto", "none"):
         raise ProvisionError("poweroff backend must be 'auto' or 'none', got %r" % backend)

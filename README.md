@@ -191,9 +191,11 @@ More: [ARCHITECTURE](docs/ARCHITECTURE.md), [SECURITY](SECURITY.md),
   **polkit**.
 - **NVIDIA GPU** + NVIDIA Container Toolkit (`nvidia-ctk`) for the shipped PolyStrata
   engine (CUDA-only upstream). Its image is compiled and validated on GitHub and pulled
-  from GHCR: nothing is compiled on the PC gaming. A timer keeps it updated
-  automatically when the engine is idle, verifies the next start and rolls back on failure
-  (with the reason shown in `/api/v1/state`, `cadger doctor` and the Hermes pane).
+  from GHCR: nothing is compiled on the PC gaming. Automatic updates (PolyStrata
+  images and cadger itself) are **opt-in and off by default**: when enabled with
+  `PUT /api/v1/settings {"engine_auto_update": true}` / `{"cadger_auto_update": true}`,
+  timers update only while the engine is idle, verify the next start and roll back
+  automatically on failure (visible in `/api/v1/state`, `cadger doctor` and the Hermes pane).
 - **Wake-on-LAN** on the wired NIC to power the PC gaming back on.
 - For source-built engines (not the shipped PolyStrata): `git`, `curl`.
 
@@ -206,7 +208,7 @@ is expected and what is untested.
 Wake-on-LAN (NetworkManager profile first), creates the `cadger` system account, writes
 `/var/lib/cadger`, generates the NVIDIA CDI spec in `/etc/cdi`, pulls the prebuilt engine
 image (and wraps it with cadger's supervisor layer in seconds), installs the controller
-service and the automatic engine-update timer, the polkit rule, the CLI and `cadger-admin`,
+service and the (opt-in) update timers, the polkit rule, the CLI and `cadger-admin`,
 generates the token, optionally downloads a model, starts the controller and runs a first
 diagnostic.
 
@@ -216,6 +218,18 @@ Useful flags: `--engine NAME`, `--engine-ref REF`, `--engine-image REF`,
 `--no-download-vision`, `--no-wol`, `--yes`, `--dry-run`, `--help`.
 `--poweroff-backend none` only disables automatic power-off in the controller; the polkit
 rule stays because engine start/stop and the sleep inhibitor need it.
+
+**Automatic updates are disabled by default** (`ENGINE_AUTO_UPDATE=off`,
+`CADGER_AUTO_UPDATE=off` in `/var/lib/cadger/settings.conf`). Enable them per
+channel through the API when you want them:
+```bash
+curl -X PUT http://127.0.0.1:8081/api/v1/settings -H 'Content-Type: application/json' \
+     -d '{"engine_auto_update": true, "cadger_auto_update": true}'
+```
+Engine images are built and validated on GitHub (issues on failure); cadger
+releases are verified (`SHA256SUMS` + GitHub asset digest, plus cosign when
+installed) before installation. Both roll back automatically if the new version
+does not come up.
 
 Token: printed by the installer, kept in `/etc/cadger/api-token` (0640 root:cadger).
 ```bash
@@ -231,7 +245,8 @@ sudo cadger-admin token-rotate     # new token, printed once
 | `/etc/cadger/cadger.env` | fixed controller plumbing (port, state dir, poweroff backend) |
 | `/etc/cadger/api-token` | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | the controller unit (enabled) |
-| `/etc/systemd/system/cadger-engine-update.{service,timer}`, `cadger-engine-update-now.service` | automatic engine image update pass, timer, and pre-poweroff hook |
+| `/etc/systemd/system/cadger-engine-update.{service,timer}`, `cadger-engine-update-now.service` | opt-in engine image update pass, timer, and pre-poweroff hook |
+| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service` | opt-in cadger self-update pass, timer, and pre-poweroff hook |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | the engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
 | `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin` | Python package, CLI, root-only helper |
@@ -263,6 +278,7 @@ sudo cadger-admin token-rotate | token-show
 sudo cadger-admin engine validate <file|name>
 sudo cadger-admin engine add <name> [--ref REF] [--image REF]
 sudo cadger-admin engine update [--check] [--at-poweroff] [--rollback] [--drill]
+sudo cadger-admin self-update [--check] [--at-poweroff]
 sudo cadger-admin engine list
 sudo cadger-admin doctor [--fix]
 sudo cadger-admin restart

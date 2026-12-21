@@ -1,0 +1,17 @@
+# =============================================================================
+# systemd/cadger-update.timer - runs the automatic cadger self-update pass.
+#
+# Cheap when nothing changed (one local state read); GitHub is queried at most
+# once an hour. A pending self-update is verified (or rolled back) within 30 s.
+# =============================================================================
+[Unit]
+Description=cadger self-update timer
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=cadger-update.service
+
+[Install]
+WantedBy=timers.target

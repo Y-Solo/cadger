@@ -47,18 +47,24 @@ service below keeps it current. `engines/polystrata.conf` uses this with images
 that `.github/workflows/engine-image.yml` builds and validates on GitHub from the
 latest stable PolyStrata release - the PC gaming never compiles PolyStrata.
 
-**Automatic updates and rollback:** `cadger-engine-update.timer` runs
-`cadger-admin engine update` every 30 s. It queries the registry at most once an
-hour, pulls a new digest in the background (nice/ionice), smoke-tests it
-(`strata --version`, `python3 --version`), then applies it only while the engine
-is not serving: during `human`/`off`, or right before the idle power-off
-(`cadger-engine-update-now.service`, triggered by the controller after draining
-the engine). The previous wrapper is kept as `:latest.previous` and
+**Automatic updates and rollback (opt-in, off by default):**
+`cadger-engine-update.timer` runs `cadger-admin engine update` every 30 s, but
+does nothing unless `ENGINE_AUTO_UPDATE=on` in `/var/lib/cadger/settings.conf`
+(`PUT /api/v1/settings {"engine_auto_update": true}`). When enabled it queries
+the registry at most once an hour, pulls a new digest in the background
+(nice/ionice), smoke-tests it (`strata --version`, `python3 --version`), then
+applies it only while the engine is not serving: during `human`/`off`, or right
+before the idle power-off (`cadger-engine-update-now.service`, triggered by the
+controller after draining the engine). An image label `com.cadger.min_version`
+holds an image whose `MIN_CADGER` requirement is newer than the installed cadger
+(`engine_update` reports it; cadger self-update can be enabled separately). The previous wrapper is kept as `:latest.previous` and
 `<name>.built.previous` is saved. On the next engine start the update must reach
 `serving` within 180 s; if the new engine dies during start or does not become
 ready, cadger **automatically restores the previous image/built record**, stops
-the broken container, quarantines the failed digest (`rejected_ref`) so it is
-not retried, and reports `state: rolled_back` / `reason` in `/api/v1/state`
+the broken container, quarantines the failed digest (`rejected_ref` +
+`rejected_version`) so it is not retried until a newer image digest appears or
+**cadger itself changes version** (one retry per cadger version), and reports
+`state: rolled_back` / `reason` in `/api/v1/state`
 (`engine_update`), `/api/v1/doctor` (warning check), the Hermes pane banner and
 `sudo cadger-admin engine update --rollback` (manual rollback) / `--check`
 (immediate registry check). A pre-apply smoke-test failure is reported the same

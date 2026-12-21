@@ -27,6 +27,10 @@ _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
 
+def _switch(value):
+    return str(value or "").strip().lower() in ("1", "on", "yes", "true")
+
+
 def _running_version():
     """The release this controller was built from, or "unknown"."""
     try:
@@ -679,8 +683,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- routes: settings, restart, wake, host, doctor, operations ----------
     def _settings(self):
+        settings = self.ctx.settings
         self._json(200, {"idle_timeout": self.ctx.idle_limit(),
                          "engine": self.ctx.engine(),
+                         "engine_auto_update": _switch(settings.get("ENGINE_AUTO_UPDATE")),
+                         "cadger_auto_update": _switch(settings.get("CADGER_AUTO_UPDATE")),
                          "proxy_port": self.ctx.proxy_port()})
 
     def _set_settings(self):
@@ -688,13 +695,16 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             return
         if not data:
-            self._error(400, "bad_request", "nothing to set (idle_timeout, engine)")
+            self._error(400, "bad_request",
+                        "nothing to set (idle_timeout, engine, engine_auto_update, "
+                        "cadger_auto_update)")
             return
-        unknown = sorted(k for k in data if k not in ("idle_timeout", "engine"))
+        allowed = ("idle_timeout", "engine", "engine_auto_update", "cadger_auto_update")
+        unknown = sorted(k for k in data if k not in allowed)
         if unknown:
             self._error(400, "bad_request",
-                        "unknown setting(s): %s - this endpoint sets idle_timeout and engine"
-                        % ", ".join(unknown))
+                        "unknown setting(s): %s - this endpoint sets %s"
+                        % (", ".join(unknown), ", ".join(allowed)))
             return
         planned = []
         old_engine = self.ctx.engine()
@@ -716,6 +726,14 @@ class Handler(BaseHTTPRequestHandler):
                             % (name, installed))
                 return
             planned.append(("ENGINE", name))
+        for field, key in (("engine_auto_update", "ENGINE_AUTO_UPDATE"),
+                           ("cadger_auto_update", "CADGER_AUTO_UPDATE")):
+            if field in data:
+                value = data.get(field)
+                if not isinstance(value, bool):
+                    self._error(400, "bad_request", "%s is a boolean (true or false)" % field)
+                    return
+                planned.append((key, "on" if value else "off"))
         try:
             for key, value in planned:
                 set_key(self.ctx.config.settings_path, key, value)
@@ -731,10 +749,14 @@ class Handler(BaseHTTPRequestHandler):
                      "says what exists for it")
         elif any(key == "IDLE_TIMEOUT" for key, _ in planned):
             note = "idle_timeout applies within seconds"
+        elif any(key in ("ENGINE_AUTO_UPDATE", "CADGER_AUTO_UPDATE") for key, _ in planned):
+            note = "automatic update switches apply on the next update timer pass"
         else:
             note = "nothing changed"
         self._json(200, {"ok": True, "changed": [key for key, _ in planned],
                          "idle_timeout": self.ctx.idle_limit(), "engine": self.ctx.engine(),
+                         "engine_auto_update": _switch(self.ctx.settings.get("ENGINE_AUTO_UPDATE")),
+                         "cadger_auto_update": _switch(self.ctx.settings.get("CADGER_AUTO_UPDATE")),
                          "note": note})
 
     def _restart(self):

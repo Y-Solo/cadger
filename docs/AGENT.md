@@ -107,6 +107,8 @@ The whole picture:
                     "current_ref": "ghcr.io/…@sha256:…", "verified_at": "…"},
   "engine_selftest": {"ok": true, "at": "…", "engine": "polystrata",
                       "reason": "the new engine died during start; previous image restored"},
+  "cadger_update": {"state": "verified", "attempt_version": "0.9.1",
+                    "verified_at": "…", "installed_version": "0.9.1"},
   "poweroff_enabled": true,
   "proxy_port": 8081,
   "capabilities": {"openai_proxy": "/v1", "events": "/api/v1/events",
@@ -123,6 +125,24 @@ while the engine is serving. Body: `{"confirm": "rollback-drill"}`. Returns
 confirmation, `409 not_serving` / `busy`, `503 not_installed`. The drill shows
 `engine_update.state = rolled_back` for about 30 s, then clears the warning and
 records the result in `engine_selftest`.
+
+### Automatic updates (opt-in)
+With `engine_auto_update: true`, the root timer checks the GHCR tag hourly,
+pulls/validates a new image and applies it only when the engine is not serving
+(`human`/`off`, or before power-off through the controller hook). The next start
+is verified; a dead/non-ready engine is rolled back automatically and the digest
+is quarantined (`engine_update.state = rolled_back`). Installing a new cadger
+version re-arms one retry of a quarantined digest. An image label
+`com.cadger.min_version` holds the update until cadger reaches that version.
+
+With `cadger_auto_update: true`, the root timer checks `Y-Solo/cadger` releases
+hourly, downloads and verifies the release (`SHA256SUMS` + GitHub asset digest,
+plus cosign keyless when `cosign` is installed), applies it while not serving
+(restarting the controller during `human`/`off`, or with `--no-restart` before a
+power-off so the new code starts at the next boot), verifies the controller
+answers with the target version within 90 s, and otherwise restores the backup
+and quarantines that version (`cadger_update.state = rolled_back`). Manual:
+`sudo cadger-admin self-update [--check] [--at-poweroff]`.
 
 ### `GET /api/v1/events` (SSE)
 Server-Sent Events. Sends an initial snapshot and then every state transition:
@@ -232,9 +252,12 @@ download streams to `.part`, resumes when the server honours Range, verifies
 sha256 + size, then renames. It does not select the model: call `POST /model`.
 
 ### `GET /api/v1/settings` · `PUT /api/v1/settings`
-`GET` → `{idle_timeout, engine, proxy_port}`. `PUT` accepts `idle_timeout`
-(whole seconds, `0` = never power off) and/or `engine` (installed descriptor).
-`proxy_port` is fixed at install (`/etc/cadger/cadger.env`), not settable here.
+`GET` → `{idle_timeout, engine, engine_auto_update, cadger_auto_update, proxy_port}`.
+`PUT` accepts `idle_timeout` (whole seconds, `0` = never power off), `engine`
+(installed descriptor), and the booleans `engine_auto_update` (PolyStrata images
+on `latest-cuda13`) and `cadger_auto_update` (cadger releases). **Both automatic
+updates are off by default**; `true` opts in, `false` disables. `proxy_port` is
+fixed at install (`/etc/cadger/cadger.env`), not settable here.
 
 ### `POST /api/v1/restart`
 Restart the engine with the current files (the controller stops then starts its

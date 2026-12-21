@@ -118,6 +118,8 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.h.tick()                       # idle -> powering_off, update unit run before perform
         self.assertEqual(self.h.phase, "powering_off")
         self.assertIn(("start-wait", UPDATE_NOW_UNIT), self.h.host.calls)
+        from ctrl.controller import SELF_UPDATE_NOW_UNIT
+        self.assertIn(("start-wait", SELF_UPDATE_NOW_UNIT), self.h.host.calls)
         self.assertEqual(self.h.power.performs, 1)
 
     def test_poweroff_does_not_wait_for_a_missing_update_unit(self):

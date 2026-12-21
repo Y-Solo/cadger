@@ -27,7 +27,9 @@ import urllib.request
 from datetime import datetime, timezone
 
 from . import provision, registry, util
-from .layout import INSTALLED_ASSETS
+from .layout import INSTALLED_ASSETS, installed_version
+from .selfupdate import version_lt
+from .settings import auto_enabled
 
 CHECK_INTERVAL = 3600.0
 VERIFY_TIMEOUT = 180.0
@@ -94,7 +96,7 @@ def tracked_ref(desc):
 
 
 def latest_candidate(desc):
-    """The moving tag resolved right now: `{"ref": repo@sha256:..., "commit": ...}`."""
+    """The moving tag resolved right now: `{"ref": ..., "commit": ..., "min_cadger": ...}`."""
     tag_ref = tracked_ref(desc)
     if not tag_ref:
         raise UpdateError("this engine does not follow a moving image tag")
@@ -103,7 +105,18 @@ def latest_candidate(desc):
     except registry.RegistryError as exc:
         raise UpdateError(str(exc)) from exc
     return {"ref": tag_ref.split("@", 1)[0] + "@" + meta["digest"],
-            "commit": meta.get("revision", "")}
+            "commit": meta.get("revision", ""),
+            "min_cadger": meta.get("min_cadger", "")}
+
+
+def _rejected_active(state):
+    """The quarantined digest, unless cadger itself changed since that rejection."""
+    rejected = state.get("rejected_ref", "")
+    if not rejected:
+        return ""
+    if state.get("rejected_version", "") != installed_version():
+        return ""
+    return rejected
 
 
 def controller_state(paths, timeout=4.0):
@@ -205,6 +218,7 @@ def rollback(paths, engine, state, state_path, now, reason):
     attempt = state.get("attempt_ref", "")
     state.update({
         "state": "rolled_back", "failed_ref": attempt, "rejected_ref": attempt,
+        "rejected_version": installed_version(),
         "failed_at": _now_iso(now), "reason": reason,
         "available_ref": "", "pulled_ref": "",
     })
@@ -240,11 +254,42 @@ def _verify_pending(paths, engine, state, state_path, now, phase, boot):
     return {"event": "verifying"}
 
 
+def _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
+                       ref, commit):
+    try:
+        pull(ref)
+    except UpdateError as exc:
+        state.update({"last_error": str(exc), "pulled_ref": ""})
+        write_state(state_path, state, paths)
+        return {"event": "pull_failed", "error": str(exc)}
+    try:
+        verify_image(ref)
+    except UpdateError as exc:
+        state.update({"state": "failed", "failed_ref": ref, "rejected_ref": ref,
+                      "rejected_version": installed_version(),
+                      "failed_at": _now_iso(now), "reason": str(exc), "pulled_ref": ""})
+        write_state(state_path, state, paths)
+        return {"event": "rejected", "error": str(exc)}
+    state.update({"pulled_ref": ref, "last_error": ""})
+    write_state(state_path, state, paths)
+    if phase in APPLY_PHASES:
+        try:
+            _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot)
+        except UpdateError as exc:
+            state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": ""})
+            write_state(state_path, state, paths)
+            return {"event": "apply_failed", "error": str(exc)}
+        return {"event": "applied", "ref": ref}
+    return {"event": "ready", "ref": ref}
+
+
 def tick(paths, engine, now=None, force_check=False, apply_only=False):
     """One automatic update pass (run by the timer and before power-off).
 
     `apply_only` (controller's pre-poweroff trigger) never queries the registry
     and never pulls: it only activates an update already downloaded and verified.
+    Automatic engine updates are opt-in (`ENGINE_AUTO_UPDATE=on` in settings.conf);
+    a pending update is still verified/rolled back even if the switch was turned off.
     """
     now = time.time() if now is None else float(now)
     desc = util.read_kv(os.path.join(paths.engines_dir, "%s.conf" % engine))
@@ -252,6 +297,10 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         return {"event": "untracked"}
     state_path = update_path(paths, engine)
     state = read_state(state_path)
+    enabled = auto_enabled(os.path.join(paths.state_dir, "settings.conf"),
+                           "ENGINE_AUTO_UPDATE")
+    if state.get("state") != "pending" and not enabled:
+        return {"event": "disabled"}
     # apply_only is the controller's pre-poweroff hook: it runs while the
     # controller is blocked waiting for this oneshot, so it must NOT call the
     # controller API (the state endpoint would wait for the controller's lock).
@@ -260,23 +309,33 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
     boot = str(ctl.get("boot_id") or "")
     if state.get("state") == "pending":
         return _verify_pending(paths, engine, state, state_path, now, phase, boot)
+    if not enabled:
+        return {"event": "disabled"}
 
     built = util.read_kv(built_path(paths, engine))
     current = built.get("ref", "")
-    rejected = state.get("rejected_ref", "")
+    rejected = _rejected_active(state)
     candidate = state.get("available_ref", "")
-    pulled = candidate != "" and state.get("pulled_ref", "") == candidate
-    if candidate and pulled and candidate != current and candidate != rejected:
-        if apply_only or phase in APPLY_PHASES:
-            try:
-                _apply_now(desc, paths, engine, candidate, state.get("available_commit", ""),
-                           state, state_path, now, boot)
-            except UpdateError as exc:
-                state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": "",
-                              "checked_at": _now_iso(now)})
-                write_state(state_path, state, paths)
-                return {"event": "apply_failed", "error": str(exc)}
-            return {"event": "applied", "ref": candidate}
+    if candidate == rejected:
+        candidate = ""
+    if candidate and candidate != current:
+        commit = state.get("available_commit", "")
+        min_cadger = state.get("available_min_cadger", "")
+        if min_cadger and version_lt(installed_version(), min_cadger):
+            return {"event": "waiting_cadger", "version": min_cadger}
+        if state.get("pulled_ref", "") == candidate:
+            if apply_only or phase in APPLY_PHASES:
+                try:
+                    _apply_now(desc, paths, engine, candidate, commit, state, state_path, now, boot)
+                except UpdateError as exc:
+                    state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": "",
+                                  "checked_at": _now_iso(now)})
+                    write_state(state_path, state, paths)
+                    return {"event": "apply_failed", "error": str(exc)}
+                return {"event": "applied", "ref": candidate}
+        elif not apply_only:
+            return _pull_verify_apply(desc, paths, engine, state, state_path, now, phase,
+                                      boot, candidate, commit)
     if apply_only:
         return {"event": "nothing_pending"}
 
@@ -289,38 +348,23 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         write_state(state_path, state, paths)
         return {"event": "check_failed", "error": str(exc)}
     ref = candidate_meta["ref"]
+    commit = candidate_meta["commit"]
+    min_cadger = candidate_meta.get("min_cadger", "")
     state.update({"checked_at": _now_iso(now), "available_ref": ref,
-                  "available_commit": candidate_meta["commit"]})
+                  "available_commit": commit, "available_min_cadger": min_cadger})
+    if state.get("rejected_ref") and rejected != state.get("rejected_ref"):
+        # cadger changed since the reject: allow one retry of the same digest
+        state.update({"rejected_ref": "", "rejected_version": ""})
     if ref == current or ref == rejected:
         state["last_error"] = ""
         write_state(state_path, state, paths)
         return {"event": "up_to_date" if ref == current else "quarantined", "ref": ref}
-    try:
-        pull(ref)
-    except UpdateError as exc:
-        state.update({"last_error": str(exc), "pulled_ref": ""})
+    if min_cadger and version_lt(installed_version(), min_cadger):
         write_state(state_path, state, paths)
-        return {"event": "pull_failed", "error": str(exc)}
-    try:
-        verify_image(ref)
-    except UpdateError as exc:
-        state.update({"state": "failed", "failed_ref": ref, "rejected_ref": ref,
-                      "failed_at": _now_iso(now), "reason": str(exc),
-                      "pulled_ref": ""})
-        write_state(state_path, state, paths)
-        return {"event": "rejected", "error": str(exc)}
-    state.update({"pulled_ref": ref, "last_error": ""})
+        return {"event": "waiting_cadger", "version": min_cadger}
     write_state(state_path, state, paths)
-    if phase in APPLY_PHASES:
-        try:
-            _apply_now(desc, paths, engine, ref, candidate_meta["commit"], state, state_path,
-                       now, boot)
-        except UpdateError as exc:
-            state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": ""})
-            write_state(state_path, state, paths)
-            return {"event": "apply_failed", "error": str(exc)}
-        return {"event": "applied", "ref": ref}
-    return {"event": "ready", "ref": ref}
+    return _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
+                              ref, commit)
 
 
 def public_status(engines_dir, engine):

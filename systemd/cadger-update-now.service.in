@@ -1,0 +1,21 @@
+# =============================================================================
+# systemd/cadger-update-now.service.in - install a downloaded cadger update just
+# before the controller powers the PC gaming off.
+#
+# Started by the controller (polkit allows the cadger account to start
+# cadger-update-*.service) after the engine drained. The installer runs with
+# --no-restart: the old controller still powers the PC off, and the updated
+# cadger starts at the next boot (where the update timer verifies it, or rolls
+# back to the backup if it does not come up).
+# =============================================================================
+[Unit]
+Description=cadger self-update before power-off
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=/usr/local/libexec/cadger-admin self-update --at-poweroff
+Nice=19
+TimeoutStartSec=180

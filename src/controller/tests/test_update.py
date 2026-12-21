@@ -72,7 +72,8 @@ class RegistryTests(unittest.TestCase):
 
         with mock.patch.object(registry, "_urlopen", fake_open):
             meta = registry.image_metadata("ghcr.io/o/e:latest-cuda13")
-        self.assertEqual(meta, {"digest": "sha256:" + "d" * 64, "revision": "b" * 40})
+        self.assertEqual(meta, {"digest": "sha256:" + "d" * 64, "revision": "b" * 40,
+                                "min_cadger": ""})
 
     def test_only_ghcr_moving_tags_are_supported_and_errors_are_explicit(self):
         with self.assertRaises(registry.RegistryError):
@@ -100,6 +101,9 @@ class UpdateTests(unittest.TestCase):
         with open(os.path.join(self.paths.engines_dir, "e.conf"), "w", encoding="utf-8") as fh:
             fh.write("NAME=e\nIMAGE=%s\nIMAGE_TAG=%s\nFLAVOR_DEFAULT=cuda13\n"
                      % (self.desc["IMAGE"], self.desc["IMAGE_TAG"]))
+        os.makedirs(self.paths.state_dir, exist_ok=True)
+        with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
+            fh.write("ENGINE_AUTO_UPDATE=on\nCADGER_AUTO_UPDATE=off\n")
         with open(update.built_path(self.paths, "e"), "w", encoding="utf-8") as fh:
             fh.write("ref=%s\ncommit=\nimage=%s\n" % (OLD, IMAGE))
         self.patches = [
@@ -270,6 +274,46 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(update.tick(self.paths, "e", now=1020,
                                          force_check=True)["event"], "up_to_date")
 
+    def test_automatic_engine_updates_are_off_by_default(self):
+        with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
+            fh.write("")          # no switch = disabled
+        with mock.patch.object(update, "latest_candidate",
+                               side_effect=AssertionError("queried")):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "disabled")
+        self.assertEqual(self._built_ref(), OLD)
+        with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
+            fh.write("ENGINE_AUTO_UPDATE=off\n")
+        self.assertEqual(update.tick(self.paths, "e", now=1000, force_check=True)["event"],
+                         "disabled")
+
+    def test_a_cadger_version_change_rearms_a_quarantined_digest_once(self):
+        with open(update.update_path(self.paths, "e"), "w", encoding="utf-8") as fh:
+            json.dump({"state": "rolled_back", "rejected_ref": NEW,
+                       "rejected_version": "0.8.2", "checked_at": "2026-01-01T00:00:00Z",
+                       "available_ref": "", "pulled_ref": ""}, fh)
+        with mock.patch.object(update, "installed_version", return_value="0.9.0"):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+        state = self._state()
+        self.assertEqual(state.get("rejected_ref", ""), "")
+        self.assertEqual(state["state"], "pending")
+
+    def test_an_image_requiring_a_newer_cadger_waits_instead_of_being_applied(self):
+        with mock.patch.object(update, "latest_candidate",
+                               return_value={"ref": NEW, "commit": "b" * 40,
+                                             "min_cadger": "9.0.0"}):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "waiting_cadger")
+        self.assertEqual(result["version"], "9.0.0")
+        self.assertEqual(self._built_ref(), OLD)
+        self.assertEqual(self._state()["available_min_cadger"], "9.0.0")
+        with mock.patch.object(update, "installed_version", return_value="9.0.0"):
+            result = update.tick(self.paths, "e", now=1030)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+
     def test_descriptor_without_image_tag_is_not_tracked(self):
         with open(os.path.join(self.paths.engines_dir, "src.conf"), "w", encoding="utf-8") as fh:
             fh.write("NAME=src\nBUILD_URL=https://example.invalid/repo\n")
@@ -438,6 +482,7 @@ class UpdateValidationTests(unittest.TestCase):
         self.assertEqual(desc["IMAGE"], "ghcr.io/y-solo/cadger-engine-polystrata")
         self.assertEqual(desc["IMAGE_TAG"], "latest-{flavor}")
         self.assertEqual(desc["FLAVOR_NVIDIA_580"], "cuda13")
+        self.assertEqual(desc["MIN_CADGER"], "0.9.0")
         self.assertEqual(desc["BUILD_URL"] if "BUILD_URL" in desc else "", "")
         self.assertIn(".cadger-commit", desc["CMD"])
         for flag in ("--custom-gguf", "--kv", "--vision", "--mtp", "--drafter",

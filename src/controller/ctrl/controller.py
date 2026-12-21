@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-from . import download, engine, lastgood, update
+from . import download, engine, lastgood, selfupdate, update
 from .sessions import human_session_present
 
 log = logging.getLogger("ctrl.controller")
@@ -51,6 +51,7 @@ MAX_OPS = 50
 # Oneshot unit run after the engine drained, just before powering off: it swaps
 # in an already downloaded engine image update (no download, no compilation).
 UPDATE_NOW_UNIT = "cadger-engine-update-now.service"
+SELF_UPDATE_NOW_UNIT = "cadger-update-now.service"
 UPDATE_WAIT_SECS = 30
 
 
@@ -135,6 +136,7 @@ class Controller:
                 "benchmark": self._bench_summary(),
                 "engine_update": update.public_status(cfg.engines_dir, ctx.engine()),
                 "engine_selftest": update.selftest_status(cfg.engines_dir, ctx.engine()),
+                "cadger_update": selfupdate.public_status(cfg.state_dir),
                 "poweroff_enabled": bool(self.power.enabled),
                 "proxy_port": ctx.proxy_port(),
                 "capabilities": {"openai_proxy": "/v1",
@@ -607,11 +609,12 @@ class Controller:
             self._set_phase("off" if self.ctx.boot.retired else "idle")
 
     def _apply_update_before_poweroff(self):
-        """Give a downloaded engine update the chance to swap in before shutdown."""
-        if not self.host.unit_loaded(UPDATE_NOW_UNIT):
-            return
-        if not self.host.start_unit_wait(UPDATE_NOW_UNIT, timeout=UPDATE_WAIT_SECS):
-            log.warning("%s did not complete; powering off with the current image", UPDATE_NOW_UNIT)
+        """Give downloaded engine/cadger updates the chance to install before shutdown."""
+        for unit in (UPDATE_NOW_UNIT, SELF_UPDATE_NOW_UNIT):
+            if not self.host.unit_loaded(unit):
+                continue
+            if not self.host.start_unit_wait(unit, timeout=UPDATE_WAIT_SECS):
+                log.warning("%s did not complete; continuing with the current installation", unit)
 
     def _maybe_poweroff(self, human):
         if human:
