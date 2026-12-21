@@ -339,6 +339,7 @@ class SelftestTests(unittest.TestCase):
                                   side_effect=lambda *a: restored.append(a)), \
                 mock.patch.object(update, "controller_state",
                                   return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "_is_root", return_value=True), \
                 mock.patch.object(update, "_write_root",
                                   side_effect=lambda path, text, paths: update.util.write_atomic(
                                       path, text, mode=0o644)), \
@@ -362,6 +363,7 @@ class SelftestTests(unittest.TestCase):
                                   side_effect=lambda *a: restored.append(a)), \
                 mock.patch.object(update, "controller_state",
                                   return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "_is_root", return_value=True), \
                 mock.patch("ctrl.provision.ids", side_effect=KeyError("no account")):
             with self.assertRaises(update.UpdateError) as ctx:
                 update.run_selftest(self.paths, "e", visible=0, sleep=lambda _s: None)
@@ -374,7 +376,8 @@ class SelftestTests(unittest.TestCase):
 
     def test_selftest_refuses_when_the_engine_is_not_serving(self):
         with mock.patch.object(update, "controller_state",
-                               return_value={"phase": "human", "boot_id": "boot-1"}):
+                               return_value={"phase": "human", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "_is_root", return_value=True):
             with self.assertRaises(update.UpdateError) as ctx:
                 update.run_selftest(self.paths, "e", visible=0, sleep=lambda _s: None)
         self.assertIn("serving", str(ctx.exception))

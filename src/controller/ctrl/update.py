@@ -459,6 +459,10 @@ def _restore_update_file(paths, engine, original):
     _write_root(path, original, paths)
 
 
+def _is_root():
+    return not (os.name == "posix" and hasattr(os, "geteuid")) or os.geteuid() == 0
+
+
 def run_selftest(paths, engine, visible=SELFTEST_WARNING_SECS, sleep=time.sleep):
     """End-to-end rollback drill on the real unit, without compiling anything.
 
@@ -468,7 +472,7 @@ def run_selftest(paths, engine, visible=SELFTEST_WARNING_SECS, sleep=time.sleep)
     the previous update state is restored and the result is saved to
     `<engine>.selftest` (shown by /api/v1/state and `cadger-admin doctor`).
     """
-    if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
+    if not _is_root():
         raise UpdateError("the rollback self-test must run as root (sudo)")
     built_file = built_path(paths, engine)
     if not os.path.isfile(built_file):
