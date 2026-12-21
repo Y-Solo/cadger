@@ -59,11 +59,15 @@ controller after draining the engine). An image label `com.cadger.min_version`
 holds an image whose `MIN_CADGER` requirement is newer than the installed cadger
 (`engine_update` reports it; cadger self-update can be enabled separately). The previous wrapper is kept as `:latest.previous` and
 `<name>.built.previous` is saved. On the next engine start the update must reach
-`serving` within 180 s; if the new engine dies during start or does not become
-ready, cadger **automatically restores the previous image/built record**, stops
-the broken container, quarantines the failed digest (`rejected_ref` +
-`rejected_version`) so it is not retried until a newer image digest appears or
-**cadger itself changes version** (one retry per cadger version), and reports
+`serving`; the verdict is based on real signals, never on boot time: the
+supervisor recording `last_start=died`, or the controller returning
+`starting -> idle` (its start-failure path) triggers the **automatic rollback**
+immediately. A slow boot or a long model load stays `booting`/`starting` with no
+short timeout (30 min safety net only). Rollback restores the previous
+image/built record, stops the broken container, quarantines the failed digest
+(`rejected_ref` + `rejected_version`) so it is not retried until a newer image
+digest appears or **cadger itself changes version** (one retry per cadger
+version), and reports
 `state: rolled_back` / `reason` in `/api/v1/state`
 (`engine_update`), `/api/v1/doctor` (warning check), the Hermes pane banner and
 `sudo cadger-admin engine update --rollback` (manual rollback) / `--check`

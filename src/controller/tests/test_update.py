@@ -221,24 +221,41 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result["event"], "quarantined")
         self.assertEqual(self._built_ref(), OLD)
 
-    def test_not_serving_within_the_verify_timeout_rolls_back(self):
+    def test_a_start_that_fails_and_returns_to_idle_rolls_back_without_waiting_a_timeout(self):
         self._apply(now=2000)
         with mock.patch.object(update, "controller_state",
-                               return_value={"phase": "idle", "boot_id": "boot-2"}):
+                               return_value={"phase": "starting", "boot_id": "boot-2"}):
             self.assertEqual(update.tick(self.paths, "e", now=2010)["event"], "verifying")
-            self.assertEqual(update.tick(self.paths, "e",
-                                         now=2010 + update.VERIFY_TIMEOUT + 1)["event"],
-                             "rolled_back")
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "idle", "boot_id": "boot-2"}):
+            result = update.tick(self.paths, "e", now=2020)
+        self.assertEqual(result["event"], "rolled_back")
         state = self._state()
         self.assertEqual(state["state"], "rolled_back")
-        self.assertIn("did not become ready", state["reason"])
+        self.assertIn("failed to start", state["reason"])
+        self.assertEqual(state["rejected_version"], update.installed_version())
         self.assertEqual(self._built_ref(), OLD)
+
+    def test_a_slow_model_load_or_slow_boot_never_causes_a_false_rollback(self):
+        self._apply(now=2000)
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "booting", "boot_id": "boot-2"}):
+            self.assertEqual(update.tick(self.paths, "e", now=2000 + 3600)["event"], "waiting")
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "starting", "boot_id": "boot-2"}):
+            self.assertEqual(update.tick(self.paths, "e", now=9000)["event"], "verifying")
+            # well past the old 180 s timeout: still loading, no rollback
+            self.assertEqual(update.tick(self.paths, "e", now=9000 + 1000)["event"], "verifying")
+        self.assertEqual(self._built_ref(), NEW)
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-2"}):
+            self.assertEqual(update.tick(self.paths, "e", now=10010)["event"], "verified")
 
     def test_a_human_session_during_verification_never_causes_a_rollback(self):
         self._apply(now=3000)
         with mock.patch.object(update, "controller_state",
                                return_value={"phase": "human", "boot_id": "boot-2"}):
-            result = update.tick(self.paths, "e", now=3000 + update.VERIFY_TIMEOUT + 100)
+            result = update.tick(self.paths, "e", now=3000 + update.VERIFY_MAX_SECS + 100)
         self.assertEqual(result["event"], "waiting")
         self.assertEqual(self._state()["state"], "pending")
         self.assertEqual(self._built_ref(), NEW)

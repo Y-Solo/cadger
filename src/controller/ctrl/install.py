@@ -522,7 +522,7 @@ def deploy_code(assets, paths):
                 "cadger-engine-update.service.in", "cadger-engine-update-now.service.in",
                 "cadger-engine-update.timer", "cadger-engine-selftest.service.in",
                 "cadger-update.service.in", "cadger-update-now.service.in",
-                "cadger-update.timer"):
+                "cadger-update-rollback.service.in", "cadger-update.timer"):
         util.copy_file(os.path.join(assets, "systemd", tpl),
                        os.path.join(stage_assets, "systemd", tpl), mode=0o644)
     for root, _dirs, _files in os.walk(stage):
@@ -601,6 +601,8 @@ def write_controller_unit(paths, assets, python_bin):
                       mode=0o644)
     util.write_atomic(paths.self_update_timer, provision.self_update_timer_text(assets),
                       mode=0o644)
+    util.write_atomic(paths.self_update_rollback_unit,
+                      provision.self_update_rollback_text(assets, paths), mode=0o644)
     util.ok(paths.update_unit)
     util.ok(paths.update_now_unit)
     util.ok(paths.update_timer)
@@ -608,6 +610,7 @@ def write_controller_unit(paths, assets, python_bin):
     util.ok(paths.self_update_unit)
     util.ok(paths.self_update_now_unit)
     util.ok(paths.self_update_timer)
+    util.ok(paths.self_update_rollback_unit)
 
 
 def install_polkit(paths, assets, backend):

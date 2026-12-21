@@ -140,8 +140,10 @@ hourly, downloads and verifies the release (`SHA256SUMS` + GitHub asset digest,
 plus cosign keyless when `cosign` is installed), applies it while not serving
 (restarting the controller during `human`/`off`, or with `--no-restart` before a
 power-off so the new code starts at the next boot), verifies the controller
-answers with the target version within 90 s, and otherwise restores the backup
-and quarantines that version (`cadger_update.state = rolled_back`). Manual:
+answers with the target version (systemd `failed`/`OnFailure` rolls back
+immediately; slow boots wait while the unit is activating; once active the API
+gets 120 s), otherwise restores the backup and quarantines that version
+(`cadger_update.state = rolled_back`). Manual:
 `sudo cadger-admin self-update [--check] [--at-poweroff]`.
 
 ### `GET /api/v1/events` (SSE)

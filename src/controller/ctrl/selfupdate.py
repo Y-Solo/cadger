@@ -9,11 +9,14 @@ The installer runs only while the engine is not serving:
   * phase `human`/`off`: it restarts the controller on the new version;
   * phase `powering_off` (controller's pre-poweroff hook): `--no-restart`, the
     old controller finishes powering the PC off and the new code starts at the
-    next boot. The update is verified there (controller answers with the target
-    version); if it does not come up within VERIFY_TIMEOUT, the backed-up
-    `/usr/local/lib/cadger` + units + descriptors are restored, the controller
-    is restarted on the old version, and the target version is quarantined
-    (`rejected_version`). A newer release is tried normally.
+    next boot. Verification is driven by real systemd/API signals, not by boot
+    time: the controller unit reaching `failed`/start-limit (or its `OnFailure`
+    service cadger-update-rollback.service) rolls back immediately; a slow boot
+    waits while the unit is `activating` (30 min safety net only); once active
+    the API must report the target version within ACTIVE_API_GRACE. Rollback
+    restores the backed-up `/usr/local/lib/cadger` + units + descriptors,
+    restarts the controller on the old version and quarantines the target
+    version (`rejected_version`). A newer release is tried normally.
 """
 import glob
 import hashlib
@@ -27,6 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from . import util
@@ -34,7 +38,14 @@ from .layout import installed_version
 from .settings import auto_enabled
 
 CHECK_INTERVAL = 3600.0
-VERIFY_TIMEOUT = 90.0
+# Once systemd reports the controller unit active, its API must answer with the
+# target version within this grace period. Slow booting is NOT judged here: the
+# verification waits for the unit state (failed -> rollback immediately) and only
+# uses this short grace after the process is actually running.
+ACTIVE_API_GRACE = 120.0
+# Last-resort safety net if the controller unit never reaches active or failed
+# (a boot taking longer than 30 minutes): never the primary verdict.
+BOOT_FALLBACK_TIMEOUT = 1800.0
 APPLY_PHASES = ("human", "off", "powering_off")
 REPO = "Y-Solo/cadger"
 RELEASE_API = "https://api.github.com/repos/%s/releases/latest" % REPO
@@ -251,6 +262,7 @@ def _backup_paths(paths):
         paths.controller_unit, paths.update_unit, paths.update_now_unit,
         paths.update_timer, paths.selftest_unit,
         paths.self_update_unit, paths.self_update_now_unit, paths.self_update_timer,
+        paths.self_update_rollback_unit,
     ]
     for pattern in ("*.conf", "*.built", "*.built.previous"):
         files.extend(sorted(glob.glob(os.path.join(paths.engines_dir, pattern))))
@@ -294,7 +306,7 @@ def restore_installation(paths):
         elif entry["kind"] == "file":
             shutil.copy2(entry["saved"], target)
         elif entry["path"] in (paths.self_update_unit, paths.self_update_now_unit,
-                               paths.self_update_timer):
+                               paths.self_update_timer, paths.self_update_rollback_unit):
             unit = os.path.basename(entry["path"])
             util.run(["systemctl", "disable", "--now", unit], capture=True, quiet=True)
     util.run(["systemctl", "daemon-reload"], capture=True, quiet=True)
@@ -302,6 +314,45 @@ def restore_installation(paths):
 
 
 # --- controller API / host boot id ----------------------------------------------
+@contextmanager
+def _exclusive(paths):
+    """Serialise apply/rollback between the timer and the OnFailure rollback unit."""
+    os.makedirs(paths.self_update_dir, mode=0o700, exist_ok=True)
+    fh = open(os.path.join(paths.self_update_dir, ".lock"), "w", encoding="utf-8")
+    locked = False
+    try:
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            locked = True
+        except (ImportError, OSError):
+            pass
+        yield
+    finally:
+        if locked:
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except (ImportError, OSError):
+                pass
+        fh.close()
+
+
+def controller_unit_status(timeout=10.0):
+    """systemd's view of cadger-controller.service, or {} when systemctl is unavailable."""
+    result = util.run(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState",
+                       "-p", "SubState", "-p", "Result", "-p", "NRestarts",
+                       "cadger-controller.service"], capture=True, quiet=True, timeout=timeout)
+    if result.returncode != 0:
+        return {}
+    out = {}
+    for line in (result.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            out[key.strip()] = value.strip()
+    return out
+
+
 def controller_state(paths, timeout=4.0):
     url = "http://127.0.0.1:%d/api/v1/state" % paths.proxy_port
     try:
@@ -345,46 +396,69 @@ def apply_update(paths, state, defer_restart, now):
     tree = state.get("tree", "")
     if not target or not tree or not os.path.isdir(tree):
         raise SelfUpdateError("no downloaded cadger release to apply")
-    previous = installed_version()
-    backup_installation(paths)
-    state.update({
-        "state": "pending", "attempt_version": target, "previous_version": previous,
-        "applied_at": _now_iso(now), "deferred": bool(defer_restart),
-        "applied_host_boot": host_boot_id(paths), "seen_host_boot": "", "seen_at": "",
-        "verified_at": "", "failed_at": "", "failed_version": "", "reason": "",
-        "rejected_version": state.get("rejected_version", ""), "last_error": "",
-    })
-    write_state(paths, state)
-    backend = (util.read_kv(paths.env_file).get("CADGER_POWEROFF_BACKEND") or "").strip()
-    try:
-        result = _run_installer(tree, defer_restart, backend)
-        if result.returncode != 0:
-            raise SelfUpdateError("installer failed: %s" % _tail(result))
-    except Exception as exc:  # noqa: BLE001 - restore the previous installation
-        reason = "cadger %s could not be installed: %s" % (target, exc)
-        try:
-            restore_installation(paths)
-        except Exception as restore_exc:  # noqa: BLE001
-            reason += "; restore failed: %s" % restore_exc
-        state.update({"state": "rolled_back", "failed_version": target,
-                      "rejected_version": target, "failed_at": _now_iso(),
-                      "reason": reason, "downloaded_version": "", "tree": ""})
+    with _exclusive(paths):
+        previous = installed_version()
+        backup_installation(paths)
+        state.update({
+            "state": "pending", "attempt_version": target, "previous_version": previous,
+            "applied_at": _now_iso(now), "deferred": bool(defer_restart),
+            "applied_host_boot": host_boot_id(paths), "seen_host_boot": "", "seen_at": "",
+            "active_since": "", "verified_at": "", "failed_at": "", "failed_version": "",
+            "reason": "", "rejected_version": state.get("rejected_version", ""),
+            "last_error": "",
+        })
         write_state(paths, state)
-        raise SelfUpdateError(reason) from exc
+        backend = (util.read_kv(paths.env_file).get("CADGER_POWEROFF_BACKEND") or "").strip()
+        try:
+            result = _run_installer(tree, defer_restart, backend)
+            if result.returncode != 0:
+                raise SelfUpdateError("installer failed: %s" % _tail(result))
+        except Exception as exc:  # noqa: BLE001 - restore the previous installation
+            reason = "cadger %s could not be installed: %s" % (target, exc)
+            try:
+                restore_installation(paths)
+            except Exception as restore_exc:  # noqa: BLE001
+                reason += "; restore failed: %s" % restore_exc
+            state.update({"state": "rolled_back", "failed_version": target,
+                          "rejected_version": target, "failed_at": _now_iso(),
+                          "reason": reason, "downloaded_version": "", "tree": ""})
+            write_state(paths, state)
+            raise SelfUpdateError(reason) from exc
     return state
 
 
 def rollback(paths, state, now, reason):
-    target = state.get("attempt_version", "")
-    try:
-        restore_installation(paths)
-    except Exception as exc:  # noqa: BLE001
-        reason += "; restore failed: %s" % exc
-    state.update({"state": "rolled_back", "failed_version": target,
-                  "rejected_version": target, "failed_at": _now_iso(now),
-                  "reason": reason, "downloaded_version": "", "tree": ""})
-    write_state(paths, state)
-    return state
+    with _exclusive(paths):
+        fresh = read_state(paths)
+        if fresh.get("state") != "pending":
+            return fresh or state
+        target = fresh.get("attempt_version", state.get("attempt_version", ""))
+        try:
+            restore_installation(paths)
+        except Exception as exc:  # noqa: BLE001
+            reason += "; restore failed: %s" % exc
+        fresh.update({"state": "rolled_back", "failed_version": target,
+                      "rejected_version": target, "failed_at": _now_iso(now),
+                      "reason": reason, "downloaded_version": "", "tree": ""})
+        write_state(paths, fresh)
+        return fresh
+
+
+def rollback_pending(paths, now=None):
+    """Called by cadger-update-rollback.service (OnFailure of the controller unit)."""
+    now = time.time() if now is None else float(now)
+    state = read_state(paths)
+    if state.get("state") != "pending":
+        return {"event": "nothing_pending"}
+    ctl = controller_state(paths) or {}
+    if ctl.get("version") == state.get("attempt_version"):
+        return {"event": "verified", "version": state.get("attempt_version")}
+    unit = controller_unit_status() or {}
+    reason = ("controller unit failed after cadger %s update (Result=%s, NRestarts=%s)"
+              % (state.get("attempt_version", "?"), unit.get("Result", "?"),
+                 unit.get("NRestarts", "?")))
+    rollback(paths, state, now, reason)
+    return {"event": "rolled_back", "reason": reason}
 
 
 def _enabled(paths):
@@ -405,6 +479,56 @@ def _tick_apply_only(paths, state, now):
     return {"event": "applied", "version": candidate, "deferred": True}
 
 
+def _verify_pending_state(paths, state, now, ctl):
+    """Judge a pending self-update from systemd state + the API, not a boot timeout."""
+    target = state.get("attempt_version", "")
+    if ctl.get("version") == target:
+        state.update({"state": "verified", "verified_at": _now_iso(now),
+                      "failed_version": "", "reason": "",
+                      "downloaded_version": "", "available_version": "", "tree": ""})
+        write_state(paths, state)
+        return {"event": "verified", "version": target}
+    boot = host_boot_id(paths)
+    deferred = bool(state.get("deferred"))
+    if deferred and (not boot or boot == state.get("applied_host_boot")):
+        return {"event": "waiting_poweroff"}
+    unit = controller_unit_status()
+    active = str(unit.get("ActiveState") or "")
+    result = str(unit.get("Result") or "")
+    restarts = str(unit.get("NRestarts") or "0")
+    if active == "failed" or (result and result not in ("success",)):
+        reason = ("controller unit failed after cadger %s update (Result=%s, NRestarts=%s)"
+                  % (target, result or active, restarts))
+        rollback(paths, state, now, reason)
+        return {"event": "rolled_back", "reason": reason}
+    if active in ("active", "reloading"):
+        if not state.get("active_since"):
+            state["active_since"] = _now_iso(now)
+            write_state(paths, state)
+        if now - _parse_iso(state.get("active_since", "")) < ACTIVE_API_GRACE:
+            return {"event": "verifying", "version": target}
+        reason = ("controller is active but its API did not report cadger %s within %ds "
+                  "(observed: %s)" % (target, int(ACTIVE_API_GRACE),
+                                      ctl.get("version") or "unreachable"))
+        rollback(paths, state, now, reason)
+        return {"event": "rolled_back", "reason": reason}
+    # inactive / activating / deactivating / unknown: slow boots are allowed to take
+    # their time. Only a very generous safety net (30 min) ends the wait here.
+    if deferred:
+        if state.get("seen_host_boot") != boot:
+            state.update({"seen_host_boot": boot, "seen_at": _now_iso(now), "active_since": ""})
+            write_state(paths, state)
+        anchor = state.get("seen_at", "")
+    else:
+        anchor = state.get("applied_at", "")
+    if anchor and now - _parse_iso(anchor) >= BOOT_FALLBACK_TIMEOUT:
+        reason = ("controller did not become active within %d min after cadger %s update"
+                  % (int(BOOT_FALLBACK_TIMEOUT // 60), target))
+        rollback(paths, state, now, reason)
+        return {"event": "rolled_back", "reason": reason}
+    return {"event": "verifying", "version": target}
+
+
 def tick(paths, now=None, force_check=False, apply_only=False):
     now = time.time() if now is None else float(now)
     state = read_state(paths)
@@ -418,29 +542,7 @@ def tick(paths, now=None, force_check=False, apply_only=False):
     ctl = controller_state(paths) or {}
     phase = str(ctl.get("phase") or "")
     if state.get("state") == "pending":
-        target = state.get("attempt_version", "")
-        if ctl.get("version") == target:
-            state.update({"state": "verified", "verified_at": _now_iso(now),
-                          "failed_version": "", "reason": "",
-                          "downloaded_version": "", "available_version": "", "tree": ""})
-            write_state(paths, state)
-            return {"event": "verified", "version": target}
-        if state.get("deferred"):
-            boot = host_boot_id(paths)
-            if not boot or boot == state.get("applied_host_boot"):
-                return {"event": "waiting_poweroff"}
-            if state.get("seen_host_boot") != boot:
-                state.update({"seen_host_boot": boot, "seen_at": _now_iso(now)})
-                write_state(paths, state)
-                return {"event": "verifying", "version": target}
-            if now - _parse_iso(state.get("seen_at", "")) < VERIFY_TIMEOUT:
-                return {"event": "verifying", "version": target}
-        elif now - _parse_iso(state.get("applied_at", "")) < VERIFY_TIMEOUT:
-            return {"event": "verifying", "version": target}
-        reason = ("controller did not come back on cadger %s within %ds (observed: %s)"
-                  % (target, int(VERIFY_TIMEOUT), ctl.get("version") or "unreachable"))
-        rollback(paths, state, now, reason)
-        return {"event": "rolled_back", "reason": reason}
+        return _verify_pending_state(paths, state, now, ctl)
     if not enabled:
         return {"event": "disabled"}
 

@@ -273,23 +273,94 @@ class SelfUpdateTickTests(unittest.TestCase):
                                   return_value={"phase": "serving", "version": "0.9.0"}):
             self.assertEqual(selfupdate.tick(self.paths, now=8000)["event"], "verified")
 
-    def test_a_new_boot_without_the_expected_version_rolls_back_and_quarantines(self):
+    def test_a_new_boot_without_the_expected_version_rolls_back_after_the_safety_net(self):
         selfupdate.write_state(self.paths, {
             "state": "pending", "attempt_version": "0.9.0", "previous_version": "0.8.2",
             "applied_at": "2026-01-01T00:00:00Z", "deferred": True,
             "applied_host_boot": "boot-1", "seen_host_boot": "", "seen_at": "",
             "rejected_version": ""})
+        activating = {"ActiveState": "activating", "Result": "", "NRestarts": "0"}
         with mock.patch.object(selfupdate, "host_boot_id", return_value="boot-2"), \
                 mock.patch.object(selfupdate, "controller_state", return_value=None), \
+                mock.patch.object(selfupdate, "controller_unit_status", return_value=activating), \
                 mock.patch.object(selfupdate, "restore_installation") as restore:
             self.assertEqual(selfupdate.tick(self.paths, now=9000)["event"], "verifying")
-            result = selfupdate.tick(self.paths, now=9000 + selfupdate.VERIFY_TIMEOUT + 1)
+            result = selfupdate.tick(self.paths,
+                                     now=9000 + selfupdate.BOOT_FALLBACK_TIMEOUT + 1)
         self.assertEqual(result["event"], "rolled_back")
         restore.assert_called_once()
         state = selfupdate.read_state(self.paths)
         self.assertEqual(state["state"], "rolled_back")
         self.assertEqual(state["rejected_version"], "0.9.0")
-        self.assertIn("did not come back", state["reason"])
+        self.assertIn("did not become active", state["reason"])
+
+    def test_slow_boot_with_an_activating_controller_never_causes_a_false_rollback(self):
+        selfupdate.write_state(self.paths, {
+            "state": "pending", "attempt_version": "0.9.0", "previous_version": "0.8.2",
+            "applied_at": "2026-01-01T00:00:00Z", "deferred": True,
+            "applied_host_boot": "boot-1", "seen_host_boot": "", "seen_at": "",
+            "rejected_version": ""})
+        activating = {"ActiveState": "activating", "Result": "", "NRestarts": "0"}
+        with mock.patch.object(selfupdate, "host_boot_id", return_value="boot-2"), \
+                mock.patch.object(selfupdate, "controller_state", return_value=None), \
+                mock.patch.object(selfupdate, "controller_unit_status", return_value=activating), \
+                mock.patch.object(selfupdate, "restore_installation") as restore:
+            self.assertEqual(selfupdate.tick(self.paths, now=9000)["event"], "verifying")
+            # well past the old 90 s timeout: the controller unit is still activating
+            self.assertEqual(selfupdate.tick(self.paths, now=9000 + 1500)["event"], "verifying")
+            restore.assert_not_called()
+        with mock.patch.object(selfupdate, "host_boot_id", return_value="boot-2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "human", "version": "0.9.0"}), \
+                mock.patch.object(selfupdate, "controller_unit_status", return_value=activating):
+            self.assertEqual(selfupdate.tick(self.paths, now=10600)["event"], "verified")
+
+    def test_a_failed_controller_unit_triggers_an_immediate_rollback(self):
+        selfupdate.write_state(self.paths, {
+            "state": "pending", "attempt_version": "0.9.0", "previous_version": "0.8.2",
+            "applied_at": "2026-01-01T00:00:00Z", "deferred": True,
+            "applied_host_boot": "boot-1", "seen_host_boot": "", "seen_at": "",
+            "rejected_version": ""})
+        failed = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "5"}
+        with mock.patch.object(selfupdate, "host_boot_id", return_value="boot-2"), \
+                mock.patch.object(selfupdate, "controller_state", return_value=None), \
+                mock.patch.object(selfupdate, "controller_unit_status", return_value=failed), \
+                mock.patch.object(selfupdate, "restore_installation") as restore:
+            result = selfupdate.tick(self.paths, now=9015)
+        self.assertEqual(result["event"], "rolled_back")
+        self.assertIn("controller unit failed", result["reason"])
+        restore.assert_called_once()
+
+    def test_an_active_unit_whose_api_never_answers_rolls_back_after_the_active_grace(self):
+        selfupdate.write_state(self.paths, {
+            "state": "pending", "attempt_version": "0.9.0", "previous_version": "0.8.2",
+            "applied_at": "2026-01-01T00:00:00Z", "deferred": True,
+            "applied_host_boot": "boot-1", "seen_host_boot": "boot-2", "seen_at": "2026-01-01T00:00:00Z",
+            "rejected_version": ""})
+        active = {"ActiveState": "active", "Result": "success", "NRestarts": "0"}
+        with mock.patch.object(selfupdate, "host_boot_id", return_value="boot-2"), \
+                mock.patch.object(selfupdate, "controller_state", return_value=None), \
+                mock.patch.object(selfupdate, "controller_unit_status", return_value=active), \
+                mock.patch.object(selfupdate, "restore_installation") as restore:
+            self.assertEqual(selfupdate.tick(self.paths, now=10000)["event"], "verifying")
+            self.assertEqual(selfupdate.tick(self.paths,
+                                             now=10000 + selfupdate.ACTIVE_API_GRACE + 1)["event"],
+                             "rolled_back")
+        restore.assert_called_once()
+        self.assertIn("controller is active", selfupdate.read_state(self.paths)["reason"])
+
+    def test_onfailure_rollback_helper_only_acts_on_a_pending_update(self):
+        self.assertEqual(selfupdate.rollback_pending(self.paths, now=1000)["event"],
+                         "nothing_pending")
+        selfupdate.write_state(self.paths, {"state": "pending", "attempt_version": "0.9.0"})
+        failed = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "5"}
+        with mock.patch.object(selfupdate, "controller_state", return_value=None), \
+                mock.patch.object(selfupdate, "controller_unit_status", return_value=failed), \
+                mock.patch.object(selfupdate, "restore_installation") as restore:
+            result = selfupdate.rollback_pending(self.paths, now=1000)
+        self.assertEqual(result["event"], "rolled_back")
+        restore.assert_called_once()
+        self.assertEqual(selfupdate.read_state(self.paths)["state"], "rolled_back")
 
     def test_a_rejected_release_is_not_retried_but_a_newer_one_is(self):
         selfupdate.write_state(self.paths, {"rejected_version": "0.9.0"})

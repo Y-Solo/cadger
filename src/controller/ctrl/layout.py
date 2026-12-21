@@ -66,6 +66,8 @@ class Paths:
             root, "/etc/systemd/system/cadger-update-now.service")
         self.self_update_timer = env.get("CADGER_SELF_UPDATE_TIMER_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-update.timer")
+        self.self_update_rollback_unit = env.get("CADGER_SELF_UPDATE_ROLLBACK_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-update-rollback.service")
         self.boot_id_file = env.get("CADGER_BOOT_ID_FILE") or "/proc/sys/kernel/random/boot_id"
         self.self_update_state = os.path.join(self.state_dir, "cadger-update.json")
         self.self_update_dir = os.path.join(self.state_dir, "update")

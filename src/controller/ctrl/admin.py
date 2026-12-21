@@ -509,7 +509,12 @@ def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False,
 
 
 # --- cadger self-update ---------------------------------------------------------
-def cmd_self_update(paths, check=False, at_poweroff=False):
+def cmd_self_update(paths, check=False, at_poweroff=False, rollback_pending=False):
+    if rollback_pending:
+        result = selfupdate.rollback_pending(paths)
+        if result.get("event") == "rolled_back":
+            fail("cadger: self-update ROLLED BACK automatically: %s" % result.get("reason", ""))
+        return 0
     result = selfupdate.tick(paths, force_check=check, apply_only=at_poweroff)
     event = result.get("event", "")
     if event == "applied":
@@ -577,7 +582,7 @@ def cmd_uninstall(paths, keep_data=False):
     util.run(["systemctl", "disable", "--now", "cadger-update.timer"], capture=True, quiet=True)
     for unit in (paths.update_unit, paths.update_now_unit, paths.update_timer,
                  paths.selftest_unit, paths.self_update_unit, paths.self_update_now_unit,
-                 paths.self_update_timer):
+                 paths.self_update_timer, paths.self_update_rollback_unit):
         util.run(["systemctl", "stop", os.path.basename(unit)], capture=True, quiet=True)
 
     step("2/5 model store")
@@ -613,7 +618,8 @@ def cmd_uninstall(paths, keep_data=False):
         util.rm(paths.build_dir)
     for path in (paths.controller_unit, paths.update_unit, paths.update_now_unit,
                  paths.update_timer, paths.selftest_unit, paths.self_update_unit,
-                 paths.self_update_now_unit, paths.self_update_timer, paths.polkit_file,
+                 paths.self_update_now_unit, paths.self_update_timer,
+                 paths.self_update_rollback_unit, paths.polkit_file,
                  paths.cadger_bin, paths.admin_bin, paths.uninstall_bin):
         if os.path.exists(path):
             util.rm(path)
@@ -680,6 +686,8 @@ def build_parser():
                         help="query GitHub now instead of waiting for the hourly check")
     p_self.add_argument("--at-poweroff", action="store_true",
                         help="install an already downloaded release (controller hook)")
+    p_self.add_argument("--rollback-pending", action="store_true",
+                        help="roll back a pending self-update if the controller failed (OnFailure hook)")
     sub.add_parser("restart", help="restart cadger-controller.service")
     p_un = sub.add_parser("uninstall", help="remove cadger from this PC")
     p_un.add_argument("--keep-data", action="store_true",
@@ -720,7 +728,8 @@ def main(argv=None):
         parser.parse_args(["engine", "--help"])
         return 2
     if args.cmd == "self-update":
-        return cmd_self_update(paths, check=args.check, at_poweroff=args.at_poweroff)
+        return cmd_self_update(paths, check=args.check, at_poweroff=args.at_poweroff,
+                               rollback_pending=args.rollback_pending)
     if args.cmd == "restart":
         return cmd_restart(paths)
     if args.cmd == "uninstall":

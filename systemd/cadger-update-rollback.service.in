@@ -1,0 +1,17 @@
+# =============================================================================
+# systemd/cadger-update-rollback.service.in - event-driven rollback of a failed
+# cadger self-update (OnFailure= of cadger-controller.service).
+#
+# No timer race: as soon as systemd marks the controller unit failed (for
+# example start-limit-hit after a crash loop), this oneshot rolls the pending
+# self-update back to the saved installation and restarts the controller. If no
+# self-update is pending it is a no-op.
+# =============================================================================
+[Unit]
+Description=cadger self-update rollback on controller failure
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=/usr/local/libexec/cadger-admin self-update --rollback-pending
+TimeoutStartSec=120

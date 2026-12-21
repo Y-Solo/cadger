@@ -13,8 +13,10 @@ An engine with a moving image tag (`IMAGE_TAG`, resolved to a digest by
      image is wrapped with the supervisor in a second, the previous wrapper is
      kept as `:latest.previous` and `<engine>.built.previous` is saved;
   4. verify: after the next engine start, `serving` marks the update verified.
-     If the engine dies during start, or is not serving within VERIFY_TIMEOUT,
-     the previous image and built record are restored automatically, the failed
+     Real failure signals roll back automatically: the supervisor recording
+     `last_start=died`, or the controller going `starting -> idle` (its own
+     start-failure path). Slow boots/model loads simply stay starting;
+     VERIFY_MAX_SECS (30 min) is only a wedged-start safety net. The failed
      digest is quarantined (`rejected_ref`) and the status says `rolled_back`.
 
 State lives in `<state>/engines/<engine>.update` (JSON) and is exposed by the
@@ -32,7 +34,10 @@ from .selfupdate import version_lt
 from .settings import auto_enabled
 
 CHECK_INTERVAL = 3600.0
-VERIFY_TIMEOUT = 180.0
+# Failure is judged from real signals (supervisor `last_start=died`, the
+# controller returning to idle after a start attempt); this is only a generous
+# safety net for a wedged start, never a boot/loading timeout.
+VERIFY_MAX_SECS = 1800.0
 APPLY_PHASES = ("human", "off", "powering_off")
 SELFTEST_UNIT = "cadger-engine-selftest.service"
 SELFTEST_WARNING_SECS = 30.0
@@ -192,6 +197,7 @@ def _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot):
     state.update({
         "state": "pending", "attempt_ref": ref, "applied_at": _now_iso(now),
         "applied_boot": boot or "", "seen_boot": "", "seen_at": "",
+        "seen_starting": False, "starting_at": "",
         "verified_at": "", "failed_at": "", "failed_ref": "", "reason": "",
         "rejected_ref": "", "last_error": "",
     })
@@ -227,31 +233,57 @@ def rollback(paths, engine, state, state_path, now, reason):
 
 
 def _verify_pending(paths, engine, state, state_path, now, phase, boot):
+    """Judge a pending engine image from real start signals, without boot timeouts.
+
+    Verified as soon as the controller reports `serving`. Failure is real evidence:
+    the supervisor recorded `last_start=died`, or the controller went
+    `starting -> idle` (its start-failure path). A slow boot or a long model load
+    simply stays `booting`/`starting` until VERIFY_MAX_SECS (30 min safety net).
+    """
     if phase == "serving":
         state.update({"state": "verified", "verified_at": _now_iso(now),
                       "available_ref": "", "pulled_ref": ""})
         write_state(state_path, state, paths)
         return {"event": "verified"}
+    if phase == "draining":
+        if state.get("seen_starting"):
+            state.update({"seen_starting": False, "starting_at": ""})
+            write_state(state_path, state, paths)
+        return {"event": "waiting", "phase": phase}
     if phase not in ("booting", "starting", "idle"):
-        # human / off / powering_off / draining / benchmarking / controller unreachable:
+        # human / off / powering_off / benchmarking / controller unreachable:
         # no attempt of the new image is judged here.
         return {"event": "waiting", "phase": phase}
     if not boot:
         return {"event": "waiting", "phase": phase}
+    changed = False
     if state.get("seen_boot") != boot:
-        state.update({"seen_boot": boot, "seen_at": _now_iso(now)})
-        write_state(state_path, state, paths)
-        return {"event": "verifying"}
+        state.update({"seen_boot": boot, "seen_starting": False, "starting_at": "",
+                      "seen_at": _now_iso(now)})
+        changed = True
     if _last_start_died_since(paths, engine, state.get("applied_at", "")):
         rollback(paths, engine, state, state_path, now,
                  "the new engine died during start; previous image restored")
         return {"event": "rolled_back", "reason": state["reason"]}
-    elapsed = now - _parse_iso(state.get("seen_at", ""))
-    if elapsed >= VERIFY_TIMEOUT:
-        reason = "the new engine did not become ready within %ds; previous image restored" % VERIFY_TIMEOUT
+    if phase == "starting":
+        if not state.get("seen_starting"):
+            state.update({"seen_starting": True, "starting_at": _now_iso(now)})
+            changed = True
+        if changed:
+            write_state(state_path, state, paths)
+        if now - _parse_iso(state.get("starting_at", "")) >= VERIFY_MAX_SECS:
+            reason = ("the new engine did not become ready within %d min; previous image restored"
+                      % int(VERIFY_MAX_SECS // 60))
+            rollback(paths, engine, state, state_path, now, reason)
+            return {"event": "rolled_back", "reason": reason}
+        return {"event": "verifying"}
+    if phase == "idle" and state.get("seen_starting"):
+        reason = "the new engine failed to start; previous image restored"
         rollback(paths, engine, state, state_path, now, reason)
         return {"event": "rolled_back", "reason": reason}
-    return {"event": "verifying"}
+    if changed:
+        write_state(state_path, state, paths)
+    return {"event": "waiting", "phase": phase}
 
 
 def _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,

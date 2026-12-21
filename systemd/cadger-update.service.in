@@ -7,8 +7,11 @@
 # installed). It is installed only while the engine is not serving: during
 # human/off (controller restarted on the new version) or before power-off via
 # cadger-update-now.service (`--no-restart`; the new code starts at next boot).
-# The new version must answer as the controller within 90 s, otherwise the
-# previous installation is restored automatically and the version quarantined.
+# Verification uses real systemd/API signals: controller unit failed -> immediate
+# rollback (also via OnFailure cadger-update-rollback.service); slow boot just
+# waits while the unit is activating; once active the API must report the target
+# version within 120 s. Otherwise the previous installation is restored and the
+# version quarantined.
 # =============================================================================
 [Unit]
 Description=cadger self-update check

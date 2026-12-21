@@ -62,10 +62,13 @@ tarball is verified (`SHA256SUMS` + GitHub asset digest, plus cosign when
 installed) and installed only while the engine is not serving. During
 `human`/`off` the installer restarts the controller on the new version; before
 power-off (`cadger-update-now.service`) it runs with `--no-restart` and the new
-code starts at the next boot. The controller must answer with the target version
-within 90 s, otherwise the backup of `/usr/local/lib/cadger`, units and
-descriptors is restored and the version quarantined (`cadger_update` in state and
-doctor).
+code starts at the next boot. Verification is event-driven: the controller unit
+reaching `failed`/start-limit triggers `cadger-update-rollback.service`
+(`OnFailure=`) immediately; a slow boot just waits while the unit is `activating`
+(30 min safety net only); once the unit is `active`, the API must report the
+target version within 120 s. Otherwise the backup of `/usr/local/lib/cadger`,
+units and descriptors is restored and the version quarantined (`cadger_update` in
+state and doctor).
 
 ### `cadger-engine-<name>.service`
 One **system quadlet** per engine:
