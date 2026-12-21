@@ -39,7 +39,18 @@ against a fake host.
 The unit is hardened (`ProtectSystem=strict`, `ReadWritePaths=/var/lib/cadger`,
 no capabilities, `NoNewPrivileges`, `ProtectHome`, …). The only actions needing
 authority go through polkit for the account `cadger` alone (power-off, sleep
-inhibitor, start/stop/restart of `cadger-engine-*.service`).
+inhibitor, start/stop/restart of `cadger-engine-*.service`, which also covers
+the pre-poweroff update oneshot `cadger-engine-update-now.service`).
+
+### `cadger-engine-update.timer` / `cadger-engine-update*.service`
+Root oneshot units that keep engines with a moving image tag (`IMAGE_TAG`)
+current. The timer runs `cadger-admin engine update` every 30 s; the pass checks
+GHCR at most hourly, pulls a new digest in the background, smoke-tests it, and
+applies it only while the engine is not serving (`human`/`off`, or
+`powering_off` through the controller's pre-poweroff hook). The new image is
+verified on its next start; a dead or non-ready start restores the previous
+image and records the failed digest as quarantined (`<name>.update` JSON, shown
+as `engine_update` in `/api/v1/state` and as a doctor warning).
 
 ### `cadger-engine-<name>.service`
 One **system quadlet** per engine:
@@ -179,7 +190,8 @@ Routes and payloads are documented in [AGENT.md](AGENT.md). Design rules:
 | `/var/lib/cadger/` | cadger:cadger 0750 | state directory |
 | `…/settings.conf` | cadger 0640 | `IDLE_TIMEOUT`, `ENGINE` (re-read live) |
 | `…/models.conf`, `known.list`, `engine.env` | cadger 0640 | model, history, extra env |
-| `…/engines/<name>.conf` (+ `.built`) | cadger 0640 | engine descriptors and build records |
+| `…/engines/<name>.conf` (+ `.built`, `.built.previous`) | cadger 0640 | engine descriptors and build records |
+| `…/engines/<name>.update` | root:cadger 0640 | automatic engine update status / rollback record |
 | `…/data/` (`gguf/`, `.cadger/`, engine state) | cadger 0750 | model store and supervisor records |
 | `…/run/<name>.env` | cadger 0600 | quadlet `EnvironmentFile` |
 | `…/state.json` | cadger 0640 | boot latch |
@@ -189,6 +201,8 @@ Routes and payloads are documented in [AGENT.md](AGENT.md). Design rules:
 | `/etc/cadger/cadger.env` | root:cadger 0640 | controller environment (port, backend, state dir) |
 | `/etc/cadger/api-token` | root:cadger 0640 | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | root 0644 | controller unit (enabled) |
+| `/etc/systemd/system/cadger-engine-update.{service,timer}` | root 0644 | automatic engine update pass (timer enabled) |
+| `/etc/systemd/system/cadger-engine-update-now.service` | root 0644 | pre-poweroff update hook (oneshot, controller-started) |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | root 0644 | engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | root 0644 | the one privilege grant |
 | `/usr/local/lib/cadger/` | root 0644/0755 | Python package `ctrl/` + assets |

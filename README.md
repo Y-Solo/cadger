@@ -190,9 +190,12 @@ More: [ARCHITECTURE](docs/ARCHITECTURE.md), [SECURITY](SECURITY.md),
 - Linux with **systemd**, **podman ≥ 4.4** (rootful) + Quadlet generator, **python3**,
   **polkit**.
 - **NVIDIA GPU** + NVIDIA Container Toolkit (`nvidia-ctk`) for the shipped PolyStrata
-  engine (CUDA-only upstream). About 25 minutes of one-time compilation inside the image.
+  engine (CUDA-only upstream). Its image is compiled and validated on GitHub and pulled
+  from GHCR: nothing is compiled on the PC gaming. A timer keeps it updated
+  automatically when the engine is idle, verifies the next start and rolls back on failure
+  (with the reason shown in `/api/v1/state`, `cadger doctor` and the Hermes pane).
 - **Wake-on-LAN** on the wired NIC to power the PC gaming back on.
-- For source-built engines: `git`, `curl`.
+- For source-built engines (not the shipped PolyStrata): `git`, `curl`.
 
 Tested primarily on Fedora Atomic ("Bluefin"); [docs/COMPAT.md](docs/COMPAT.md) says what
 is expected and what is untested.
@@ -201,9 +204,11 @@ is expected and what is untested.
 
 `sudo ./install.sh` (or the one-liner above) is idempotent. It checks the machine, sets
 Wake-on-LAN (NetworkManager profile first), creates the `cadger` system account, writes
-`/var/lib/cadger`, generates the NVIDIA CDI spec in `/etc/cdi`, builds the engine image,
-installs the controller service, the polkit rule, the CLI and `cadger-admin`, generates the
-token, optionally downloads a model, starts the controller and runs a first diagnostic.
+`/var/lib/cadger`, generates the NVIDIA CDI spec in `/etc/cdi`, pulls the prebuilt engine
+image (and wraps it with cadger's supervisor layer in seconds), installs the controller
+service and the automatic engine-update timer, the polkit rule, the CLI and `cadger-admin`,
+generates the token, optionally downloads a model, starts the controller and runs a first
+diagnostic.
 
 Useful flags: `--engine NAME`, `--engine-ref REF`, `--engine-image REF`,
 `--idle-timeout SECONDS` (`0` = never power off), `--poweroff-backend auto|none`,
@@ -226,6 +231,7 @@ sudo cadger-admin token-rotate     # new token, printed once
 | `/etc/cadger/cadger.env` | fixed controller plumbing (port, state dir, poweroff backend) |
 | `/etc/cadger/api-token` | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | the controller unit (enabled) |
+| `/etc/systemd/system/cadger-engine-update.{service,timer}`, `cadger-engine-update-now.service` | automatic engine image update pass, timer, and pre-poweroff hook |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | the engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
 | `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin` | Python package, CLI, root-only helper |
@@ -256,6 +262,7 @@ Root helper (not on `PATH`):
 sudo cadger-admin token-rotate | token-show
 sudo cadger-admin engine validate <file|name>
 sudo cadger-admin engine add <name> [--ref REF] [--image REF]
+sudo cadger-admin engine update [--check] [--at-poweroff] [--rollback]
 sudo cadger-admin engine list
 sudo cadger-admin doctor [--fix]
 sudo cadger-admin restart

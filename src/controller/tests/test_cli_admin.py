@@ -47,6 +47,13 @@ class AdminTests(unittest.TestCase):
         self.assertEqual((args.engine_cmd, args.name, args.ref), ("add", "polystrata", "v1"))
         args = parser.parse_args(["engine", "validate", "engines/polystrata.conf"])
         self.assertEqual(args.target, "engines/polystrata.conf")
+        args = parser.parse_args(["engine", "update", "--check"])
+        self.assertEqual((args.engine_cmd, args.check, args.at_poweroff, args.rollback),
+                         ("update", True, False, False))
+        args = parser.parse_args(["engine", "update", "--at-poweroff"])
+        self.assertEqual((args.engine_cmd, args.check, args.at_poweroff), ("update", False, True))
+        args = parser.parse_args(["engine", "update", "--rollback"])
+        self.assertTrue(args.rollback)
         self.assertEqual(parser.parse_args(["uninstall"]).cmd, "uninstall")
 
     def test_paths_with_root_and_overrides(self):
@@ -61,6 +68,10 @@ class AdminTests(unittest.TestCase):
                          "/r/etc/containers/systemd/cadger-engine-x.container")
         self.assertEqual(slash(p.controller_unit),
                          "/r/etc/systemd/system/cadger-controller.service")
+        self.assertEqual(slash(p.update_unit), "/r/etc/systemd/system/cadger-engine-update.service")
+        self.assertEqual(slash(p.update_now_unit),
+                         "/r/etc/systemd/system/cadger-engine-update-now.service")
+        self.assertEqual(slash(p.update_timer), "/r/etc/systemd/system/cadger-engine-update.timer")
         self.assertEqual(slash(p.polkit_file),
                          "/r/etc/polkit-1/rules.d/50-cadger.rules")
         self.assertEqual(slash(p.cadger_bin), "/r/usr/local/bin/cadger")

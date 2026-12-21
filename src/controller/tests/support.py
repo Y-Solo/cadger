@@ -56,6 +56,10 @@ class FakeHost:
             self.deactivating.discard(unit)
         return True
 
+    def start_unit_wait(self, unit, timeout=30):
+        self.calls.append(("start-wait", unit))
+        return True
+
     def stop_unit(self, unit):
         self.calls.append(("stop", unit))
         self.active.discard(unit)

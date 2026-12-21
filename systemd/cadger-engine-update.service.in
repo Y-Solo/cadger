@@ -1,0 +1,23 @@
+# =============================================================================
+# systemd/cadger-engine-update.service.in - automatic engine image update pass.
+#
+# Run every 30 s by cadger-engine-update.timer (and once at boot). It checks the
+# rolling engine tag against the registry at most once an hour, downloads a new
+# base image in the background (nice/ionice), smoke-tests it, applies it only
+# while the engine is not serving (human / off / powering_off), and verifies the
+# next start - rolling back automatically if the new image fails.
+#
+# Rendered by the installer into /etc/systemd/system/cadger-engine-update.service.
+# =============================================================================
+[Unit]
+Description=cadger engine image update check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=/usr/local/libexec/cadger-admin engine update
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=1800

@@ -109,6 +109,30 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.assertEqual(self.h.phase, "starting")
         self.assertEqual(self.h.calls().count(("start", UNIT)), 2)
 
+    def test_a_downloaded_engine_update_is_applied_after_drain_before_poweroff(self):
+        from ctrl.controller import UPDATE_NOW_UNIT
+        self.h.write("models.conf", "# nothing selected\n")
+        self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")
+        self.h.tick()
+        self.h.ctx.idle._last = time.monotonic() - 10
+        self.h.tick()                       # idle -> powering_off, update unit run before perform
+        self.assertEqual(self.h.phase, "powering_off")
+        self.assertIn(("start-wait", UPDATE_NOW_UNIT), self.h.host.calls)
+        self.assertEqual(self.h.power.performs, 1)
+
+    def test_poweroff_does_not_wait_for_a_missing_update_unit(self):
+        from ctrl.controller import UPDATE_NOW_UNIT
+        self.h.host.units_loaded = False
+        self.h.host.loaded = {"cadger-engine-polystrata.service"}
+        self.h.write("models.conf", "# nothing selected\n")
+        self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")
+        self.h.tick()
+        self.h.ctx.idle._last = time.monotonic() - 10
+        self.h.tick()
+        self.assertEqual(self.h.phase, "powering_off")
+        self.assertNotIn(("start-wait", UPDATE_NOW_UNIT), self.h.host.calls)
+        self.assertEqual(self.h.power.performs, 1)
+
     def test_idle_timeout_zero_never_powers_off(self):
         self.h.write("settings.conf", "IDLE_TIMEOUT=0\nENGINE=polystrata\n")
         self.h.set_human(True)

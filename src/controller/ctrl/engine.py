@@ -1000,6 +1000,15 @@ def validate_descriptor(desc):
     elif not image and not (desc.get("BUILD_REPO") or "").strip() \
             and (desc.get("BUILD_REF") or "").strip().lower() == "latest":
         problems.append("BUILD_REF=latest needs BUILD_REPO")
+    image_tag = (desc.get("IMAGE_TAG") or "").strip()
+    if image_tag:
+        if not image:
+            problems.append("IMAGE_TAG is set but IMAGE is missing")
+        sample = image_tag.replace("{flavor}", "flavor")
+        if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z", sample):
+            problems.append("IMAGE_TAG=%r is not a valid image tag template" % image_tag)
+        if "{flavor}" in image_tag and not any(k.startswith("FLAVOR_") for k in desc):
+            problems.append("IMAGE_TAG uses {flavor} but the descriptor declares no FLAVOR_*")
     count = (desc.get("MODEL_COUNT") or "").strip()
     if count:
         if not count.isascii() or not count.isdigit():

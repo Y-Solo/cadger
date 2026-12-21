@@ -37,6 +37,12 @@ class Paths:
         self.env_file = os.path.join(self.etc_dir, "cadger.env")
         self.controller_unit = env.get("CADGER_CONTROLLER_UNIT_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-controller.service")
+        self.update_unit = env.get("CADGER_UPDATE_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-engine-update.service")
+        self.update_now_unit = env.get("CADGER_UPDATE_NOW_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-engine-update-now.service")
+        self.update_timer = env.get("CADGER_UPDATE_TIMER_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-engine-update.timer")
         self.quadlet_dir = _rooted(root, "/etc/containers/systemd")
         self.polkit_file = env.get("CADGER_POLKIT_FILE") or _rooted(
             root, "/etc/polkit-1/rules.d/50-cadger.rules")

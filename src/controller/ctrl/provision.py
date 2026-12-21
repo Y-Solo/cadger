@@ -17,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Linux)
     pwd = grp = None
 
-from . import util
+from . import registry, util
 
 _PLACEHOLDER_LEFTOVER = re.compile(r"@@[A-Z0-9_]+@@")
 
@@ -82,6 +82,16 @@ def controller_unit_text(assets, paths, python_bin):
         "PYTHON": python_bin,
         "STATE_DIR": paths.state_dir,
     })
+
+
+def update_service_text(assets, paths, at_poweroff=False):
+    """The oneshot unit that runs the automatic engine update pass."""
+    tpl = "cadger-engine-update-now.service.in" if at_poweroff else "cadger-engine-update.service.in"
+    return render(_read_asset(assets, "systemd/" + tpl), {"ENV_FILE": paths.env_file})
+
+
+def update_timer_text(assets):
+    return _read_asset(assets, "systemd/cadger-engine-update.timer")
 
 
 def env_file_text(paths, assets, backend="auto"):
@@ -161,7 +171,12 @@ def gpu_cuda_arch():
 
 
 def resolve_image(desc):
-    """The engine's pinned image for this GPU, or "" when the engine must be built."""
+    """The engine's image for this GPU, or "" when the engine must be built.
+
+    With `IMAGE_TAG`, the result is a moving-tag reference such as
+    `ghcr.io/...:latest-cuda13`; the caller resolves it to a digest. Without it
+    the result is the digest-pinned reference (`repo:flavor@sha256:...`).
+    """
     img = (desc.get("IMAGE") or "").strip()
     if not img:
         return ""
@@ -174,6 +189,10 @@ def resolve_image(desc):
         util.warn("engine %s: no image flavor matches this GPU -> using FLAVOR_DEFAULT"
                   % desc.get("NAME", "?"))
         flavor = (desc.get("FLAVOR_DEFAULT") or "").strip()
+    tag = (desc.get("IMAGE_TAG") or "").strip()
+    if tag:
+        base = img.replace("{flavor}", flavor).split("@", 1)[0].rstrip(":")
+        return "%s:%s" % (base, tag.replace("{flavor}", flavor))
     digest = (desc.get("DIGEST_%s" % flavor) or "").strip()
     img = img.replace("{flavor}", flavor).replace("{digest}", digest)
     if img.endswith("@"):
@@ -327,7 +346,7 @@ def _source_fingerprint(ref, commit, dockerfile, build_args, packages):
 
 
 def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
-                 cuda_arch=None):
+                 cuda_arch=None, image_commit=""):
     """Build/pull the engine image and wrap it with the supervisor.
 
     Two images with distinct roles, each rebuilt only when its own inputs change:
@@ -353,6 +372,18 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
         pass
 
     resolved = (image_override or "").strip() or resolve_image(desc)
+    tracked = (desc.get("IMAGE_TAG") or "").strip()
+    revision = ""
+    if resolved and tracked and (not image_override or resolved.startswith("ghcr.io/")):
+        if image_commit and "@sha256:" in resolved:
+            revision = image_commit
+        else:
+            try:
+                meta = registry.image_metadata(resolved)
+            except registry.RegistryError as exc:
+                raise ProvisionError("cannot resolve the %s engine image: %s" % (engine, exc)) from exc
+            resolved = resolved.split("@", 1)[0] + "@" + meta["digest"]
+            revision = meta.get("revision", "")
     if resolved:
         if not image_override and "@sha256:" not in resolved:
             raise ProvisionError(
@@ -360,7 +391,7 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
                 "with a DIGEST_<flavor>, or a rebuild would change what runs" % (engine, resolved))
         if image_override and "@sha256:" not in resolved:
             util.warn("engine image overridden by --engine-image and not digest-pinned: %s" % resolved)
-        ref, commit, base_ref = resolved, "", resolved
+        ref, commit, base_ref = resolved, revision, resolved
         source_fp = "image:" + resolved
     else:
         url = (desc.get("BUILD_URL") or "").strip()

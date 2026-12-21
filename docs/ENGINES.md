@@ -39,7 +39,35 @@ Either a **registry image ordered by flavor and pinned by digest**:
 - `DIGEST_<flavor>` = `sha256:...`. A registry image **must** be digest-pinned
   (an explicit `--engine-image` override is allowed with a warning).
 
-…or a **source build**, compiled inside the image on the PC gaming:
+**Moving tag (automatic updates):** add `IMAGE_TAG=latest-{flavor}` (with
+`IMAGE=ghcr.io/<owner>/<repo>` and `FLAVOR_*` naming the flavour). The image is
+then followed: cadger resolves the tag to its manifest digest through GHCR,
+records the digest-pinned reference in `<name>.built`, and the automatic update
+service below keeps it current. `engines/polystrata.conf` uses this with images
+that `.github/workflows/engine-image.yml` builds and validates on GitHub from the
+latest stable PolyStrata release - the PC gaming never compiles PolyStrata.
+
+**Automatic updates and rollback:** `cadger-engine-update.timer` runs
+`cadger-admin engine update` every 30 s. It queries the registry at most once an
+hour, pulls a new digest in the background (nice/ionice), smoke-tests it
+(`strata --version`, `python3 --version`), then applies it only while the engine
+is not serving: during `human`/`off`, or right before the idle power-off
+(`cadger-engine-update-now.service`, triggered by the controller after draining
+the engine). The previous wrapper is kept as `:latest.previous` and
+`<name>.built.previous` is saved. On the next engine start the update must reach
+`serving` within 180 s; if the new engine dies during start or does not become
+ready, cadger **automatically restores the previous image/built record**, stops
+the broken container, quarantines the failed digest (`rejected_ref`) so it is
+not retried, and reports `state: rolled_back` / `reason` in `/api/v1/state`
+(`engine_update`), `/api/v1/doctor` (warning check), the Hermes pane banner and
+`sudo cadger-admin engine update --rollback` (manual rollback) / `--check`
+(immediate registry check). A pre-apply smoke-test failure is reported the same
+way as `state: failed`. The GitHub workflow validates `REQUIRED_FLAGS` and only
+moves `latest` when that passes; a failed build/validation opens a GitHub issue
+mentioning the maintainer and leaves `latest` untouched.
+
+…or a **source build**, compiled inside the image on the PC gaming (for engines
+without a prebuilt image):
 | Key | Meaning |
 |---|---|
 | `BUILD_URL` | git URL to clone |

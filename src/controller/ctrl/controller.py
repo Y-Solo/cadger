@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-from . import download, engine, lastgood
+from . import download, engine, lastgood, update
 from .sessions import human_session_present
 
 log = logging.getLogger("ctrl.controller")
@@ -48,6 +48,10 @@ RETRY_SECS = 30.0
 # Delay before restarting after a failed benchmark restored the previous settings.
 BENCH_RETRY_SECS = 5.0
 MAX_OPS = 50
+# Oneshot unit run after the engine drained, just before powering off: it swaps
+# in an already downloaded engine image update (no download, no compilation).
+UPDATE_NOW_UNIT = "cadger-engine-update-now.service"
+UPDATE_WAIT_SECS = 30
 
 
 def _iso_now():
@@ -129,6 +133,7 @@ class Controller:
                 "idle_seconds": round(ctx.idle.idle_seconds(), 1),
                 "inflight": ctx.idle.inflight(),
                 "benchmark": self._bench_summary(),
+                "engine_update": update.public_status(cfg.engines_dir, ctx.engine()),
                 "poweroff_enabled": bool(self.power.enabled),
                 "proxy_port": ctx.proxy_port(),
                 "capabilities": {"openai_proxy": "/v1",
@@ -393,6 +398,7 @@ class Controller:
                 return
             if self._maybe_poweroff(human):
                 self._set_phase("powering_off", "idle power-off")
+                self._apply_update_before_poweroff()
             return
 
         if phase == "idle":
@@ -402,6 +408,7 @@ class Controller:
                 return
             if self._maybe_poweroff(human):
                 self._set_phase("powering_off", "idle power-off")
+                self._apply_update_before_poweroff()
                 return
             models_cfg = self.ctx.models.read()
             if not engine.model_selected(models_cfg):
@@ -579,6 +586,7 @@ class Controller:
         elif target == "poweroff":
             self._running_engine = None
             self._set_phase("powering_off", "engine stopped, powering off")
+            self._apply_update_before_poweroff()
         elif target == "restart":
             self._running_engine = None
             self._set_phase("idle", "engine stopped for restart")
@@ -596,6 +604,13 @@ class Controller:
         else:
             self._running_engine = None
             self._set_phase("off" if self.ctx.boot.retired else "idle")
+
+    def _apply_update_before_poweroff(self):
+        """Give a downloaded engine update the chance to swap in before shutdown."""
+        if not self.host.unit_loaded(UPDATE_NOW_UNIT):
+            return
+        if not self.host.start_unit_wait(UPDATE_NOW_UNIT, timeout=UPDATE_WAIT_SECS):
+            log.warning("%s did not complete; powering off with the current image", UPDATE_NOW_UNIT)
 
     def _maybe_poweroff(self, human):
         if human:

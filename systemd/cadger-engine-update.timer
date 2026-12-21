@@ -1,0 +1,18 @@
+# =============================================================================
+# systemd/cadger-engine-update.timer - runs the automatic engine update pass.
+#
+# The pass is cheap when nothing changed (one local status read); the registry
+# is queried at most once an hour. A pending update is verified (or rolled back)
+# within 30 s of the engine reporting its state.
+# =============================================================================
+[Unit]
+Description=cadger engine image update timer
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=cadger-engine-update.service
+
+[Install]
+WantedBy=timers.target

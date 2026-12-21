@@ -217,7 +217,17 @@ class BuildEngineStagesTests(unittest.TestCase):
         self.builds = []
         self.tags = []
         self.commit = "a" * 40
-        self.desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
+        # A source-build engine descriptor: the base/latest split is specific to
+        # engines compiled on the PC (shipped PolyStrata now uses a prebuilt image).
+        self.desc = {
+            "NAME": "polystrata",
+            "BUILD_URL": "https://github.com/example/engine",
+            "BUILD_DOCKERFILE": "tools/docker/Dockerfile.src",
+            "BUILD_ARGS": "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04 "
+                          "RUNTIME_BASE=docker.io/library/ubuntu:24.04 "
+                          "CUDA_ARCHITECTURES={cuda_arch} STRATA_COMMIT={commit}",
+            "BUILD_PACKAGES": "python3 python3-venv python3-pip",
+        }
 
     def tearDown(self):
         import shutil

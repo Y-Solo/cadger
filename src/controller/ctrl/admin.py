@@ -26,7 +26,7 @@ try:
 except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Linux)
     pwd = None
 
-from . import engine, provision, util
+from . import engine, provision, update, util
 from .layout import INSTALLED_ASSETS, Paths
 from .util import fail, info, ok, step, warn
 
@@ -211,6 +211,17 @@ def root_checks(paths):
         else:
             checks.append(_check("image:%s" % name, "fail", "engine image %s is missing" % image,
                                  "sudo cadger-admin engine add %s" % name))
+        upd = update.public_status(paths.engines_dir, name)
+        if upd.get("state") in ("rolled_back", "failed"):
+            checks.append(_check(
+                "engine_update:%s" % name, "warn",
+                "automatic engine update %s (%s): %s"
+                % (upd.get("state"), upd.get("failed_ref", "?"), upd.get("reason", "no detail")),
+                "the previous image was kept/restored; report this to the cadger maintainer"))
+        elif upd.get("state") == "pending":
+            checks.append(_check("engine_update:%s" % name, "info",
+                                 "new image applied (%s), waiting for verification on the next "
+                                 "engine start" % upd.get("attempt_ref", "?")))
     # polkit: always required (engine start/stop + sleep inhibitor; power-off unless disabled)
     if os.path.isfile(paths.polkit_file):
         if _polkit_ok(paths.polkit_file):
@@ -414,6 +425,41 @@ def cmd_engine_list(paths):
     return 0
 
 
+# --- automatic engine image update ---------------------------------------------
+def _active_engine(paths):
+    settings = util.read_kv(os.path.join(paths.state_dir, "settings.conf"))
+    return (settings.get("ENGINE") or "polystrata").strip()
+
+
+def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False):
+    name = _active_engine(paths)
+    if rollback_now:
+        state_path = update.update_path(paths, name)
+        state = update.read_state(state_path)
+        if not os.path.isfile(update.built_previous_path(paths, name)):
+            fail("no previous engine image recorded for %s" % name)
+            return 1
+        update.rollback(paths, name, state, state_path, time.time(), "manual rollback")
+        ok("engine %s: previous image restored" % name)
+        return 0
+    result = update.tick(paths, name, force_check=check, apply_only=at_poweroff)
+    event = result.get("event", "")
+    if event in ("applied",):
+        ok("engine %s: update applied (%s); it will be verified on next start"
+           % (name, result.get("ref", "")))
+    elif event == "verified":
+        ok("engine %s: update verified (serving)" % name)
+    elif event == "rolled_back":
+        fail("engine %s: update ROLLED BACK automatically: %s"
+             % (name, result.get("reason", "")))
+    elif event in ("rejected", "apply_failed", "check_failed", "pull_failed"):
+        fail("engine %s: %s: %s" % (name, event, result.get("error", "")))
+    elif event in ("ready",):
+        info("engine %s: update downloaded (%s), waiting for a safe moment to apply"
+             % (name, result.get("ref", "")))
+    return 0
+
+
 # --- restart -------------------------------------------------------------------
 def cmd_restart(paths):
     util.run(["systemctl", "restart", SERVICE], check=True)
@@ -450,6 +496,9 @@ def cmd_uninstall(paths, keep_data=False):
         util.run(["systemctl", "stop", "cadger-engine-%s.service" % name], capture=True, quiet=True)
     util.run(["systemctl", "stop", SERVICE], capture=True, quiet=True)
     util.run(["systemctl", "disable", SERVICE], capture=True, quiet=True)
+    util.run(["systemctl", "disable", "--now", "cadger-engine-update.timer"], capture=True, quiet=True)
+    for unit in (paths.update_unit, paths.update_now_unit, paths.update_timer):
+        util.run(["systemctl", "stop", os.path.basename(unit)], capture=True, quiet=True)
 
     step("2/5 model store")
     if keep_data and os.path.isdir(paths.data_dir) and caller != "root":
@@ -482,7 +531,8 @@ def cmd_uninstall(paths, keep_data=False):
                 util.run(["podman", "rmi", image], capture=True, quiet=True)
     if os.path.isdir(paths.build_dir):
         util.rm(paths.build_dir)
-    for path in (paths.controller_unit, paths.polkit_file, paths.cadger_bin,
+    for path in (paths.controller_unit, paths.update_unit, paths.update_now_unit,
+                 paths.update_timer, paths.polkit_file, paths.cadger_bin,
                  paths.admin_bin, paths.uninstall_bin):
         if os.path.exists(path):
             util.rm(path)
@@ -530,6 +580,13 @@ def build_parser():
     eng_sub = p_engine.add_subparsers(dest="engine_cmd")
     p_val = eng_sub.add_parser("validate", help="validate a descriptor")
     p_val.add_argument("target")
+    p_upd = eng_sub.add_parser("update", help="check/pull/apply engine image updates (automatic)")
+    p_upd.add_argument("--check", action="store_true",
+                       help="query the registry now instead of waiting for the hourly check")
+    p_upd.add_argument("--at-poweroff", action="store_true",
+                       help="apply an already downloaded update now (controller hook)")
+    p_upd.add_argument("--rollback", action="store_true",
+                       help="restore the previous engine image now")
     p_add = eng_sub.add_parser("add", help="build/pull the engine image and write its quadlet")
     p_add.add_argument("name")
     p_add.add_argument("--ref", default="", help="source ref for a source-only engine")
@@ -569,6 +626,9 @@ def main(argv=None):
             return cmd_engine_add(paths, args.name, ref=args.ref, image=args.image)
         if args.engine_cmd == "list":
             return cmd_engine_list(paths)
+        if args.engine_cmd == "update":
+            return cmd_engine_update(paths, check=args.check, at_poweroff=args.at_poweroff,
+                                     rollback_now=args.rollback)
         parser.parse_args(["engine", "--help"])
         return 2
     if args.cmd == "restart":

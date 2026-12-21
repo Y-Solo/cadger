@@ -1,0 +1,334 @@
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from ctrl import provision, registry, update, util
+from ctrl.layout import Paths
+
+OLD = "ghcr.io/y-solo/cadger-engine-polystrata@sha256:" + "1" * 64
+NEW = "ghcr.io/y-solo/cadger-engine-polystrata@sha256:" + "2" * 64
+IMAGE = "localhost/cadger-engine-e:latest"
+
+
+class FakeResponse:
+    def __init__(self, body=b"", headers=None, status=200):
+        self._body = body
+        self.headers = headers or {}
+        self.status = status
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class RegistryTests(unittest.TestCase):
+    def test_digest_of_a_moving_tag_is_resolved_through_ghcr(self):
+        seen = []
+
+        def fake_open(request, timeout=None):
+            url = request if isinstance(request, str) else request.full_url
+            seen.append((url, request))
+            if "ghcr.io/token" in url:
+                return FakeResponse(json.dumps({"token": "tok"}).encode())
+            return FakeResponse(headers={"Docker-Content-Digest": "sha256:" + "a" * 64})
+
+        with mock.patch.object(registry, "_urlopen", fake_open):
+            digest = registry.resolve_digest("ghcr.io/y-solo/cadger-engine-polystrata:latest-cuda13")
+        self.assertEqual(digest, "sha256:" + "a" * 64)
+        self.assertIn("scope=repository%3Ay-solo%2Fcadger-engine-polystrata%3Apull", seen[0][0])
+        manifest = seen[1][1]
+        self.assertEqual(manifest.get_method(), "HEAD")
+        self.assertEqual(manifest.full_url,
+                         "https://ghcr.io/v2/y-solo/cadger-engine-polystrata/manifests/latest-cuda13")
+        self.assertEqual(manifest.get_header("Authorization"), "Bearer tok")
+
+    def test_a_pinned_reference_is_returned_without_any_network(self):
+        with mock.patch.object(registry, "_urlopen", side_effect=AssertionError("network used")):
+            self.assertEqual(registry.resolve_digest(OLD), "sha256:" + "1" * 64)
+
+    def test_image_metadata_reads_the_oci_revision_label(self):
+        manifest = json.dumps({"config": {"digest": "sha256:" + "c" * 64}}).encode()
+        blob = json.dumps({"config": {"Labels": {
+            "org.opencontainers.image.revision": "b" * 40}}}).encode()
+
+        def fake_open(request, timeout=None):
+            url = request if isinstance(request, str) else request.full_url
+            if "ghcr.io/token" in url:
+                return FakeResponse(json.dumps({"token": "tok"}).encode())
+            if "/manifests/" in url:
+                return FakeResponse(manifest, headers={"Docker-Content-Digest": "sha256:" + "d" * 64})
+            if "/blobs/" in url:
+                return FakeResponse(blob)
+            raise AssertionError(url)
+
+        with mock.patch.object(registry, "_urlopen", fake_open):
+            meta = registry.image_metadata("ghcr.io/o/e:latest-cuda13")
+        self.assertEqual(meta, {"digest": "sha256:" + "d" * 64, "revision": "b" * 40})
+
+    def test_only_ghcr_moving_tags_are_supported_and_errors_are_explicit(self):
+        with self.assertRaises(registry.RegistryError):
+            registry.resolve_digest("docker.io/library/ubuntu:24.04")
+        with mock.patch.object(registry, "_urlopen", side_effect=OSError("down")):
+            with self.assertRaises(registry.RegistryError):
+                registry.resolve_digest("ghcr.io/o/e:latest-cuda13")
+        with mock.patch.object(registry, "_urlopen",
+                               return_value=FakeResponse(json.dumps({"token": "t"}).encode())), \
+                mock.patch.object(registry, "_urlopen",
+                                  side_effect=[FakeResponse(json.dumps({"token": "t"}).encode()),
+                                               FakeResponse(headers={})]):
+            with self.assertRaises(registry.RegistryError):
+                registry.resolve_digest("ghcr.io/o/e:latest-cuda13")
+
+
+class UpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="cadger-update-")
+        self.paths = Paths.from_env({"CADGER_ROOT": self.root})
+        os.makedirs(self.paths.engines_dir, exist_ok=True)
+        os.makedirs(os.path.join(self.paths.data_dir, ".cadger"), exist_ok=True)
+        self.desc = {"NAME": "e", "IMAGE": "ghcr.io/y-solo/cadger-engine-polystrata",
+                     "IMAGE_TAG": "latest-{flavor}", "FLAVOR_DEFAULT": "cuda13"}
+        with open(os.path.join(self.paths.engines_dir, "e.conf"), "w", encoding="utf-8") as fh:
+            fh.write("NAME=e\nIMAGE=%s\nIMAGE_TAG=%s\nFLAVOR_DEFAULT=cuda13\n"
+                     % (self.desc["IMAGE"], self.desc["IMAGE_TAG"]))
+        with open(update.built_path(self.paths, "e"), "w", encoding="utf-8") as fh:
+            fh.write("ref=%s\ncommit=\nimage=%s\n" % (OLD, IMAGE))
+        self.patches = [
+            mock.patch("ctrl.provision.ids", side_effect=KeyError("no account")),
+            mock.patch.object(update, "latest_candidate", return_value={"ref": NEW, "commit": "b" * 40}),
+            mock.patch.object(update, "pull", return_value=True),
+            mock.patch.object(update, "verify_image"),
+            mock.patch.object(update, "controller_state",
+                              return_value={"phase": "human", "boot_id": "boot-1"}),
+            mock.patch.object(provision, "build_engine", side_effect=self._fake_build),
+            mock.patch.object(provision, "image_exists", return_value=True),
+            mock.patch.object(util, "run", side_effect=self._fake_run),
+        ]
+        for patch in self.patches:
+            patch.start()
+        self.addCleanup(self._stop)
+
+    def _stop(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _fake_build(self, assets, paths, engine, desc, image_override="", image_commit="", **kwargs):
+        with open(update.built_path(paths, engine), "w", encoding="utf-8") as fh:
+            fh.write("ref=%s\ncommit=%s\nimage=%s\n" % (image_override, image_commit, IMAGE))
+
+    def _fake_run(self, cmd, **kwargs):
+        self.calls = getattr(self, "calls", [])
+        self.calls.append(cmd)
+        return mock.Mock(returncode=0, stdout="", stderr="")
+
+    def _state(self):
+        return update.read_state(update.update_path(self.paths, "e"))
+
+    def _built_ref(self):
+        return util.read_kv(update.built_path(self.paths, "e")).get("ref", "")
+
+    def _apply(self, now=1000):
+        result = update.tick(self.paths, "e", now=now, force_check=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+        self.assertEqual(self._state()["state"], "pending")
+        with open(update.built_previous_path(self.paths, "e"), encoding="utf-8") as fh:
+            self.assertIn(OLD, fh.read())
+
+    def test_check_pull_verify_apply_then_serving_marks_verified(self):
+        self._apply()
+        self.assertTrue(os.path.isfile(update.update_path(self.paths, "e")))
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-2"}):
+            result = update.tick(self.paths, "e", now=1100)
+        self.assertEqual(result["event"], "verified")
+        state = self._state()
+        self.assertEqual(state["state"], "verified")
+        self.assertEqual(state["attempt_ref"], NEW)
+        self.assertEqual(self._built_ref(), NEW)
+
+    def test_a_new_image_is_not_applied_while_serving_and_waits_for_poweroff(self):
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-1"}):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "ready")
+        self.assertEqual(self._built_ref(), OLD)
+        self.assertEqual(self._state()["pulled_ref"], NEW)
+        # Timer ticks do not re-query the registry while waiting.
+        with mock.patch.object(update, "latest_candidate", side_effect=AssertionError("queried")), \
+                mock.patch.object(update, "controller_state",
+                                  return_value={"phase": "serving", "boot_id": "boot-1"}):
+            self.assertEqual(update.tick(self.paths, "e", now=1030)["event"], "idle")
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "powering_off", "boot_id": "boot-1"}):
+            result = update.tick(self.paths, "e", now=1060, apply_only=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+        self.assertEqual(self._state()["state"], "pending")
+
+    def test_at_poweroff_never_queries_pulls_or_calls_the_blocked_controller_api(self):
+        with mock.patch.object(update, "latest_candidate", side_effect=AssertionError("queried")), \
+                mock.patch.object(update, "pull", side_effect=AssertionError("pulled")), \
+                mock.patch.object(update, "controller_state", side_effect=AssertionError("API called")):
+            result = update.tick(self.paths, "e", now=1000, apply_only=True)
+        self.assertEqual(result["event"], "nothing_pending")
+        self.assertEqual(self._built_ref(), OLD)
+
+    def test_at_poweroff_applies_a_downloaded_update_without_calling_the_controller(self):
+        state_path = update.update_path(self.paths, "e")
+        update.write_state(state_path, {"available_ref": NEW, "pulled_ref": NEW}, self.paths)
+        with mock.patch.object(update, "controller_state", side_effect=AssertionError("API called")):
+            result = update.tick(self.paths, "e", now=1000, apply_only=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+        self.assertEqual(self._state()["state"], "pending")
+
+    def test_a_died_start_rolls_back_automatically_and_quarantines_the_digest(self):
+        self._apply()
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "starting", "boot_id": "boot-2"}):
+            self.assertEqual(update.tick(self.paths, "e", now=1100)["event"], "verifying")
+            with open(os.path.join(self.paths.data_dir, ".cadger", "last-start"), "w",
+                      encoding="utf-8") as fh:
+                fh.write("result=died\ntime=%d\npid=1\nrc=1\n" % ((time.time() + 5) * 1_000_000_000))
+            result = update.tick(self.paths, "e", now=1130)
+        self.assertEqual(result["event"], "rolled_back")
+        self.assertIn("died", result["reason"])
+        state = self._state()
+        self.assertEqual(state["state"], "rolled_back")
+        self.assertEqual(state["rejected_ref"], NEW)
+        self.assertEqual(self._built_ref(), OLD)
+        self.assertIn(["podman", "tag", IMAGE + ".previous", IMAGE], self.calls)
+        self.assertIn(["systemctl", "stop", "--no-block", "cadger-engine-e.service"], self.calls)
+        # The rejected digest is not retried, even when the registry still offers it.
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "human", "boot_id": "boot-2"}):
+            result = update.tick(self.paths, "e", now=1130 + update.CHECK_INTERVAL + 1)
+        self.assertEqual(result["event"], "quarantined")
+        self.assertEqual(self._built_ref(), OLD)
+
+    def test_not_serving_within_the_verify_timeout_rolls_back(self):
+        self._apply(now=2000)
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "idle", "boot_id": "boot-2"}):
+            self.assertEqual(update.tick(self.paths, "e", now=2010)["event"], "verifying")
+            self.assertEqual(update.tick(self.paths, "e",
+                                         now=2010 + update.VERIFY_TIMEOUT + 1)["event"],
+                             "rolled_back")
+        state = self._state()
+        self.assertEqual(state["state"], "rolled_back")
+        self.assertIn("did not become ready", state["reason"])
+        self.assertEqual(self._built_ref(), OLD)
+
+    def test_a_human_session_during_verification_never_causes_a_rollback(self):
+        self._apply(now=3000)
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "human", "boot_id": "boot-2"}):
+            result = update.tick(self.paths, "e", now=3000 + update.VERIFY_TIMEOUT + 100)
+        self.assertEqual(result["event"], "waiting")
+        self.assertEqual(self._state()["state"], "pending")
+        self.assertEqual(self._built_ref(), NEW)
+
+    def test_pull_failure_is_transient_and_does_not_quarantine(self):
+        with mock.patch.object(update, "pull", side_effect=update.UpdateError("network down")):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "pull_failed")
+        state = self._state()
+        self.assertEqual(state.get("rejected_ref", ""), "")
+        self.assertIn("network down", state["last_error"])
+        self.assertEqual(self._built_ref(), OLD)
+
+    def test_smoke_test_failure_rejects_the_image_without_touching_the_working_one(self):
+        with mock.patch.object(update, "verify_image", side_effect=update.UpdateError("strata --version failed")):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "rejected")
+        state = self._state()
+        self.assertEqual(state["state"], "failed")
+        self.assertEqual(state["rejected_ref"], NEW)
+        self.assertEqual(self._built_ref(), OLD)
+        status = update.public_status(self.paths.engines_dir, "e")
+        self.assertEqual(status["state"], "failed")
+        self.assertEqual(status["current_ref"], OLD)
+
+    def test_check_is_rate_limited_but_force_check_bypasses_it(self):
+        update.tick(self.paths, "e", now=1000, force_check=True)   # applies, pending
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-2"}):
+            update.tick(self.paths, "e", now=1010)                  # verified
+        with mock.patch.object(update, "latest_candidate", return_value={"ref": NEW, "commit": "b" * 40}):
+            self.assertEqual(update.tick(self.paths, "e", now=1020)["event"], "idle")
+            self.assertEqual(update.tick(self.paths, "e", now=1020,
+                                         force_check=True)["event"], "up_to_date")
+
+    def test_descriptor_without_image_tag_is_not_tracked(self):
+        with open(os.path.join(self.paths.engines_dir, "src.conf"), "w", encoding="utf-8") as fh:
+            fh.write("NAME=src\nBUILD_URL=https://example.invalid/repo\n")
+        self.assertEqual(update.tick(self.paths, "src", now=1000)["event"], "untracked")
+
+
+class ProvisionTrackingTests(unittest.TestCase):
+    def test_descriptor_moving_tag_resolves_to_a_digest_pinned_ref(self):
+        root = tempfile.mkdtemp(prefix="cadger-prov-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        paths = Paths.from_env({"CADGER_ROOT": root})
+        desc = {"NAME": "e", "IMAGE": "ghcr.io/y-solo/cadger-engine-polystrata",
+                "IMAGE_TAG": "latest-{flavor}", "FLAVOR_DEFAULT": "cuda13"}
+        with mock.patch.object(provision, "gpu_flavor_keys", return_value=["FLAVOR_DEFAULT"]):
+            self.assertEqual(provision.resolve_image(desc),
+                             "ghcr.io/y-solo/cadger-engine-polystrata:latest-cuda13")
+        pinned = "ghcr.io/y-solo/cadger-engine-polystrata:latest-cuda13"
+        with mock.patch.object(provision, "resolve_image", return_value=pinned), \
+                mock.patch.object(provision, "image_exists", return_value=False), \
+                mock.patch.object(provision, "_stage_supervisor", return_value="stage"), \
+                mock.patch.object(provision, "_build") as build, \
+                mock.patch.object(provision, "_podman"), \
+                mock.patch.object(provision, "_record_built") as record, \
+                mock.patch.object(registry, "image_metadata",
+                                  return_value={"digest": "sha256:" + "3" * 64,
+                                                "revision": "b" * 40}):
+            self.assertEqual(provision.build_engine(update.INSTALLED_ASSETS, paths, "e", desc),
+                             "localhost/cadger-engine-e:latest")
+        self.assertIn("ENGINE_IMAGE=%s@sha256:%s" % (pinned, "3" * 64), build.call_args.args)
+        self.assertEqual(record.call_args.args[2], "b" * 40)
+
+
+class UpdateValidationTests(unittest.TestCase):
+    def test_polystrata_follows_the_prebuilt_image_and_refreshes_its_checkout_per_commit(self):
+        from ctrl import engine
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        desc = util.read_kv(os.path.join(root, "engines", "polystrata.conf"))
+        self.assertEqual(engine.validate_descriptor(desc), [])
+        self.assertEqual(desc["IMAGE"], "ghcr.io/y-solo/cadger-engine-polystrata")
+        self.assertEqual(desc["IMAGE_TAG"], "latest-{flavor}")
+        self.assertEqual(desc["FLAVOR_NVIDIA_580"], "cuda13")
+        self.assertEqual(desc["BUILD_URL"] if "BUILD_URL" in desc else "", "")
+        self.assertIn(".cadger-commit", desc["CMD"])
+        for flag in ("--custom-gguf", "--kv", "--vision", "--mtp", "--drafter",
+                     "--vram-reserve-mib"):
+            self.assertIn(flag, desc["REQUIRED_FLAGS"].split())
+
+    def test_descriptor_image_tag_is_validated(self):
+        from ctrl import engine
+        base = {"NAME": "e", "CMD": "run", "IMAGE": "ghcr.io/o/e", "IMAGE_TAG": "latest-{flavor}",
+                "FLAVOR_DEFAULT": "cuda13"}
+        self.assertEqual(engine.validate_descriptor(base), [])
+        bad = dict(base, IMAGE_TAG="bad tag")
+        self.assertTrue(any("IMAGE_TAG" in p for p in engine.validate_descriptor(bad)))
+        missing = dict(base, IMAGE="")
+        self.assertTrue(any("IMAGE_TAG" in p for p in engine.validate_descriptor(missing)))
+        no_flavor = {"NAME": "e", "CMD": "run", "IMAGE": "ghcr.io/o/e", "IMAGE_TAG": "latest-{flavor}"}
+        self.assertTrue(any("FLAVOR" in p for p in engine.validate_descriptor(no_flavor)))
+
+
+if __name__ == "__main__":
+    unittest.main()

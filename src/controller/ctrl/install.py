@@ -515,7 +515,9 @@ def deploy_code(assets, paths):
                     util.copy_file(os.path.join(root, name), os.path.join(target, name), mode=0o644)
         elif os.path.isfile(src):
             util.copy_file(src, dst, mode=0o755 if rel.endswith(".sh") else 0o644)
-    for tpl in ("cadger-engine.container.in", "cadger-controller.service.in"):
+    for tpl in ("cadger-engine.container.in", "cadger-controller.service.in",
+                "cadger-engine-update.service.in", "cadger-engine-update-now.service.in",
+                "cadger-engine-update.timer"):
         util.copy_file(os.path.join(assets, "systemd", tpl),
                        os.path.join(stage_assets, "systemd", tpl), mode=0o644)
     for root, _dirs, _files in os.walk(stage):
@@ -581,6 +583,13 @@ def write_controller_unit(paths, assets, python_bin):
     text = provision.controller_unit_text(assets, paths, python_bin)
     util.write_atomic(paths.controller_unit, text, mode=0o644)
     util.ok(paths.controller_unit)
+    util.write_atomic(paths.update_unit, provision.update_service_text(assets, paths), mode=0o644)
+    util.write_atomic(paths.update_now_unit,
+                      provision.update_service_text(assets, paths, at_poweroff=True), mode=0o644)
+    util.write_atomic(paths.update_timer, provision.update_timer_text(assets), mode=0o644)
+    util.ok(paths.update_unit)
+    util.ok(paths.update_now_unit)
+    util.ok(paths.update_timer)
 
 
 def install_polkit(paths, assets, backend):
@@ -825,6 +834,7 @@ def main(argv=None):
     util.step("Starting the controller")
     util.run(["systemctl", "daemon-reload"], check=True)
     util.run(["systemctl", "enable", "cadger-controller.service"], capture=True)
+    util.run(["systemctl", "enable", "--now", "cadger-engine-update.timer"], capture=True)
     util.run(["systemctl", "restart", "cadger-controller.service"])
     active = False
     for _ in range(15):

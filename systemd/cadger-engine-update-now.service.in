@@ -1,0 +1,23 @@
+# =============================================================================
+# systemd/cadger-engine-update-now.service.in - apply a downloaded update before
+# the controller powers the PC gaming off.
+#
+# Started by the controller (polkit allows the cadger account to start
+# cadger-engine-*.service) after the engine has drained, when the idle timeout
+# expires. It never queries the registry or downloads anything: it only swaps in
+# an update that was already downloaded and smoke-tested, then exits in seconds.
+#
+# Rendered by the installer into /etc/systemd/system/cadger-engine-update-now.service.
+# =============================================================================
+[Unit]
+Description=cadger engine image update before power-off
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=/usr/local/libexec/cadger-admin engine update --at-poweroff
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=120

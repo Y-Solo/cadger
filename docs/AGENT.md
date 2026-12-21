@@ -103,6 +103,8 @@ The whole picture:
   "idle_seconds": 12.3,
   "inflight": 0,
   "benchmark": null,
+  "engine_update": {"state": "verified", "attempt_ref": "ghcr.io/…@sha256:…",
+                    "current_ref": "ghcr.io/…@sha256:…", "verified_at": "…"},
   "poweroff_enabled": true,
   "proxy_port": 8081,
   "capabilities": {"openai_proxy": "/v1", "events": "/api/v1/events",

@@ -52,6 +52,15 @@ class SystemHost:
             return False
         return True
 
+    def start_unit_wait(self, unit, timeout=30):
+        """Start a oneshot unit and wait for it to finish (bounded by timeout)."""
+        result = self._systemctl("start", unit, timeout=timeout)
+        if result is None or result.returncode != 0:
+            detail = "" if result is None else (result.stderr or result.stdout or "").strip()
+            log.warning("cannot run %s: %s", unit, detail or "systemctl failed")
+            return False
+        return True
+
     def stop_unit(self, unit):
         result = self._systemctl("stop", "--no-block", unit, timeout=30)
         if result is None or result.returncode != 0:
