@@ -318,13 +318,30 @@ def image_exists(image):
     return _podman("image", "exists", image, capture=True, quiet=True).returncode == 0
 
 
+def _source_fingerprint(ref, commit, dockerfile, build_args, packages):
+    """Short hash of every input of the engine base image (all but the supervisor)."""
+    digest = hashlib.sha256()
+    for part in (ref, commit, dockerfile, " ".join(build_args), packages):
+        digest.update(part.encode("utf-8") + b"\0")
+    return digest.hexdigest()[:16]
+
+
 def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
                  cuda_arch=None):
     """Build/pull the engine image and wrap it with the supervisor.
 
+    Two images with distinct roles, each rebuilt only when its own inputs change:
+      * `localhost/cadger-engine-<engine>:base` holds the engine itself (compiled
+        or pulled, plus BUILD_PACKAGES when declared), recorded by `source=` in
+        `<engine>.built` - a cadger update never touches it;
+      * `localhost/cadger-engine-<engine>:latest` is that base plus cadger's
+        supervisor, recorded by `supervisor=`. When only the supervisor changes,
+        only this tiny layer is rebuilt on top of the existing base.
+
     Returns the local image name: localhost/cadger-engine-<engine>:latest.
     """
     image = "localhost/cadger-engine-%s:latest" % engine
+    base = "localhost/cadger-engine-%s:base" % engine
     previous = image + ".previous"
     built_path = os.path.join(paths.engines_dir, "%s.built" % engine)
     built = util.read_kv(built_path)
@@ -335,12 +352,7 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
     except OSError:
         pass
 
-    if image_exists(image):
-        _podman("tag", image, previous, capture=True, quiet=True)
-
-    resolved = (image_override or "").strip()
-    if not resolved:
-        resolved = resolve_image(desc)
+    resolved = (image_override or "").strip() or resolve_image(desc)
     if resolved:
         if not image_override and "@sha256:" not in resolved:
             raise ProvisionError(
@@ -348,83 +360,98 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
                 "with a DIGEST_<flavor>, or a rebuild would change what runs" % (engine, resolved))
         if image_override and "@sha256:" not in resolved:
             util.warn("engine image overridden by --engine-image and not digest-pinned: %s" % resolved)
-        if built.get("ref") == resolved and built.get("image") == image \
-                and built.get("supervisor") == supervisor_fp and image_exists(image):
-            util.ok("engine image already built from %s: not rebuilding" % resolved)
-            return image
-        stage = _stage_supervisor(assets, paths)
-        util.step("Building the %s image (from %s)" % (engine, resolved))
-        _build("--build-arg", "ENGINE_IMAGE=%s" % resolved, "-t", image, stage)
-        _record_built(built_path, resolved, "", image, paths, supervisor_fp)
-        return image
-
-    url = (desc.get("BUILD_URL") or "").strip()
-    if not url:
-        raise ProvisionError("engine '%s' has neither IMAGE nor BUILD_URL" % engine)
-    ref = (engine_ref or desc.get("BUILD_REF") or "").strip()
-    if ref.lower() == "latest":
-        repo = (desc.get("BUILD_REPO") or "").strip()
-        if not repo:
-            raise ProvisionError("engine '%s' asks for 'latest' but its descriptor has no BUILD_REPO"
-                                 % engine)
-        ref = latest_release(repo)
-    src = os.path.join(paths.build_dir, "engine-src")
-    if os.path.isdir(os.path.join(src, ".git")) and built.get("ref") == ref \
-            and os.path.exists(src):
-        util.ok("engine source already at %s" % ref)
+        ref, commit, base_ref = resolved, "", resolved
+        source_fp = "image:" + resolved
     else:
-        util.rm(src)
-        os.makedirs(os.path.dirname(src), exist_ok=True)
-        if not util.have("git"):
-            raise ProvisionError("git is required to build engine '%s' from source" % engine)
-        args = ["clone", "--depth", "1"]
-        if ref:
-            args += ["--branch", ref]
-        args += [url, src]
-        util.run(["git", *args], check=True)
-    commit = util.output(["git", "-C", src, "rev-parse", "HEAD"])
-    if not commit:
-        raise ProvisionError("cannot read the commit of the engine source in %s" % src)
-    if built.get("ref") == ref and built.get("commit") == commit and built.get("image") == image \
-            and built.get("supervisor") == supervisor_fp and image_exists(image):
-        util.ok("engine image already built from %s (%s): not rebuilding" % (ref, commit[:12]))
+        url = (desc.get("BUILD_URL") or "").strip()
+        if not url:
+            raise ProvisionError("engine '%s' has neither IMAGE nor BUILD_URL" % engine)
+        ref = (engine_ref or desc.get("BUILD_REF") or "").strip()
+        if ref.lower() == "latest":
+            repo = (desc.get("BUILD_REPO") or "").strip()
+            if not repo:
+                raise ProvisionError("engine '%s' asks for 'latest' but its descriptor has no "
+                                     "BUILD_REPO" % engine)
+            ref = latest_release(repo)
+        src = os.path.join(paths.build_dir, "engine-src")
+        if os.path.isdir(os.path.join(src, ".git")) and built.get("ref") == ref:
+            util.ok("engine source already at %s" % ref)
+        else:
+            util.rm(src)
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            if not util.have("git"):
+                raise ProvisionError("git is required to build engine '%s' from source" % engine)
+            args = ["clone", "--depth", "1"]
+            if ref:
+                args += ["--branch", ref]
+            args += [url, src]
+            util.run(["git", *args], check=True)
+        commit = util.output(["git", "-C", src, "rev-parse", "HEAD"])
+        if not commit:
+            raise ProvisionError("cannot read the commit of the engine source in %s" % src)
+        dockerfile = (desc.get("BUILD_DOCKERFILE") or "Dockerfile").strip()
+        arch = cuda_arch or gpu_cuda_arch()
+        build_args = []
+        for arg in (desc.get("BUILD_ARGS") or "").split():
+            arg = arg.replace("{cuda_arch}", arch).replace("{commit}", commit).replace("{ref}", ref)
+            build_args += ["--build-arg", arg]
+        packages = (desc.get("BUILD_PACKAGES") or "").strip()
+        source_fp = _source_fingerprint(ref, commit, dockerfile, build_args, packages)
+        base_ref = base
+
+        # Records from before the base/latest split tracked one image holding both
+        # the engine and its supervisor. Promote that image to the base so this
+        # upgrade only re-wraps the supervisor instead of compiling again.
+        if not built.get("base") and built.get("ref") == ref and built.get("commit") == commit \
+                and built.get("image") == image and image_exists(image):
+            _podman("tag", image, base, capture=True, quiet=True)
+            built = dict(built, base=base, source=source_fp)
+            _record_built(built_path, ref, commit, image, paths,
+                          supervisor=built.get("supervisor", ""), source=source_fp, base=base)
+
+        if not (built.get("source") == source_fp and built.get("base") == base
+                and image_exists(base)):
+            util.step("Building the %s engine image (compiled inside the image: this takes a while)"
+                      % engine)
+            _build("-f", os.path.join(src, dockerfile), *build_args, "-t", base, src)
+            if packages:
+                extra_src = os.path.join(assets, "engines", "extra-packages.Containerfile")
+                if not os.path.isfile(extra_src):
+                    raise ProvisionError("engine '%s' asks for BUILD_PACKAGES but no extra "
+                                         "Containerfile ships in engines/" % engine)
+                extra = os.path.join(paths.build_dir, "extra")
+                os.makedirs(extra, exist_ok=True)
+                util.copy_file(extra_src, os.path.join(extra, "Containerfile"), mode=0o644)
+                util.step("Adding to the engine image: %s" % packages)
+                _build("--build-arg", "ENGINE_IMAGE=%s" % base,
+                       "--build-arg", "BUILD_PACKAGES=%s" % packages, "-t", base, extra)
+            built = dict(built, base=base, source=source_fp, supervisor="")
+            _record_built(built_path, ref, commit, image, paths,
+                          supervisor="", source=source_fp, base=base)
+
+    label = "%s%s" % (ref, " (%s)" % commit[:12] if commit else "")
+    if built.get("source") == source_fp and built.get("supervisor") == supervisor_fp \
+            and built.get("image") == image and image_exists(image):
+        util.ok("engine image already built from %s: not rebuilding" % label)
         return image
 
-    dockerfile = (desc.get("BUILD_DOCKERFILE") or "Dockerfile").strip()
-    arch = cuda_arch or gpu_cuda_arch()
-    build_args = []
-    for arg in (desc.get("BUILD_ARGS") or "").split():
-        arg = arg.replace("{cuda_arch}", arch).replace("{commit}", commit).replace("{ref}", ref)
-        build_args += ["--build-arg", arg]
-    util.step("Building the %s engine image (compiled inside the image: this takes a while)" % engine)
-    _build("-f", os.path.join(src, dockerfile), *build_args, "-t", image, src)
-
-    packages = (desc.get("BUILD_PACKAGES") or "").strip()
-    if packages:
-        extra_src = os.path.join(assets, "engines", "extra-packages.Containerfile")
-        if not os.path.isfile(extra_src):
-            raise ProvisionError("engine '%s' asks for BUILD_PACKAGES but no extra Containerfile "
-                                 "ships in engines/" % engine)
-        extra = os.path.join(paths.build_dir, "extra")
-        os.makedirs(extra, exist_ok=True)
-        util.copy_file(extra_src, os.path.join(extra, "Containerfile"), mode=0o644)
-        util.step("Adding to the engine image: %s" % packages)
-        _build("--build-arg", "ENGINE_IMAGE=%s" % image,
-               "--build-arg", "BUILD_PACKAGES=%s" % packages, "-t", image, extra)
-
+    if image_exists(image):
+        _podman("tag", image, previous, capture=True, quiet=True)
     stage = _stage_supervisor(assets, paths)
     util.step("Wrapping the engine image with cadger's supervisor")
-    _build("--build-arg", "ENGINE_IMAGE=%s" % image, "-t", image, stage)
-    _record_built(built_path, ref, commit, image, paths, supervisor_fp)
-    util.ok("engine %s (%s)" % (ref, commit[:12]))
+    _build("--build-arg", "ENGINE_IMAGE=%s" % base_ref, "-t", image, stage)
+    _record_built(built_path, ref, commit, image, paths,
+                  supervisor=supervisor_fp, source=source_fp, base=base_ref)
+    util.ok("engine %s" % label)
     return image
 
 
-def _record_built(path, ref, commit, image, paths, supervisor=""):
+def _record_built(path, ref, commit, image, paths, supervisor, source, base):
     try:
         uid, gid = ids(paths)
     except (KeyError, OSError):
         uid = gid = None
-    text = ("ref=%s\ncommit=%s\nimage=%s\nsupervisor=%s\nbuilt=%s\n"
-            % (ref, commit, image, supervisor, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    text = ("ref=%s\ncommit=%s\nimage=%s\nbase=%s\nsource=%s\nsupervisor=%s\nbuilt=%s\n"
+            % (ref, commit, image, base, source, supervisor,
+               time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
     util.write_atomic(path, text, mode=0o640, uid=uid, gid=gid)

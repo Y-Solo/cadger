@@ -50,10 +50,15 @@ Either a **registry image ordered by flavor and pinned by digest**:
 | `BUILD_TAG` | informational |
 | `BUILD_PACKAGES` | extra apt packages added by `engines/extra-packages.Containerfile` on top of the engine image (e.g. `python3 python3-venv python3-pip`) |
 
-The final image is built in three layers when from source: upstream image →
-extra packages (optional) → `src/supervisor/Containerfile` with
-`ENGINE_IMAGE=<image>` (the supervisor wrapper). The previous image is kept as
-`localhost/cadger-engine-<name>:latest.previous`.
+When built from source, the engine itself (upstream image, then optional extra
+packages) is kept as `localhost/cadger-engine-<name>:base` and its inputs are
+recorded under `source=` in `<name>.built`. The final image
+(`localhost/cadger-engine-<name>:latest`) is then that base plus
+`src/supervisor/Containerfile` (`ENGINE_IMAGE=<base>`, the supervisor wrapper),
+recorded under `supervisor=`. A cadger update therefore never recompiles the
+engine: when only the supervisor changes, only that tiny wrapper layer is rebuilt
+on top of the existing base; when nothing changes, nothing is rebuilt. The
+previous final image is kept as `localhost/cadger-engine-<name>:latest.previous`.
 
 ### GPU and runtime
 | Key | Meaning |

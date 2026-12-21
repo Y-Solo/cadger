@@ -206,5 +206,178 @@ class InstallHelpersTests(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class BuildEngineStagesTests(unittest.TestCase):
+    """The engine base is compiled once; the supervisor is a separate tiny layer."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="cadger-build-")
+        self.paths = Paths.from_env({"CADGER_ROOT": self.root})
+        os.makedirs(self.paths.engines_dir, exist_ok=True)
+        self.images = set()
+        self.builds = []
+        self.tags = []
+        self.commit = "a" * 40
+        self.desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _stack(self):
+        import contextlib
+        stack = contextlib.ExitStack()
+
+        def fake_build(*args):
+            self.builds.append(args)
+            self.images.add(args[args.index("-t") + 1])
+
+        def fake_podman(*args, **kwargs):
+            if args[:1] == ("tag",):
+                self.tags.append(args[1:])
+                if args[1] in self.images:
+                    self.images.add(args[2])
+            return mock.Mock(returncode=0)
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["git", "clone"]:
+                os.makedirs(os.path.join(cmd[-1], ".git"), exist_ok=True)
+            return mock.Mock(returncode=0)
+
+        stack.enter_context(mock.patch("ctrl.provision._build", side_effect=fake_build))
+        stack.enter_context(mock.patch("ctrl.provision._podman", side_effect=fake_podman))
+        stack.enter_context(mock.patch("ctrl.provision.image_exists",
+                                       side_effect=lambda tag: tag in self.images))
+        stack.enter_context(mock.patch("ctrl.provision._stage_supervisor",
+                                       return_value=os.path.join(self.root, "stage")))
+        stack.enter_context(mock.patch("ctrl.provision.gpu_cuda_arch", return_value="89"))
+        stack.enter_context(mock.patch("ctrl.provision.ids", side_effect=KeyError("no cadger account")))
+        stack.enter_context(mock.patch("ctrl.provision.util.have", return_value=True))
+        stack.enter_context(mock.patch("ctrl.provision.util.run", side_effect=fake_run))
+        stack.enter_context(mock.patch("ctrl.provision.util.output",
+                                       side_effect=lambda cmd: self.commit))
+        return stack
+
+    def _build(self, assets=REPO_ROOT, engine_ref="v1"):
+        with self._stack():
+            return provision.build_engine(assets, self.paths, "polystrata", self.desc,
+                                          engine_ref=engine_ref)
+
+    def _copy_assets(self):
+        import shutil
+        tmp = tempfile.mkdtemp(prefix="cadger-assets-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        shutil.copytree(os.path.join(REPO_ROOT, "src", "supervisor"),
+                        os.path.join(tmp, "src", "supervisor"))
+        os.makedirs(os.path.join(tmp, "tools"))
+        shutil.copyfile(os.path.join(REPO_ROOT, "tools", "assemble.sh"),
+                        os.path.join(tmp, "tools", "assemble.sh"))
+        os.makedirs(os.path.join(tmp, "engines"))
+        shutil.copyfile(os.path.join(REPO_ROOT, "engines", "extra-packages.Containerfile"),
+                        os.path.join(tmp, "engines", "extra-packages.Containerfile"))
+        return tmp
+
+    def test_base_is_built_once_and_supervisor_change_rewraps_only_that_layer(self):
+        self._build()
+        self.assertEqual(len(self.builds), 3)         # source, packages, supervisor wrapper
+        built = provision.util.read_kv(
+            os.path.join(self.paths.engines_dir, "polystrata.built"))
+        base = "localhost/cadger-engine-polystrata:base"
+        self.assertEqual(built["base"], base)
+        self.assertEqual(built["supervisor"], provision._supervisor_fingerprint(REPO_ROOT))
+
+        self.builds.clear()
+        self._build()
+        self.assertEqual(self.builds, [])            # same release reinstalled: nothing to do
+
+        changed = self._copy_assets()
+        with open(os.path.join(changed, "src", "supervisor", "main.sh"), "a",
+                  encoding="utf-8") as fh:
+            fh.write("\n# changed\n")
+        self._build(assets=changed)
+        self.assertEqual(len(self.builds), 1)        # only the wrapper layer
+        args = self.builds[0]
+        self.assertNotIn("-f", args)                 # no engine compilation
+        self.assertIn("ENGINE_IMAGE=%s" % base, args)
+        self.assertEqual(args[args.index("-t") + 1], "localhost/cadger-engine-polystrata:latest")
+        built = provision.util.read_kv(
+            os.path.join(self.paths.engines_dir, "polystrata.built"))
+        self.assertEqual(built["supervisor"], provision._supervisor_fingerprint(changed))
+        self.assertEqual(built["source"], provision._source_fingerprint(
+            "v1", self.commit, "tools/docker/Dockerfile.src",
+            ["--build-arg", "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04",
+             "--build-arg", "RUNTIME_BASE=docker.io/library/ubuntu:24.04",
+             "--build-arg", "CUDA_ARCHITECTURES=89", "--build-arg", "STRATA_COMMIT=" + self.commit],
+            "python3 python3-venv python3-pip"))
+
+    def test_new_engine_source_rebuilds_the_base(self):
+        self._build()
+        self.builds.clear()
+        self.commit = "b" * 40
+        self._build()
+        self.assertEqual(len(self.builds), 3)
+        self.assertEqual(self.builds[0][0], "-f")
+
+    def test_legacy_single_image_is_promoted_to_base_without_recompiling(self):
+        image = "localhost/cadger-engine-polystrata:latest"
+        base = "localhost/cadger-engine-polystrata:base"
+        src = os.path.join(self.paths.build_dir, "engine-src")
+        os.makedirs(os.path.join(src, ".git"), exist_ok=True)
+        self.images.add(image)
+        fp = provision._supervisor_fingerprint(REPO_ROOT)
+        with open(os.path.join(self.paths.engines_dir, "polystrata.built"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("ref=v1\ncommit=%s\nimage=%s\nsupervisor=%s\nbuilt=2026-01-01T00:00:00Z\n"
+                     % (self.commit, image, fp))
+        self._build()
+        self.assertEqual(self.builds, [])            # nothing compiled, nothing re-wrapped
+        self.assertIn((image, base), [tuple(tag) for tag in self.tags])
+        self.assertIn(base, self.images)
+        built = provision.util.read_kv(
+            os.path.join(self.paths.engines_dir, "polystrata.built"))
+        self.assertEqual(built["base"], base)
+        self.assertTrue(built["source"])
+
+        # Once the base is recorded, a supervisor change stays a tiny wrapper build.
+        changed = self._copy_assets()
+        with open(os.path.join(changed, "src", "supervisor", "main.sh"), "a",
+                  encoding="utf-8") as fh:
+            fh.write("\n# changed\n")
+        self._build(assets=changed)
+        self.assertEqual(len(self.builds), 1)
+        self.assertNotIn("-f", self.builds[0])
+
+    def test_registry_image_is_only_wrapped(self):
+        desc = {"NAME": "r", "IMAGE": "ghcr.io/o/e:cu13@sha256:abc"}
+        pinned = "ghcr.io/o/e:cu13@sha256:abc"
+        with self._stack(), mock.patch("ctrl.provision.resolve_image", return_value=pinned):
+            provision.build_engine(REPO_ROOT, self.paths, "r", desc)
+            self.assertEqual(len(self.builds), 1)
+            self.assertNotIn("-f", self.builds[0])
+            self.assertIn("ENGINE_IMAGE=" + pinned, self.builds[0])
+            self.builds.clear()
+            provision.build_engine(REPO_ROOT, self.paths, "r", desc)
+            self.assertEqual(self.builds, [])
+            changed = self._copy_assets()
+            with open(os.path.join(changed, "src", "supervisor", "main.sh"), "a",
+                      encoding="utf-8") as fh:
+                fh.write("\n# changed\n")
+            provision.build_engine(changed, self.paths, "r", desc)
+            self.assertEqual(len(self.builds), 1)
+            self.assertIn("ENGINE_IMAGE=" + pinned, self.builds[0])
+
+    def test_source_fingerprint_covers_every_build_input(self):
+        base = provision._source_fingerprint("v1", "c", "Dockerfile", ["--build-arg", "A=1"], "pkg")
+        self.assertEqual(len(base), 16)
+        variants = [
+            ("v2", "c", "Dockerfile", ["--build-arg", "A=1"], "pkg"),
+            ("v1", "d", "Dockerfile", ["--build-arg", "A=1"], "pkg"),
+            ("v1", "c", "Otherfile", ["--build-arg", "A=1"], "pkg"),
+            ("v1", "c", "Dockerfile", ["--build-arg", "A=2"], "pkg"),
+            ("v1", "c", "Dockerfile", ["--build-arg", "A=1"], "pkg other"),
+        ]
+        for variant in variants:
+            self.assertNotEqual(provision._source_fingerprint(*variant), base, variant)
+
+
 if __name__ == "__main__":
     unittest.main()
