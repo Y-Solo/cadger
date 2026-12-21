@@ -144,11 +144,11 @@ jobs:
         run: |
           set -eu
           rm -rf validate && mkdir -p validate
-          docker run --rm -v "${PWD}/validate:/data" "${VERSION_IMAGE}" sh -c '
+          docker run --rm --entrypoint sh -e HOME=/data -v "${PWD}/validate:/data" "${VERSION_IMAGE}" -c '
             set -eu
             /opt/strata/terminal/bin/strata --version
             python3 --version
-            mkdir -p /data/polystrata-src
+            mkdir -p /data/polystrata-src /data/home
             cd /data/polystrata-src
             /opt/strata/terminal/python/bin/python3 -c "import urllib.request,sys; urllib.request.urlretrieve(sys.argv[1], \"/tmp/src.tgz\")" "https://github.com/simplexai-labs/PolyStrata/archive/${COMMIT}.tar.gz"
             tar xzf /tmp/src.tgz --strip-components=1
