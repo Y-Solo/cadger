@@ -128,6 +128,8 @@ jobs:
               --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
               --build-arg "CUDA_ARCHITECTURES=${ENGINE_CUDA_ARCH}" \
               --build-arg "STRATA_COMMIT=${COMMIT}" \
+              --label "org.opencontainers.image.revision=${COMMIT}" \
+              --label "org.opencontainers.image.version=${TAG}" \
               -t "${VERSION_IMAGE}" . )
           docker build -f engines/extra-packages.Containerfile \
             --build-arg "ENGINE_IMAGE=${VERSION_IMAGE}" \
