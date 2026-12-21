@@ -80,6 +80,7 @@ class Controller:
         self._bench = None
         self._last_human = None
         self._said_busy = False
+        self._said_update_wait = False
         self._said_no_model = False
         self._said_no_unit = None
         self._ops = {}
@@ -616,6 +617,30 @@ class Controller:
             if not self.host.start_unit_wait(unit, timeout=UPDATE_WAIT_SECS):
                 log.warning("%s did not complete; continuing with the current installation", unit)
 
+    def _update_verification_pending(self):
+        """True while a just-applied update has not been verified/rolled back yet.
+
+        The update timers run every 30 s (engine timer at boot+1 min): if the idle
+        timeout is shorter than that, powering off now would cut the verification
+        (or rollback) short and repeat the same race on every boot. Hold the
+        power-off until the pending state resolves. A pending engine update only
+        holds while this boot can actually try the engine (starting/serving, or
+        idle with a model and its unit); a human-retired boot ('off') powers off
+        normally and retries at the next boot.
+        """
+        cfg = self.config
+        ctx = self.ctx
+        if selfupdate.public_status(cfg.state_dir).get("state") == "pending":
+            return True
+        eng = ctx.engine()
+        if update.public_status(cfg.engines_dir, eng).get("state") != "pending":
+            return False
+        if self.phase in ("starting", "serving"):
+            return True
+        return (self.phase == "idle"
+                and engine.model_selected(ctx.models.read())
+                and self.host.unit_loaded(cfg.engine_unit(eng)))
+
     def _maybe_poweroff(self, human):
         if human:
             return False
@@ -632,6 +657,12 @@ class Controller:
                 self._said_busy = True
             return False
         self._said_busy = False
+        if self._update_verification_pending():
+            if not self._said_update_wait:
+                log.info("power-off is due, held: an update is waiting for verification")
+                self._said_update_wait = True
+            return False
+        self._said_update_wait = False
         if not self.power.due():
             return False
         log.info("nobody logged in and idle for %.0fs -> power off", idle)

@@ -147,6 +147,67 @@ class ControllerLifecycleTests(unittest.TestCase):
         self.assertEqual(self.h.phase, "off")
         self.assertEqual(self.h.power.performs, 0)
 
+    def test_poweroff_is_held_while_an_update_is_waiting_for_verification(self):
+        import json
+        from ctrl import update
+        self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")
+        self.h.set_ready(True)
+        self.h.tick()
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        update_file = update.update_path(self.h.config, "polystrata")
+        with open(update_file, "w", encoding="utf-8") as fh:
+            json.dump({"state": "pending", "attempt_ref": "new"}, fh)
+        self.h.ctx.idle._last = time.monotonic() - 1000
+        self.h.tick()                       # idle timeout reached, but verification is pending
+        self.assertEqual(self.h.phase, "serving")
+        self.assertEqual(self.h.power.performs, 0)
+        with open(update_file, "w", encoding="utf-8") as fh:
+            json.dump({"state": "verified"}, fh)
+        self.h.tick()                       # verification resolved -> poweroff proceeds
+        self.assertEqual(self.h.phase, "powering_off")
+        self.assertEqual(self.h.power.performs, 1)
+
+    def test_poweroff_is_held_while_a_cadger_update_is_waiting_for_verification(self):
+        import json
+        import os
+        self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")
+        self.h.set_ready(True)
+        self.h.tick()
+        self.h.tick()
+        path = os.path.join(self.h.dir, "cadger-update.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"state": "pending", "attempt_version": "9.9.9"}, fh)
+        self.h.ctx.idle._last = time.monotonic() - 1000
+        self.h.tick()
+        self.assertEqual(self.h.phase, "serving")
+        self.assertEqual(self.h.power.performs, 0)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"state": "verified"}, fh)
+        self.h.tick()
+        self.assertEqual(self.h.phase, "powering_off")
+        self.assertEqual(self.h.power.performs, 1)
+
+    def test_an_engine_update_pending_does_not_hold_a_human_retired_poweroff(self):
+        import json
+        from ctrl import update
+        self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")
+        self.h.set_ready(True)
+        self.h.tick()
+        self.h.tick()
+        self.h.set_human(True)
+        self.h.tick()                       # human -> retired
+        self.h.set_human(False)
+        self.h.tick()                       # off
+        self.assertEqual(self.h.phase, "off")
+        update_file = update.update_path(self.h.config, "polystrata")
+        with open(update_file, "w", encoding="utf-8") as fh:
+            json.dump({"state": "pending", "attempt_ref": "new"}, fh)
+        self.h.ctx.idle._last = time.monotonic() - 1000
+        self.h.tick()                       # no engine start this boot -> power off normally
+        self.assertEqual(self.h.phase, "powering_off")
+        self.assertEqual(self.h.power.performs, 1)
+
     def test_inflight_request_holds_the_poweroff(self):
         self.h.set_ready(True)
         self.h.tick()

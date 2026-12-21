@@ -68,7 +68,10 @@ reaching `failed`/start-limit triggers `cadger-update-rollback.service`
 (30 min safety net only); once the unit is `active`, the API must report the
 target version within 120 s. Otherwise the backup of `/usr/local/lib/cadger`,
 units and descriptors is restored and the version quarantined (`cadger_update` in
-state and doctor).
+state and doctor). While a pending verification exists, the controller holds the
+idle power-off so a very short `IDLE_TIMEOUT` cannot interrupt it; a pending
+engine verification only holds when the engine can actually be tried this boot
+(not in the retired `off` phase).
 
 ### `cadger-engine-<name>.service`
 One **system quadlet** per engine:
