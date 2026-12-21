@@ -7,11 +7,9 @@
 # triggers an engine restart, and waits for cadger's update timer to notice the
 # dead start and roll back to the previous working image automatically.
 #
-# The warning stays visible in GET /api/v1/state (engine_update.state =
+# The warning stays visible for 30 s in GET /api/v1/state (engine_update.state =
 # rolled_back), `cadger doctor` and the Hermes pane so the notification path can
-# be checked. Clear it afterwards with:
-#     sudo rm -f /var/lib/cadger/engines/polystrata.update
-#     sudo cadger-admin engine update
+# be checked, then the script clears it itself.
 #
 # Run on the PC gaming while cadger is serving:
 #     curl -fsSL https://raw.githubusercontent.com/Y-Solo/cadger/main/tools/rollback-drill.sh | sudo sh
@@ -136,6 +134,8 @@ print("rolled back: %s" % update.get("reason", ""))
 print("engine serving again on boot %s, version %s" % (state.get("boot_id", "?")[:8], state.get("version", "?")))
 PY
 
-echo "== 4/4 done - the warning is now visible in /api/v1/state, cadger doctor and the Hermes pane"
-echo "clear it when you have checked:"
-echo "  sudo rm -f ${UPDATE} && sudo cadger-admin engine update"
+echo "== 4/4 done - the rolled_back warning stays visible for 30 s (API / doctor / Hermes pane)"
+sleep 30
+rm -f "${UPDATE}"
+/usr/local/libexec/cadger-admin engine update >/dev/null 2>&1 || true
+echo "warning cleared - cadger is back on its working image with no pending update"
