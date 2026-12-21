@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from ctrl import engine, install, provision
-from ctrl.layout import Paths, assets_base
+from ctrl.layout import Paths
 from tests.support import REPO_ROOT
 
 
@@ -13,9 +13,8 @@ class InstallHelpersTests(unittest.TestCase):
         names = install.shipped_engines(REPO_ROOT)
         self.assertEqual(names, ["polystrata"])
         self.assertEqual(install.shipped_engines(os.path.join(REPO_ROOT, "engines")), [])
-        # engines/<dir> layout: the assets base is the repository root
-        with mock.patch.dict(os.environ, {"CADGER_ROOT": "/nonexistent-cadger-root"}):
-            self.assertEqual(assets_base(), REPO_ROOT)
+        # The installer's release tree is derived from its own location, nothing else.
+        self.assertEqual(os.path.abspath(install.SOURCE_ROOT), os.path.abspath(REPO_ROOT))
 
     def test_offers_of_polystrata(self):
         desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
@@ -66,7 +65,7 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertIn("ReadWritePaths=/tmp/root/var/lib/cadger", slash(unit))
         self.assertIn("ExecStart=/usr/bin/python3 -m ctrl", unit)
         self.assertNotIn("@@", unit)
-        env_text = provision.env_file_text(paths)
+        env_text = provision.env_file_text(paths, REPO_ROOT)
         self.assertIn("CADGER_STATE_DIR=/tmp/root/var/lib/cadger", slash(env_text))
         self.assertIn("CADGER_PROXY_PORT=8081", env_text)
         self.assertIn("CADGER_POWEROFF_BACKEND=auto", env_text)
@@ -115,6 +114,28 @@ class InstallHelpersTests(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_deploy_code_is_reinstall_safe(self):
+        root = tempfile.mkdtemp(prefix="cadger-root-")
+        try:
+            env = {"CADGER_ROOT": root}
+            paths = Paths.from_env(env)
+            with mock.patch("ctrl.install.provision.ids", return_value=(0, 0)):
+                install.deploy_code(REPO_ROOT, paths)
+                first = open(os.path.join(paths.lib_dir, "ctrl", "VERSION"), encoding="utf-8").read()
+                # second run (the reinstall that used to delete the assets it was reading)
+                install.deploy_code(REPO_ROOT, paths)
+            second = open(os.path.join(paths.lib_dir, "ctrl", "VERSION"), encoding="utf-8").read()
+            self.assertEqual(first.strip(), second.strip())
+            self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "ctrl", "install.py")))
+            self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "assets", "version")))
+            self.assertTrue(os.path.isfile(os.path.join(paths.lib_dir, "assets", "systemd",
+                                                        "cadger-engine.container.in")))
+            self.assertTrue(os.path.isfile(paths.cadger_bin))
+            self.assertFalse(os.path.exists(paths.lib_dir + ".new"))
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
 
     def test_render_detects_leftover_placeholder(self):
         with self.assertRaises(provision.ProvisionError):
@@ -173,8 +194,7 @@ class InstallHelpersTests(unittest.TestCase):
         root = tempfile.mkdtemp(prefix="cadger-dry-")
         try:
             out = []
-            with mock.patch.dict(os.environ, {"CADGER_ROOT": root, "PYTHONPATH": ""}), \
-                    mock.patch("ctrl.install.assets_base", return_value=REPO_ROOT):
+            with mock.patch.dict(os.environ, {"CADGER_ROOT": root, "PYTHONPATH": ""}):
                 with mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
                     rc = install.main(["--dry-run"])
             self.assertEqual(rc, 0)

@@ -27,17 +27,14 @@ except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Li
     pwd = None
 
 from . import engine, provision, util
-from .layout import Paths, assets_base
+from .layout import INSTALLED_ASSETS, Paths
 from .util import fail, info, ok, step, warn
 
 SERVICE = "cadger-controller.service"
 
 
 def _version():
-    try:
-        return util.read_text(os.path.join(assets_base(), "version")).strip() or "unknown"
-    except Exception:  # noqa: BLE001
-        return "unknown"
+    return util.read_text(os.path.join(INSTALLED_ASSETS, "version")).strip() or "unknown"
 
 
 # --- token ---------------------------------------------------------------------
@@ -307,7 +304,7 @@ def _fix(paths):
     if not os.path.isfile(os.path.join(paths.state_dir, "host")):
         if provision.write_host_record(paths, uid, gid):
             ok("host record rewritten")
-    assets = assets_base()
+    assets = INSTALLED_ASSETS
     for name in engine.engine_names(paths_as_config(paths)):
         desc = util.read_kv(os.path.join(paths.engines_dir, "%s.conf" % name))
         if engine.validate_descriptor(desc):
@@ -351,7 +348,7 @@ def _resolve_descriptor(paths, arg):
     if os.path.isfile(arg):
         return arg
     for candidate in (os.path.join(paths.engines_dir, "%s.conf" % arg),
-                      os.path.join(assets_base(), "engines", "%s.conf" % arg)):
+                      os.path.join(INSTALLED_ASSETS, "engines", "%s.conf" % arg)):
         if os.path.isfile(candidate):
             return candidate
     return ""
@@ -388,7 +385,7 @@ def cmd_engine_add(paths, name, ref="", image=""):
         util.die("%s: %s" % (desc_path, "; ".join(problems)))
     if (desc.get("NAME") or "").strip() != name:
         util.die("%s declares NAME=%s, expected %s" % (desc_path, desc.get("NAME"), name))
-    assets = assets_base()
+    assets = INSTALLED_ASSETS
     try:
         provision.build_engine(assets, paths, name, desc, engine_ref=ref,
                                image_override=image, cuda_arch=provision.gpu_cuda_arch())

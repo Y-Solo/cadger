@@ -18,7 +18,13 @@ import urllib.request
 
 from . import download, models, provision, util
 from .engine import validate_descriptor
-from .layout import Paths, assets_base
+from .layout import PACKAGE_DIR, Paths
+
+#: The release tree this installer runs from: `<tree>/src/controller/ctrl/install.py`
+#: → `<tree>`. The installer only ever runs from a checkout or an extracted release
+#: tarball (install.sh), never from the installed package under
+#: /usr/local/lib/cadger, so the tree is known, not searched for.
+SOURCE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(PACKAGE_DIR)))
 
 GITHUB_PLUGIN_URL = "https://github.com/Y-Solo/cadger-hermes/tree/main/plugin"
 GITHUB_PROVIDER_URL = "https://github.com/Y-Solo/cadger-hermes/tree/main/provider"
@@ -472,21 +478,34 @@ def record_created(paths, created_marks, uid, gid):
 
 
 def deploy_code(assets, paths):
+    """Install the Python package, the assets and the wrapper commands.
+
+    Everything is copied into a staging directory beside the destination first,
+    then swapped into place: a re-install (or an error while copying) never
+    removes the working copy before the new one is complete. `assets` is the
+    release tree the installer runs from (SOURCE_ROOT).
+    """
     util.step("Installing the cadger package and commands")
-    pkg_src = os.path.dirname(os.path.abspath(__file__))
     pkg_dst = os.path.join(paths.lib_dir, "ctrl")
     assets_dst = os.path.join(paths.lib_dir, "assets")
-    util.rm(pkg_dst)
-    util.rm(assets_dst)
-    os.makedirs(pkg_dst, mode=0o755, exist_ok=True)
-    for entry in sorted(os.listdir(pkg_src)):
+    os.makedirs(paths.lib_dir, exist_ok=True)
+    stage = paths.lib_dir + ".new"
+    util.rm(stage)
+    stage_ctrl = os.path.join(stage, "ctrl")
+    stage_assets = os.path.join(stage, "assets")
+    os.makedirs(stage_ctrl, mode=0o755)
+    os.makedirs(stage_assets, mode=0o755)
+
+    # 1. The controller package and its VERSION stamp.
+    for entry in sorted(os.listdir(PACKAGE_DIR)):
         if entry.endswith(".py"):
-            util.copy_file(os.path.join(pkg_src, entry), os.path.join(pkg_dst, entry), mode=0o644)
-    util.copy_file(os.path.join(assets, "version"), os.path.join(pkg_dst, "VERSION"), mode=0o644)
-    # Assets cadger-admin needs once the checkout is gone (templates, descriptors, supervisor).
+            util.copy_file(os.path.join(PACKAGE_DIR, entry), os.path.join(stage_ctrl, entry), mode=0o644)
+    util.copy_file(os.path.join(assets, "version"), os.path.join(stage_ctrl, "VERSION"), mode=0o644)
+
+    # 2. Assets cadger-admin needs once the checkout is gone (templates, descriptors, supervisor).
     for rel in ("version", "config", "engines", "polkit", "src/supervisor", "tools/assemble.sh"):
         src = os.path.join(assets, rel)
-        dst = os.path.join(assets_dst, rel)
+        dst = os.path.join(stage_assets, rel)
         if os.path.isdir(src):
             for root, _dirs, files in os.walk(src):
                 sub = os.path.relpath(root, src)
@@ -496,12 +515,22 @@ def deploy_code(assets, paths):
                     util.copy_file(os.path.join(root, name), os.path.join(target, name), mode=0o644)
         elif os.path.isfile(src):
             util.copy_file(src, dst, mode=0o755 if rel.endswith(".sh") else 0o644)
-    tpl_quadlet = os.path.join(assets, "systemd", "cadger-engine.container.in")
-    util.copy_file(tpl_quadlet, os.path.join(assets_dst, "systemd",
-                                             "cadger-engine.container.in"), mode=0o644)
-    tpl_unit = os.path.join(assets, "systemd", "cadger-controller.service.in")
-    util.copy_file(tpl_unit, os.path.join(assets_dst, "systemd",
-                                          "cadger-controller.service.in"), mode=0o644)
+    for tpl in ("cadger-engine.container.in", "cadger-controller.service.in"):
+        util.copy_file(os.path.join(assets, "systemd", tpl),
+                       os.path.join(stage_assets, "systemd", tpl), mode=0o644)
+    for root, _dirs, _files in os.walk(stage):
+        os.chmod(root, 0o755)
+
+    # 3. Swap: the old tree is only removed once the staged copy is complete.
+    util.rm(pkg_dst)
+    os.replace(stage_ctrl, pkg_dst)
+    util.rm(assets_dst)
+    os.replace(stage_assets, assets_dst)
+    util.rm(stage)
+    try:
+        os.chmod(paths.lib_dir, 0o755)
+    except OSError:
+        pass
 
     python_bin = shutil.which("python3") or "/usr/bin/python3"
     lib = paths.lib_dir
@@ -518,8 +547,6 @@ def deploy_code(assets, paths):
     }
     for path, text in wrappers.items():
         util.write_atomic(path, text, mode=0o755)
-    for root, _dirs, _files in os.walk(paths.lib_dir):
-        os.chmod(root, 0o755)
     util.ok(paths.cadger_bin)
     util.ok("%s (sudo only), %s" % (paths.admin_bin, paths.uninstall_bin))
     return python_bin
@@ -632,7 +659,10 @@ def main(argv=None):
     dry = args.dry_run
     if not dry and not util.is_root():
         util.die("run me with sudo")
-    assets = assets_base()
+    assets = SOURCE_ROOT
+    if not os.path.isfile(os.path.join(assets, "version")) \
+            or not os.path.isdir(os.path.join(assets, "src", "supervisor")):
+        util.die("the installer must run from a cadger release tree (use install.sh)")
     paths = Paths.from_env()
     if os.environ.get("CADGER_PROXY_PORT") is None:
         existing = util.read_kv(os.path.join(paths.state_dir, "settings.conf"))

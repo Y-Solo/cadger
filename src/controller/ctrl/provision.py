@@ -18,7 +18,6 @@ except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Li
     pwd = grp = None
 
 from . import util
-from .layout import assets_base
 
 _PLACEHOLDER_LEFTOVER = re.compile(r"@@[A-Z0-9_]+@@")
 
@@ -85,10 +84,10 @@ def controller_unit_text(assets, paths, python_bin):
     })
 
 
-def env_file_text(paths, assets=None, backend="auto"):
+def env_file_text(paths, assets, backend="auto"):
     if backend not in ("auto", "none"):
         raise ProvisionError("poweroff backend must be 'auto' or 'none', got %r" % backend)
-    return render(_read_asset(assets or assets_base(), "config/cadger.env"), {
+    return render(_read_asset(assets, "config/cadger.env"), {
         "STATE_DIR": paths.state_dir,
         "PROXY_PORT": paths.proxy_port,
         "LLM_PORT": paths.llm_port,

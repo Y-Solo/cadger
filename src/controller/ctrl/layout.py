@@ -5,21 +5,18 @@ run) can look at a temporary tree. The defaults are the normal install.
 """
 import os
 
+#: The directory holding this `ctrl` package: `/usr/local/lib/cadger/ctrl` once
+#: installed, `<checkout>/src/controller/ctrl` when run from a source tree.
+PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+#: The parent of the package: `/usr/local/lib/cadger` once installed.
+INSTALL_DIR = os.path.dirname(PACKAGE_DIR)
+#: Assets installed beside the package (templates, descriptors, supervisor
+#: sources), read by the installed root helper `cadger-admin`.
+INSTALLED_ASSETS = os.path.join(INSTALL_DIR, "assets")
+
 
 def _rooted(root, path):
     return (root.rstrip("/") + path) if root else path
-
-
-def assets_base():
-    """Where the non-Python assets live: installed copy first, else the checkout."""
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))))
-    for base in (os.path.join(Paths.from_env().lib_dir, "assets"), repo):
-        if os.path.isfile(os.path.join(base, "version")) and \
-                os.path.isdir(os.path.join(base, "src", "supervisor")):
-            return base
-    # Last resort: the checkout even if the version file is missing.
-    return repo
 
 
 class Paths:
