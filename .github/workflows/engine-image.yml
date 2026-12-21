@@ -105,6 +105,13 @@ jobs:
           print("descriptor ok; required flags:", " ".join(flags))
           PY
 
+      - name: Free disk space on the runner (a CUDA source build needs the room)
+        if: steps.check.outputs.exists == 'no'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af >/dev/null 2>&1 || true
+          df -h /
+
       - name: Build the engine base image (compiled on GitHub, never on the PC gaming)
         if: steps.check.outputs.exists == 'no'
         env:
@@ -113,10 +120,10 @@ jobs:
           VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
         run: |
           set -eu
-          git clone --depth 1 --branch "${TAG}" "https://github.com/${ENGINE_REPO}" src
-          actual=$(git -C src rev-parse HEAD)
+          git clone --depth 1 --branch "${TAG}" "https://github.com/${ENGINE_REPO}" engine-src
+          actual=$(git -C engine-src rev-parse HEAD)
           [ "$actual" = "${COMMIT}" ] || { echo "tag ${TAG} moved: ${actual} != ${COMMIT}" >&2; exit 1; }
-          ( cd src && docker build -f "${ENGINE_DOCKERFILE}" \
+          ( cd engine-src && docker build -f "${ENGINE_DOCKERFILE}" \
               --build-arg "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04" \
               --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
               --build-arg "CUDA_ARCHITECTURES=${ENGINE_CUDA_ARCH}" \
@@ -177,6 +184,18 @@ jobs:
             "https://ghcr.io/v2/${repo_path}/manifests/latest-cuda13")
           [ "$code" = "200" ] || { echo "anonymous pull of ${LATEST_IMAGE} failed (HTTP ${code}): make the GHCR package public" >&2; exit 1; }
           echo "Published ${LATEST_IMAGE} (anonymous pull ok)"
+
+      - name: Close the failure issue once this release is published
+        if: success() && steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -eu
+          title="PolyStrata ${TAG}: automatic engine image update failed"
+          for number in $(gh issue list --state open --search "in:title \"${title}\"" --json number --jq '.[].number'); do
+            gh issue close "${number}" --comment "Published and validated automatically by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+          done
 
       - name: Report the failure as a GitHub issue
         if: failure() && steps.release.outputs.tag != ''
