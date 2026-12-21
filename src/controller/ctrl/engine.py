@@ -8,7 +8,7 @@ engine - and that is what a caller needs before touching anything:
   * the DESCRIPTOR: the file that declares the engine (its image, its command, which
     variables name the model). It is data, never code, and it is worth reading;
   * the TUNING: what models.conf selected (context, kv, vision). Set it through
-    /models/select, never by editing a file - the descriptor reconciles it at start;
+    POST /api/v1/model, never by editing a file - the descriptor reconciles it at start;
   * engine.env: what the supervisor exports into the engine VERBATIM. This is the one
     file a remote caller may write, and the only values that reach the engine beyond
     what the descriptor already says.
@@ -144,13 +144,13 @@ def accepted_flags(path):
 def accepted_surface(config, engine):
     """The whole catalogue answer: `accepted`, `accepted_from`, `accepted_at`.
 
-    One helper, because GET /engine/flags and POST /engine/restart both answer with it and
-    two copies would drift. `accepted` is None until the engine has been asked (the
+    One helper, because GET /api/v1/engine/flags and POST /api/v1/restart both answer with
+    it and two copies would drift. `accepted` is None until the engine has been asked (the
     supervisor captures its --help at start), and `accepted_at` is "" until then too - the
     honest empty state, which is what a caller reads to learn the engine has not started
     yet. It is the moment the engine was ASKED, kept in its store, not "" or a time cadger
     invented. (Not a per-restart clock: the capture is skipped while it is newer than the
-    descriptor, so what a SPECIFIC start ran is GET /engine's engine_args, not this.)
+    descriptor, so what a SPECIFIC start ran is GET /api/v1/engine's engine_args, not this.)
     """
     path = flags_help_path(config, engine)
     try:
@@ -214,11 +214,11 @@ def surface(config, engine, models_cfg):
         "env_from_descriptor": descriptor_env(desc, models_cfg, user_env),
         # The options a person set on this model, in the engine's own store. This is the
         # rest of the engine's surface: everything its descriptor and models.conf do not
-        # carry travels here (POST /engine/flags).
+        # carry travels here (PUT /api/v1/engine/flags).
         "flags": stored,
         # The other half of the engine's launch line, and the answer to the question a
         # caller cannot otherwise answer while the engine sleeps: what it was LAST STARTED
-        # WITH. GET /models says what is asked for (models.conf), this says what the engine
+        # WITH. GET /api/v1/models says what is asked for (models.conf), this says what the engine
         # actually got, so "the setting was forwarded" can be checked against "the setting
         # was used" without waiting for a start - and a prompt length in log_tail is
         # evidence of nothing but the biggest prompt anybody sent.
@@ -577,9 +577,9 @@ def pack_file_names(models_cfg, folder):
     hid: models.conf carried REF=qwen4/UD-IQ4_XS (a catalogue reference), while the
     descriptor declares that very model as an offer whose MODEL_1_REF is
     "file:Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf". No offer equals the reference, so
-    every finder that keyed on it answered nothing - GET /engine reported the last launch's
-    args as EMPTY and its own log_tail as empty (the derived file name does not exist
-    either), POST /engine/flags answered 404 for the active local model, and the descriptor
+    every finder that keyed on it answered nothing - GET /api/v1/engine reported the last
+    launch's args as EMPTY and its own log_tail as empty (the derived file name does not
+    exist either), PUT /api/v1/engine/flags answered 404 for the active local model, and the descriptor
     could not recognise the model as already set up, so EVERY start re-ran a full setup
     (re-hashing a 20.5 GB model) that any interruption - a human logging in, a park - left
     unfinished. The machine looked like it refused to start, and neither side said why.

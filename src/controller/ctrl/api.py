@@ -724,11 +724,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.ctx.idle.touch()
         log.info("runtime settings changed -> %s", ", ".join("%s=%s" % pair for pair in planned))
-        note = "idle_timeout applies within seconds"
         if any(key == "ENGINE" and value != old_engine for key, value in planned):
             _, _, note = self.ctx.controller.request_restart()
             note += ("; which model this engine serves comes from models.conf: GET /api/v1/models "
                      "says what exists for it")
+        elif any(key == "IDLE_TIMEOUT" for key, _ in planned):
+            note = "idle_timeout applies within seconds"
+        else:
+            note = "nothing changed"
         self._json(200, {"ok": True, "changed": [key for key, _ in planned],
                          "idle_timeout": self.ctx.idle_limit(), "engine": self.ctx.engine(),
                          "note": note})

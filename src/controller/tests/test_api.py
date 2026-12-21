@@ -71,7 +71,7 @@ class ApiControlTests(ServerTestCase):
         status, doc, _ = self.h.request("PUT", "/api/v1/settings", body={"engine": "polystrata"})
         self.assertEqual(status, 200)
         self.assertEqual(doc["engine"], "polystrata")
-        self.assertIn("applies within seconds", doc["note"])
+        self.assertEqual(doc["note"], "nothing changed")     # same engine: no restart, no false note
 
     def test_putting_the_same_engine_while_serving_does_not_restart_it(self):
         self.h.set_ready(True)
