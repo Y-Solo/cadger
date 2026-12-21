@@ -1,0 +1,198 @@
+name: engine-image
+
+# Builds the PolyStrata engine image on GitHub from the latest stable release,
+# validates it against cadger's contract (descriptor + setup.py options) and only
+# then publishes it to GHCR and moves the rolling latest-cuda13 tag. The PC
+# gaming never compiles PolyStrata: it pulls this prebuilt base image.
+#
+# A validation failure is reported as a GitHub issue mentioning the maintainer
+# and latest-cuda13 is left untouched, so the PC stays on the last good version.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "PolyStrata release tag to build (empty = latest stable release)"
+        required: false
+        default: ""
+        type: string
+  push:
+    paths:
+      - ".github/workflows/engine-image.yml"
+      - "engines/polystrata.conf"
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_IMAGE: ghcr.io/y-solo/cadger-engine-polystrata
+  ENGINE_REPO: simplexai-labs/PolyStrata
+  ENGINE_DOCKERFILE: tools/docker/Dockerfile.src
+  ENGINE_CUDA_ARCH: "89"
+  ENGINE_PACKAGES: "python3 python3-venv python3-pip"
+  ENGINE_DESCRIPTOR: engines/polystrata.conf
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+      issues: write
+    steps:
+      # Pinned to a full commit SHA, never a moving tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve the PolyStrata release to build
+        id: release
+        env:
+          WANT_REF: ${{ inputs.ref }}
+        run: |
+          set -eu
+          if [ -n "$WANT_REF" ]; then
+            tag="$WANT_REF"
+          else
+            tag=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: cadger-engine-image" \
+              "https://api.github.com/repos/${ENGINE_REPO}/releases/latest" |
+              python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
+          fi
+          commit=$(git ls-remote "https://github.com/${ENGINE_REPO}" "refs/tags/${tag}^{}" | awk '{print $1; exit}')
+          [ -n "$commit" ] || commit=$(git ls-remote "https://github.com/${ENGINE_REPO}" "refs/tags/${tag}" | awk '{print $1; exit}')
+          [ -n "$commit" ] || { echo "cannot resolve tag ${tag} in ${ENGINE_REPO}" >&2; exit 1; }
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "version_image=${ENGINE_IMAGE}:${tag}-cuda13" >> "$GITHUB_OUTPUT"
+          echo "latest_image=${ENGINE_IMAGE}:latest-cuda13" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${tag} -> ${commit}"
+
+      - name: Log in to GHCR
+        run: printf '%s' "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Is this release already published?
+        id: check
+        env:
+          VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
+        run: |
+          set -eu
+          if docker manifest inspect "$VERSION_IMAGE" >/dev/null 2>&1; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+            echo "Image already published: $VERSION_IMAGE"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check cadger's descriptor and required engine flags
+        if: steps.check.outputs.exists == 'no'
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "src/controller")
+          from ctrl import engine, util
+          desc = util.read_kv(os.environ["ENGINE_DESCRIPTOR"])
+          problems = engine.validate_descriptor(desc)
+          if problems:
+              raise SystemExit("descriptor invalid: " + "; ".join(problems))
+          flags = (desc.get("REQUIRED_FLAGS") or "").split()
+          if not flags:
+              raise SystemExit("descriptor declares no REQUIRED_FLAGS")
+          print("descriptor ok; required flags:", " ".join(flags))
+          PY
+
+      - name: Build the engine base image (compiled on GitHub, never on the PC gaming)
+        if: steps.check.outputs.exists == 'no'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+          VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
+        run: |
+          set -eu
+          git clone --depth 1 --branch "${TAG}" "https://github.com/${ENGINE_REPO}" src
+          actual=$(git -C src rev-parse HEAD)
+          [ "$actual" = "${COMMIT}" ] || { echo "tag ${TAG} moved: ${actual} != ${COMMIT}" >&2; exit 1; }
+          ( cd src && docker build -f "${ENGINE_DOCKERFILE}" \
+              --build-arg "CUDA_IMAGE=docker.io/nvidia/cuda:13.0.0-devel-ubuntu24.04" \
+              --build-arg "RUNTIME_BASE=docker.io/library/ubuntu:24.04" \
+              --build-arg "CUDA_ARCHITECTURES=${ENGINE_CUDA_ARCH}" \
+              --build-arg "STRATA_COMMIT=${COMMIT}" \
+              -t "${VERSION_IMAGE}" . )
+          docker build -f engines/extra-packages.Containerfile \
+            --build-arg "ENGINE_IMAGE=${VERSION_IMAGE}" \
+            --build-arg "BUILD_PACKAGES=${ENGINE_PACKAGES}" \
+            -t "${VERSION_IMAGE}" .
+
+      - name: Validate the new image against cadger's contract before promoting it
+        if: steps.check.outputs.exists == 'no'
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+          VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
+        run: |
+          set -eu
+          rm -rf validate && mkdir -p validate
+          docker run --rm -v "${PWD}/validate:/data" "${VERSION_IMAGE}" sh -c '
+            set -eu
+            /opt/strata/terminal/bin/strata --version
+            python3 --version
+            mkdir -p /data/polystrata-src
+            cd /data/polystrata-src
+            /opt/strata/terminal/python/bin/python3 -c "import urllib.request,sys; urllib.request.urlretrieve(sys.argv[1], \"/tmp/src.tgz\")" "https://github.com/simplexai-labs/PolyStrata/archive/${COMMIT}.tar.gz"
+            tar xzf /tmp/src.tgz --strip-components=1
+            /opt/strata/terminal/python/bin/python3 terminal/setup.py --help
+          ' > validate/help.txt
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "src/controller")
+          from ctrl import util
+          desc = util.read_kv(os.environ["ENGINE_DESCRIPTOR"])
+          with open("validate/help.txt", encoding="utf-8", errors="replace") as fh:
+              text = fh.read()
+          missing = [flag for flag in (desc.get("REQUIRED_FLAGS") or "").split() if flag not in text]
+          if missing:
+              raise SystemExit("new image lost required flags: " + " ".join(missing))
+          print("new image exposes all required flags")
+          PY
+
+      - name: Promote the validated image (version + rolling latest tag)
+        env:
+          VERSION_IMAGE: ${{ steps.release.outputs.version_image }}
+          LATEST_IMAGE: ${{ steps.release.outputs.latest_image }}
+        run: |
+          set -eu
+          docker push "${VERSION_IMAGE}"
+          docker tag "${VERSION_IMAGE}" "${LATEST_IMAGE}"
+          docker push "${LATEST_IMAGE}"
+          # The PC gaming pulls anonymously: prove the rolling tag is readable without credentials.
+          repo_path="${ENGINE_IMAGE#ghcr.io/}"
+          token=$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo_path}:pull&service=ghcr.io" |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json' \
+            "https://ghcr.io/v2/${repo_path}/manifests/latest-cuda13")
+          [ "$code" = "200" ] || { echo "anonymous pull of ${LATEST_IMAGE} failed (HTTP ${code}): make the GHCR package public" >&2; exit 1; }
+          echo "Published ${LATEST_IMAGE} (anonymous pull ok)"
+
+      - name: Report the failure as a GitHub issue
+        if: failure() && steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          title="PolyStrata ${TAG}: automatic engine image update failed"
+          existing=$(gh issue list --state open --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')
+          body="@Y-Solo the automatic PolyStrata image update for **${TAG}** failed.
+          The rolling \`latest-cuda13\` tag was NOT changed: the PC gaming keeps its current working version.
+          Workflow run: ${RUN_URL}"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "${body}"
+          else
+            gh issue create --title "${title}" --body "${body}"
+          fi
