@@ -64,6 +64,8 @@ _ROUTES = {
     "/api/v1/model":             {"POST": "_select_model"},
     "/api/v1/models/fetch":      {"POST": "_fetch_model"},
     "/api/v1/settings":          {"GET": "_settings", "PUT": "_set_settings"},
+    "/api/v1/config/export":     {"GET": "_config_export"},
+    "/api/v1/config/import":     {"PUT": "_config_import"},
     "/api/v1/restart":           {"POST": "_restart"},
     "/api/v1/wake":              {"POST": "_wake"},
     "/api/v1/doctor":            {"GET": "_doctor"},
@@ -758,6 +760,52 @@ class Handler(BaseHTTPRequestHandler):
                          "engine_auto_update": _switch(self.ctx.settings.get("ENGINE_AUTO_UPDATE")),
                          "cadger_auto_update": _switch(self.ctx.settings.get("CADGER_AUTO_UPDATE")),
                          "note": note})
+
+    # --- routes: portable PC config profile ---------------------------------
+    def _config_export(self):
+        from . import config_profile
+        self._json(200, config_profile.export_profile(self.ctx.config))
+
+    def _config_import(self):
+        """Apply the non-secret PC section of a portable config profile.
+
+        Secrets (the API token) and engine descriptors are root-CLI only: this
+        route refuses both. `?dry_run=1` or {"profile": ..., "dry_run": true}
+        returns the diff without writing anything.
+        """
+        from . import config_profile
+        data = self._body_object()
+        if data is None:
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        dry_run = str((query.get("dry_run") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+        if isinstance(data.get("profile"), dict) and "format" not in data:
+            dry_run = dry_run or bool(data.get("dry_run"))
+            data = data["profile"]
+        try:
+            profile = config_profile.validate_profile(self.ctx.config, data,
+                                                      allow_secrets=False, allow_engines=False)
+        except config_profile.ProfileError as exc:
+            self._error(400, "invalid_profile", str(exc))
+            return
+        if dry_run:
+            self._json(200, config_profile.preview_profile(self.ctx.config, profile))
+            return
+        try:
+            result = config_profile.apply_profile(self.ctx.config, profile)
+        except config_profile.ProfileError as exc:
+            self._error(500, "import_failed", str(exc))
+            return
+        self.ctx.idle.touch()
+        log.info("config imported via API -> changed=%s", ", ".join(result["changed"]) or "nothing")
+        if result["restart_required"] and result["changed"]:
+            accepted, _, note = self.ctx.controller.request_restart()
+            result["restart_requested"] = bool(accepted)
+            result["note"] = note
+        else:
+            result["restart_requested"] = False
+            result["note"] = "nothing changed"
+        self._json(200, result)
 
     def _restart(self):
         if not self._drain_body():

@@ -237,11 +237,34 @@ sudo cadger-admin token-show       # print it again
 sudo cadger-admin token-rotate     # new token, printed once
 ```
 
+### Backup and restore (portable configuration profile)
+
+A configuration profile (`cadger.pc-config`, JSON, versioned) carries what you chose:
+runtime settings (`idle_timeout`, auto-update switches), the active model and its tuning
+(`context`, `kv`, `vision`), `engine.env` and the active model's engine options. Model
+files (GGUF) and logs are data, not config: they are not included, and an import warns
+when the selected model's files are absent. The API token is excluded unless explicitly
+asked for; `--with-token` writes the file with mode `0600`.
+```bash
+sudo cadger-admin config export backup.json                 # without secrets
+sudo cadger-admin config export --with-token --full backup.json  # token (0600) + custom engines
+sudo cadger-admin config import --dry-run backup.json       # show what would change
+sudo cadger-admin config import backup.json                 # validate, snapshot, apply, restart
+```
+Import validates the whole profile first, snapshots every file it may touch and restores
+the snapshot if anything fails. `--no-token` refuses a profile containing a secret;
+`--no-restart` skips the controller restart. On a fresh install the same profile can be
+applied by the Hermes plugin pane, which uses `GET /api/v1/config/export` and
+`PUT /api/v1/config/import` (non-secret PC section only: the API refuses `secrets` and
+`engines`; `?dry_run=1` previews). A profile can be edited by hand: unknown keys and
+invalid values are refused with a reason.
+
 ### Files on the host
 
 | Where | What |
 |---|---|
-| `/var/lib/cadger/` | the one state directory: `settings.conf`, `models.conf`, `engine.env`, `engines/`, `data/` (models + `.cadger/` records), `run/`, `last-good/`, `state.json`, `host` |
+| `/var/lib/cadger/` | the one state directory: `settings.conf`, `models.conf`, `engine.env`, `engines/`, `data/` (models + `.cadger/` records), `run/`, `last-good/`, `state.json`, `host`, `cadger-update.json` |
+| `/var/lib/cadger-update/` | root-only (0700) cadger self-update state, downloads and rollback backup |
 | `/etc/cadger/cadger.env` | fixed controller plumbing (port, state dir, poweroff backend) |
 | `/etc/cadger/api-token` | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | the controller unit (enabled) |
@@ -249,7 +272,7 @@ sudo cadger-admin token-rotate     # new token, printed once
 | `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service`, `cadger-update-rollback.service` | opt-in cadger self-update pass, timer, pre-poweroff hook and OnFailure rollback |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | the engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
-| `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin` | Python package, CLI, root-only helper |
+| `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin`, `/usr/local/libexec/cadger-recovery` | Python package, CLI, root-only helper, standalone self-update recovery |
 
 `cadger uninstall` (or `sudo ./uninstall.sh` from a checkout; `KEEP_DATA=1` / `--keep-data`
 to back the model store up first) removes all of it; the Wake-on-LAN setting on a
@@ -279,6 +302,8 @@ sudo cadger-admin engine validate <file|name>
 sudo cadger-admin engine add <name> [--ref REF] [--image REF]
 sudo cadger-admin engine update [--check] [--at-poweroff] [--rollback] [--drill]
 sudo cadger-admin self-update [--check] [--at-poweroff]
+sudo cadger-admin config export [--with-token] [--full] [file]
+sudo cadger-admin config import [--dry-run] [--no-token] [--no-restart] file
 sudo cadger-admin engine list
 sudo cadger-admin doctor [--fix]
 sudo cadger-admin restart

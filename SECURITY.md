@@ -188,6 +188,12 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
 - **Installer bootstrap**: `install.sh` verifies a remote release against the
   release `SHA256SUMS` and extracts only regular files/directories inside a
   temporary directory before running the installer.
+- **Configuration profiles**: `cadger-admin config export/import` is root-only
+  and validates the whole profile before snapshotting every touched file
+  (restored on failure). The token is excluded unless `--with-token` (file mode
+  0600); `PUT /api/v1/config/import` (Bearer token) accepts the non-secret PC
+  section only and refuses `secrets` and `engines` keys. `?dry_run=1` writes
+  nothing. Model files and logs are never part of a profile.
 - **Model downloads** verify the descriptor's SHA-256 (and size when given)
   before the file becomes visible; `.part` files are removed on hash mismatch.
   A fetch without a declared size is capped at 256 GiB and never exceeds a

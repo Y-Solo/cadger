@@ -265,6 +265,20 @@ on `latest-cuda13`) and `cadger_auto_update` (cadger releases). **Both automatic
 updates are off by default**; `true` opts in, `false` disables. `proxy_port` is
 fixed at install (`/etc/cadger/cadger.env`), not settable here.
 
+### `GET /api/v1/config/export` · `PUT /api/v1/config/import`
+Portable PC configuration profile (`cadger.pc-config`, version 1): `engine`,
+`settings {idle_timeout, engine, engine_auto_update, cadger_auto_update}`,
+`model {ref, family, model, context, kv, vision}`, `engine_env`, `engine_flags`.
+`GET` exports the current non-secret profile. `PUT` accepts a profile (or
+`{"profile": {...}, "dry_run": true}`; `?dry_run=1` also works), validates the
+whole document first (unknown keys refused), and returns `{ok, changed,
+warnings, restart_required}`; applying it requests an engine restart. The API
+refuses `secrets` and `engines` (the API token and custom engine descriptors are
+restored only by the root CLI: `sudo cadger-admin config import`). Nothing is
+written on validation error (`400 invalid_profile`) and a failed apply restores
+every file it touched (`500 import_failed`). Model files and logs are never in
+a profile; a warning names the missing model files when relevant.
+
 ### `POST /api/v1/restart`
 Restart the engine with the current files (the controller stops then starts its
 unit). `200 {ok, phase, engine, note}`. No-op with an explanatory `note` while

@@ -7,6 +7,8 @@
   engine update [flags]        automatic engine updates (opt-in; --check, --drill, ...)
   engine list                  list installed descriptors and built records
   self-update [flags]          automatic cadger updates (opt-in; --check, --at-poweroff)
+  config export [flags] [file] portable PC configuration profile (JSON; --with-token, --full)
+  config import [flags] file   validate, preview and apply a profile (--dry-run, --no-token)
   doctor [--fix]               root-level diagnostics, and the safe repairs
   restart                      restart cadger-controller.service
   uninstall [--keep-data]      remove everything the installer created
@@ -28,7 +30,7 @@ try:
 except ImportError:  # pragma: no cover - Windows (tests only; cadger targets Linux)
     pwd = None
 
-from . import engine, provision, selfupdate, update, util
+from . import config_profile, engine, provision, selfupdate, update, util
 from .layout import installed_version
 from .layout import INSTALLED_ASSETS, Paths
 from .util import fail, info, ok, step, warn
@@ -570,6 +572,66 @@ def cmd_self_update(paths, check=False, at_poweroff=False, rollback_pending=Fals
     return 0
 
 
+# --- portable config profile ---------------------------------------------------
+def _read_profile_file(filename):
+    try:
+        if filename in ("-", ""):
+            raw = sys.stdin.read()
+        else:
+            with open(filename, "r", encoding="utf-8") as fh:
+                raw = fh.read()
+    except OSError as exc:
+        util.die("cannot read %s: %s" % (filename, exc))
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        util.die("%s is not valid JSON: %s" % (filename, exc))
+
+
+def cmd_config_export(paths, out="-", with_token=False, full=False):
+    profile = config_profile.export_profile(paths, include_token=with_token, include_full=full)
+    text = json.dumps(profile, indent=2, ensure_ascii=False) + "\n"
+    if with_token:
+        warn("this profile contains the API token in clear text: store it carefully")
+    if out in ("-", ""):
+        sys.stdout.write(text)
+        return 0
+    try:
+        util.write_atomic(out, text, mode=0o600 if with_token else 0o644)
+    except OSError as exc:
+        util.die("cannot write %s: %s" % (out, exc))
+    ok("configuration exported to %s%s" % (out, " (0600, contains the API token)" if with_token else ""))
+    return 0
+
+
+def cmd_config_import(paths, filename, dry_run=False, no_token=False, restart=True):
+    data = _read_profile_file(filename)
+    try:
+        profile = config_profile.validate_profile(paths, data, allow_secrets=not no_token,
+                                                  allow_engines=True)
+    except config_profile.ProfileError as exc:
+        fail("profile refused: %s" % exc)
+        return 1
+    if dry_run:
+        preview = config_profile.preview_profile(paths, profile)
+        print(json.dumps(preview, indent=2, ensure_ascii=False))
+        return 0
+    try:
+        result = config_profile.apply_profile(paths, profile)
+    except config_profile.ProfileError as exc:
+        fail(str(exc))
+        return 1
+    ok("configuration imported: %s" % (", ".join(result["changed"]) or "nothing changed"))
+    for warning in result.get("warnings") or ():
+        warn(warning)
+    if not result["changed"]:
+        return 0
+    if not restart:
+        info("controller not restarted (--no-restart): the new settings/model apply on its next start")
+        return 0
+    return cmd_restart(paths)
+
+
 # --- restart -------------------------------------------------------------------
 def cmd_restart(paths):
     util.run(["systemctl", "restart", SERVICE], check=True)
@@ -722,6 +784,22 @@ def build_parser():
                         help="install an already downloaded release (controller hook)")
     p_self.add_argument("--rollback-pending", action="store_true",
                         help="roll back a pending self-update if the controller failed (OnFailure hook)")
+    p_cfg = sub.add_parser("config", help="export/import a portable cadger configuration profile")
+    cfg_sub = p_cfg.add_subparsers(dest="config_cmd")
+    p_cexp = cfg_sub.add_parser("export", help="export the PC configuration as a JSON profile")
+    p_cexp.add_argument("file", nargs="?", default="-", help="output file (default: stdout)")
+    p_cexp.add_argument("--with-token", action="store_true",
+                        help="include the API token (file written 0600; clear text)")
+    p_cexp.add_argument("--full", action="store_true",
+                        help="also include custom engine descriptors")
+    p_cimp = cfg_sub.add_parser("import", help="validate, preview and apply a JSON profile")
+    p_cimp.add_argument("file", help="profile file to import ('-' for stdin)")
+    p_cimp.add_argument("--dry-run", action="store_true",
+                        help="print what would change without writing anything")
+    p_cimp.add_argument("--no-token", action="store_true",
+                        help="refuse a profile that contains the API token")
+    p_cimp.add_argument("--no-restart", action="store_true",
+                        help="do not restart cadger-controller.service after import")
     sub.add_parser("restart", help="restart cadger-controller.service")
     p_un = sub.add_parser("uninstall", help="remove cadger from this PC")
     p_un.add_argument("--keep-data", action="store_true",
@@ -764,6 +842,15 @@ def main(argv=None):
     if args.cmd == "self-update":
         return cmd_self_update(paths, check=args.check, at_poweroff=args.at_poweroff,
                                rollback_pending=args.rollback_pending)
+    if args.cmd == "config":
+        if args.config_cmd == "export":
+            return cmd_config_export(paths, out=args.file, with_token=args.with_token,
+                                     full=args.full)
+        if args.config_cmd == "import":
+            return cmd_config_import(paths, args.file, dry_run=args.dry_run,
+                                     no_token=args.no_token, restart=not args.no_restart)
+        parser.parse_args(["config", "--help"])
+        return 2
     if args.cmd == "restart":
         return cmd_restart(paths)
     if args.cmd == "uninstall":
