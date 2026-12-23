@@ -211,10 +211,61 @@ class SelfUpdateTickTests(unittest.TestCase):
         self.settings("off")
         with mock.patch.object(selfupdate, "controller_state", side_effect=AssertionError("API")), \
                 mock.patch.object(selfupdate, "latest_release", side_effect=AssertionError("GitHub")):
-            self.assertEqual(selfupdate.tick(self.paths, now=1000, force_check=True)["event"],
-                             "disabled")
+            # Timer ticks and the power-off hook stay inert while auto-updates are off.
+            self.assertEqual(selfupdate.tick(self.paths, now=1000)["event"], "disabled")
             self.assertEqual(selfupdate.tick(self.paths, now=1000, apply_only=True)["event"],
                              "disabled")
+
+    def test_manual_check_works_with_auto_off_and_installs_at_poweroff_then_verifies(self):
+        self.settings("off")
+        tree = os.path.join(self.paths.self_update_dir, "0.9.0", "extract", "cadger")
+        os.makedirs(tree, exist_ok=True)
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.8.2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.8.2"}), \
+                mock.patch.object(selfupdate, "latest_release",
+                                  return_value={"version": "0.9.0", "tag": "v0.9.0", "assets": {}}), \
+                mock.patch.object(selfupdate, "download_release", return_value=tree):
+            result = selfupdate.tick(self.paths, now=1000, force_check=True)
+        self.assertEqual(result["event"], "ready")
+        state = selfupdate.read_state(self.paths)
+        self.assertTrue(state.get("manual"))
+        self.assertEqual(state["downloaded_version"], "0.9.0")
+        # The timer tick (not forced) still honours the manual request: ready, not disabled.
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.8.2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.8.2"}):
+            self.assertEqual(selfupdate.tick(self.paths, now=1100)["event"], "ready")
+        # At power-off the hook applies it even though CADGER_AUTO_UPDATE=off.
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.8.2"), \
+                mock.patch.object(selfupdate, "host_boot_id", return_value="boot-1"), \
+                mock.patch.object(selfupdate, "backup_installation"), \
+                mock.patch.object(selfupdate, "_run_installer",
+                                  return_value=mock.Mock(returncode=0, stdout="", stderr="")), \
+                mock.patch.object(os.path, "isdir", return_value=True):
+            result = selfupdate.tick(self.paths, now=1200, apply_only=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertTrue(result["deferred"])
+        with mock.patch.object(selfupdate, "host_boot_id", return_value="boot-2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.9.0"}):
+            self.assertEqual(selfupdate.tick(self.paths, now=2000)["event"], "verified")
+        self.assertNotIn("manual", selfupdate.read_state(self.paths))
+        with mock.patch.object(selfupdate, "controller_state", side_effect=AssertionError("API")):
+            self.assertEqual(selfupdate.tick(self.paths, now=3000)["event"], "disabled")
+
+    def test_manual_check_without_update_clears_the_marker(self):
+        self.settings("off")
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.9.0"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.9.0"}), \
+                mock.patch.object(selfupdate, "latest_release",
+                                  return_value={"version": "0.9.0", "tag": "v0.9.0", "assets": {}}):
+            result = selfupdate.tick(self.paths, now=1000, force_check=True)
+        self.assertEqual(result["event"], "up_to_date")
+        self.assertNotIn("manual", selfupdate.read_state(self.paths))
+        with mock.patch.object(selfupdate, "controller_state", side_effect=AssertionError("API")):
+            self.assertEqual(selfupdate.tick(self.paths, now=2000)["event"], "disabled")
 
     def test_check_downloads_while_serving_then_applies_in_a_human_session_and_verifies(self):
         tree = os.path.join(self.paths.self_update_dir, "0.9.0", "extract", "cadger")

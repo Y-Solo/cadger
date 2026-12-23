@@ -770,9 +770,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         units = []
         if target in ("all", "engine"):
-            units.append("cadger-engine-update.service")
+            units.append("cadger-engine-update-check.service")
         if target in ("all", "cadger"):
-            units.append("cadger-update.service")
+            units.append("cadger-update-check.service")
         host = self.ctx.controller.host
         started, missing, failed = [], [], []
         for unit in units:

@@ -91,6 +91,12 @@ def update_service_text(assets, paths, at_poweroff=False):
     return render(_read_asset(assets, "systemd/" + tpl), {"ENV_FILE": paths.env_file})
 
 
+def update_check_service_text(assets, paths):
+    """The oneshot unit started on demand by POST /api/v1/updates/check."""
+    return render(_read_asset(assets, "systemd/cadger-engine-update-check.service.in"),
+                  {"ENV_FILE": paths.env_file})
+
+
 def update_timer_text(assets):
     return _read_asset(assets, "systemd/cadger-engine-update.timer")
 
@@ -103,6 +109,11 @@ def selftest_service_text(assets, paths):
 def self_update_service_text(assets, paths, at_poweroff=False):
     tpl = "cadger-update-now.service.in" if at_poweroff else "cadger-update.service.in"
     return render(_read_asset(assets, "systemd/" + tpl), {"ENV_FILE": paths.env_file})
+
+
+def self_update_check_service_text(assets, paths):
+    return render(_read_asset(assets, "systemd/cadger-update-check.service.in"),
+                  {"ENV_FILE": paths.env_file})
 
 
 def self_update_timer_text(assets):
@@ -127,9 +138,11 @@ def env_file_text(paths, assets, backend="auto"):
 
 FIXED_POLKIT_UNITS = (
     "cadger-engine-update.service",
+    "cadger-engine-update-check.service",
     "cadger-engine-update-now.service",
     "cadger-engine-selftest.service",
     "cadger-update.service",
+    "cadger-update-check.service",
     "cadger-update-now.service",
 )
 

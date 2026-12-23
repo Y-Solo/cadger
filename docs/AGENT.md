@@ -284,9 +284,12 @@ the store are listed too (`offered: false`).
 
 ### `POST /api/v1/updates/check`
 `{"target": "all"|"engine"|"cadger"}` → `202 {ok, started: [unit…], missing, note}`.
-Starts the root `cadger-engine-update.service` and/or `cadger-update.service` oneshot
-(polkit allowlist); the update state (`engine_update` / `cadger_update`) changes when
-the check finishes. `503 not_installed` when the units are absent.
+Starts the root `cadger-engine-update-check.service` and/or `cadger-update-check.service`
+oneshot (polkit allowlist). `--check` ignores the hourly interval and works even when
+the auto-update switches are off: the downloaded update is marked manual and installed
+at the next safe moment (power-off / engine restart). The state (`engine_update` /
+`cadger_update`) changes when the check finishes. `503 not_installed` when units are
+absent.
 
 ### `GET /api/v1/config/export` · `PUT /api/v1/config/import`
 Portable PC configuration profile (`cadger.pc-config`, version 1): `engine`,

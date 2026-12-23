@@ -58,6 +58,8 @@ class Paths:
             root, "/etc/systemd/system/cadger-engine-update-now.service")
         self.update_timer = env.get("CADGER_UPDATE_TIMER_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-engine-update.timer")
+        self.update_check_unit = env.get("CADGER_UPDATE_CHECK_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-engine-update-check.service")
         self.selftest_unit = env.get("CADGER_SELFTEST_UNIT_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-engine-selftest.service")
         self.self_update_unit = env.get("CADGER_SELF_UPDATE_UNIT_FILE") or _rooted(
@@ -66,6 +68,8 @@ class Paths:
             root, "/etc/systemd/system/cadger-update-now.service")
         self.self_update_timer = env.get("CADGER_SELF_UPDATE_TIMER_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-update.timer")
+        self.self_update_check_unit = env.get("CADGER_SELF_UPDATE_CHECK_UNIT_FILE") or _rooted(
+            root, "/etc/systemd/system/cadger-update-check.service")
         self.self_update_rollback_unit = env.get("CADGER_SELF_UPDATE_ROLLBACK_FILE") or _rooted(
             root, "/etc/systemd/system/cadger-update-rollback.service")
         self.boot_id_file = env.get("CADGER_BOOT_ID_FILE") or "/proc/sys/kernel/random/boot_id"

@@ -520,6 +520,7 @@ def apply_update(paths, state, defer_restart, now):
                           "failed_version": target, "rejected_version": target,
                           "failed_at": _now_iso(), "reason": reason,
                           "downloaded_version": "", "tree": ""})
+            state.pop("manual", None)
             write_state(paths, state)
             _cleanup_downloads(paths)
             raise SelfUpdateError(reason) from exc
@@ -542,6 +543,7 @@ def rollback(paths, state, now, reason):
                       "failed_version": target, "rejected_version": target,
                       "failed_at": _now_iso(now), "reason": reason,
                       "downloaded_version": "", "tree": ""})
+        fresh.pop("manual", None)
         write_state(paths, fresh)
         _cleanup_downloads(paths)
         return fresh
@@ -575,6 +577,9 @@ def _tick_apply_only(paths, state, now):
     candidate = state.get("downloaded_version", "")
     if not candidate or not version_lt(installed_version(), candidate) \
             or candidate == state.get("rejected_version"):
+        if state.get("manual") and not _enabled(paths):
+            state.pop("manual", None)
+            write_state(paths, state)
         return {"event": "nothing_pending"}
     try:
         apply_update(paths, state, True, now)
@@ -594,6 +599,7 @@ def _verify_pending_state(paths, state, now, ctl):
             fresh.update({"state": "verified", "verified_at": _now_iso(now),
                           "failed_version": "", "reason": "",
                           "downloaded_version": "", "available_version": "", "tree": ""})
+            fresh.pop("manual", None)
             write_state(paths, fresh)
             _cleanup_downloads(paths)
         return {"event": "verified", "version": target}
@@ -642,9 +648,18 @@ def _verify_pending_state(paths, state, now, ctl):
 
 
 def tick(paths, now=None, force_check=False, apply_only=False):
+    """One self-update pass.
+
+    Automatic cadger updates are opt-in (CADGER_AUTO_UPDATE=on). A manual check
+    (`force_check`, from POST /api/v1/updates/check -> cadger-update-check.service)
+    works even when the switch is off: it marks the pending release `manual` so
+    the timer / pre-power-off hook still installs it at the next safe moment.
+    """
     now = time.time() if now is None else float(now)
     state = read_state(paths)
-    enabled = _enabled(paths)
+    auto = _enabled(paths)
+    manual = bool(state.get("manual")) or (force_check and not auto)
+    enabled = auto or manual
     if apply_only:
         if not enabled:
             return {"event": "disabled"}
@@ -657,48 +672,57 @@ def tick(paths, now=None, force_check=False, apply_only=False):
         return _verify_pending_state(paths, state, now, ctl)
     if not enabled:
         return {"event": "disabled"}
+    if manual and not auto and not state.get("manual"):
+        state["manual"] = True
+        write_state(paths, state)
+
+    def finish(result):
+        # A manual-only request has nothing left to install: forget the marker so
+        # the timer does not keep checking once auto-updates are off.
+        if manual and not auto and result.get("event") not in ("ready", "applied", "waiting_poweroff"):
+            state.pop("manual", None)
+            write_state(paths, state)
+        return result
 
     current = installed_version()
     candidate = state.get("downloaded_version", "")
     if not candidate:
         if not force_check and now - _parse_iso(state.get("checked_at", "")) < CHECK_INTERVAL:
-            return {"event": "idle"}
+            return finish({"event": "idle"})
         try:
             release = latest_release()
         except SelfUpdateError as exc:
             state.update({"checked_at": _now_iso(now), "last_error": str(exc)})
-            write_state(paths, state)
-            return {"event": "check_failed", "error": str(exc)}
+            return finish({"event": "check_failed", "error": str(exc)})
         state["checked_at"] = _now_iso(now)
         state.pop("last_error", None)
         latest = release["version"]
         if not version_lt(current, latest):
             state.update({"downloaded_version": "", "available_version": "", "tree": ""})
-            write_state(paths, state)
-            return {"event": "up_to_date", "version": current}
+            return finish({"event": "up_to_date", "version": current})
         if latest == state.get("rejected_version"):
-            write_state(paths, state)
-            return {"event": "quarantined", "version": latest}
+            return finish({"event": "quarantined", "version": latest})
         try:
             tree = download_release(paths, release)
         except SelfUpdateError as exc:
             state["last_error"] = str(exc)
-            write_state(paths, state)
-            return {"event": "download_failed", "error": str(exc)}
+            return finish({"event": "download_failed", "error": str(exc)})
         state.update({"downloaded_version": latest, "available_version": latest, "tree": tree})
         write_state(paths, state)
         candidate = latest
     if not version_lt(current, candidate):
         state.update({"downloaded_version": "", "available_version": "", "tree": ""})
-        write_state(paths, state)
-        return {"event": "idle"}
+        return finish({"event": "idle"})
     if candidate == state.get("rejected_version"):
-        return {"event": "idle"}
+        return finish({"event": "idle"})
     if phase not in APPLY_PHASES:
         return {"event": "ready", "version": candidate}
     defer = phase == "powering_off"
     try:
         apply_update(paths, state, defer, now)
     except SelfUpdateError as exc:
+        if manual and not auto:
+            state.pop("manual", None)
+            write_state(paths, state)
         return {"event": "apply_failed", "error": str(exc)}
     return {"event": "applied", "version": candidate, "deferred": defer}

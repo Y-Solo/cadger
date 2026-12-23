@@ -671,8 +671,9 @@ def cmd_uninstall(paths, keep_data=False):
     util.run(["systemctl", "disable", "--now", "cadger-engine-update.timer"], capture=True, quiet=True)
     util.run(["systemctl", "disable", "--now", "cadger-update.timer"], capture=True, quiet=True)
     for unit in (paths.update_unit, paths.update_now_unit, paths.update_timer,
-                 paths.selftest_unit, paths.self_update_unit, paths.self_update_now_unit,
-                 paths.self_update_timer, paths.self_update_rollback_unit):
+                 paths.update_check_unit, paths.selftest_unit, paths.self_update_unit,
+                 paths.self_update_now_unit, paths.self_update_timer,
+                 paths.self_update_check_unit, paths.self_update_rollback_unit):
         util.run(["systemctl", "stop", os.path.basename(unit)], capture=True, quiet=True)
 
     step("2/5 model store")
@@ -710,9 +711,9 @@ def cmd_uninstall(paths, keep_data=False):
     if os.path.isdir(paths.build_dir):
         util.rm(paths.build_dir)
     for path in (paths.controller_unit, paths.update_unit, paths.update_now_unit,
-                 paths.update_timer, paths.selftest_unit, paths.self_update_unit,
-                 paths.self_update_now_unit, paths.self_update_timer,
-                 paths.self_update_rollback_unit, paths.polkit_file,
+                 paths.update_timer, paths.update_check_unit, paths.selftest_unit,
+                 paths.self_update_unit, paths.self_update_now_unit, paths.self_update_timer,
+                 paths.self_update_check_unit, paths.self_update_rollback_unit, paths.polkit_file,
                  paths.cadger_bin, paths.admin_bin, paths.recovery_bin, paths.uninstall_bin):
         if os.path.exists(path):
             util.rm(path)

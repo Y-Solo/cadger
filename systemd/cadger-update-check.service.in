@@ -1,0 +1,19 @@
+# systemd/cadger-update-check.service.in - manual "check now" for cadger itself.
+#
+# Started on demand by the controller (POST /api/v1/updates/check). `--check`
+# ignores the hourly interval and works even when automatic cadger updates are
+# off; a downloaded release is installed at the next safe moment (engine not
+# serving / power-off) and verified like any other self-update.
+# =============================================================================
+[Unit]
+Description=cadger self-update check (manual)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=@@ENV_FILE@@
+ExecStartPre=/usr/local/libexec/cadger-recovery --verify-pending
+ExecStart=/usr/local/libexec/cadger-admin self-update --check
+Nice=19
+TimeoutStartSec=900

@@ -161,6 +161,52 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(state["attempt_ref"], NEW)
         self.assertEqual(self._built_ref(), NEW)
 
+    def test_manual_check_works_with_auto_off_and_applies_at_poweroff_then_verifies(self):
+        with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
+            fh.write("ENGINE_AUTO_UPDATE=off\nCADGER_AUTO_UPDATE=off\n")
+        # Timer tick stays disabled while auto-updates are off.
+        with mock.patch.object(update, "latest_candidate", side_effect=AssertionError("queried")), \
+                mock.patch.object(update, "controller_state", side_effect=AssertionError("API")):
+            self.assertEqual(update.tick(self.paths, "e", now=1000)["event"], "disabled")
+        # A forced check ignores the interval and the switch; while serving it only downloads.
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "latest_candidate",
+                                  return_value={"ref": NEW, "commit": "b" * 40}) as cand:
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "ready")
+        self.assertEqual(cand.call_count, 1)
+        self.assertEqual(self._built_ref(), OLD)
+        self.assertEqual(self._state()["pulled_ref"], NEW)
+        self.assertTrue(self._state().get("manual"))
+        # Power-off hook applies the downloaded image without the controller API.
+        with mock.patch.object(update, "controller_state", side_effect=AssertionError("API")):
+            result = update.tick(self.paths, "e", now=1100, apply_only=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+        self.assertEqual(self._state()["state"], "pending")
+        # Serving the new image verifies it and clears the manual marker.
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-2"}):
+            self.assertEqual(update.tick(self.paths, "e", now=1200)["event"], "verified")
+        self.assertNotIn("manual", self._state())
+        with mock.patch.object(update, "latest_candidate", side_effect=AssertionError("queried")), \
+                mock.patch.object(update, "controller_state", side_effect=AssertionError("API")):
+            self.assertEqual(update.tick(self.paths, "e", now=5000)["event"], "disabled")
+
+    def test_manual_check_up_to_date_clears_marker(self):
+        with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
+            fh.write("ENGINE_AUTO_UPDATE=off\nCADGER_AUTO_UPDATE=off\n")
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "latest_candidate",
+                                  return_value={"ref": OLD, "commit": "a" * 40}):
+            result = update.tick(self.paths, "e", now=1000, force_check=True)
+        self.assertEqual(result["event"], "up_to_date")
+        self.assertNotIn("manual", self._state())
+        with mock.patch.object(update, "controller_state", side_effect=AssertionError("API")):
+            self.assertEqual(update.tick(self.paths, "e", now=2000)["event"], "disabled")
+
     def test_a_new_image_is_not_applied_while_serving_and_waits_for_poweroff(self):
         with mock.patch.object(update, "controller_state",
                                return_value={"phase": "serving", "boot_id": "boot-1"}):
@@ -321,13 +367,13 @@ class UpdateTests(unittest.TestCase):
             fh.write("")          # no switch = disabled
         with mock.patch.object(update, "latest_candidate",
                                side_effect=AssertionError("queried")):
-            result = update.tick(self.paths, "e", now=1000, force_check=True)
+            # Timer ticks never query while the switch is off; only a manual --check does.
+            result = update.tick(self.paths, "e", now=1000)
         self.assertEqual(result["event"], "disabled")
         self.assertEqual(self._built_ref(), OLD)
         with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
             fh.write("ENGINE_AUTO_UPDATE=off\n")
-        self.assertEqual(update.tick(self.paths, "e", now=1000, force_check=True)["event"],
-                         "disabled")
+        self.assertEqual(update.tick(self.paths, "e", now=1000)["event"], "disabled")
 
     def test_a_cadger_version_change_rearms_a_quarantined_digest_once(self):
         with open(update.update_path(self.paths, "e"), "w", encoding="utf-8") as fh:

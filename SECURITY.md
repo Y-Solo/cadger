@@ -193,10 +193,12 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
   from the library, removes plain `.gguf` names inside `data/gguf`, refuses the active
   model (`409 in_use`) and keeps a picture reader shared with another installed offer.
 - **Forced update checks**: `POST /api/v1/updates/check` starts only the two root
-  `cadger-engine-update.service` / `cadger-update.service` oneshot units, which are on
-  the exact polkit allowlist; the controller never runs root commands itself. A ready
-  update still installs only at a safe moment (engine not serving / power-off), with the
-  same verification and rollback as the automatic path.
+  `cadger-engine-update-check.service` / `cadger-update-check.service` oneshot units,
+  which are on the exact polkit allowlist; the controller never runs root commands
+  itself. They run the same admin command with `--check`, ignore the hourly interval
+  and the auto-update switch for that one request, and mark the downloaded update as
+  manually requested so it installs at the next safe moment (engine not serving /
+  power-off) with the same verification and rollback as the automatic path.
 - **Configuration profiles**: `cadger-admin config export/import` is root-only
   and validates the whole profile before snapshotting every touched file
   (restored on failure). The token is excluded unless `--with-token` (file mode

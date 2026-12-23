@@ -493,6 +493,8 @@ def write_controller_unit(paths, assets, python_bin):
     util.write_atomic(paths.update_now_unit,
                       provision.update_service_text(assets, paths, at_poweroff=True), mode=0o644)
     util.write_atomic(paths.update_timer, provision.update_timer_text(assets), mode=0o644)
+    util.write_atomic(paths.update_check_unit, provision.update_check_service_text(assets, paths),
+                      mode=0o644)
     util.write_atomic(paths.selftest_unit, provision.selftest_service_text(assets, paths),
                       mode=0o644)
     util.write_atomic(paths.self_update_unit,
@@ -502,15 +504,19 @@ def write_controller_unit(paths, assets, python_bin):
                       mode=0o644)
     util.write_atomic(paths.self_update_timer, provision.self_update_timer_text(assets),
                       mode=0o644)
+    util.write_atomic(paths.self_update_check_unit,
+                      provision.self_update_check_service_text(assets, paths), mode=0o644)
     util.write_atomic(paths.self_update_rollback_unit,
                       provision.self_update_rollback_text(assets, paths), mode=0o644)
     util.ok(paths.update_unit)
     util.ok(paths.update_now_unit)
     util.ok(paths.update_timer)
+    util.ok(paths.update_check_unit)
     util.ok(paths.selftest_unit)
     util.ok(paths.self_update_unit)
     util.ok(paths.self_update_now_unit)
     util.ok(paths.self_update_timer)
+    util.ok(paths.self_update_check_unit)
     util.ok(paths.self_update_rollback_unit)
 
 

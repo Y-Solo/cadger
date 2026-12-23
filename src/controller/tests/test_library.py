@@ -231,14 +231,14 @@ class UpdatesCheckApiTests(ServerTestCase):
         st, body, _ = self.h.request("POST", "/api/v1/updates/check", {"target": "all"})
         self.assertEqual(st, 202, body)
         self.assertEqual(body["started"],
-                         ["cadger-engine-update.service", "cadger-update.service"])
+                         ["cadger-engine-update-check.service", "cadger-update-check.service"])
         starts = [unit for verb, unit in self.h.calls() if verb == "start"]
-        self.assertIn("cadger-engine-update.service", starts)
-        self.assertIn("cadger-update.service", starts)
+        self.assertIn("cadger-engine-update-check.service", starts)
+        self.assertIn("cadger-update-check.service", starts)
         self.h.host.calls.clear()
         st, body, _ = self.h.request("POST", "/api/v1/updates/check", {"target": "engine"})
         self.assertEqual(st, 202, body)
-        self.assertEqual(body["started"], ["cadger-engine-update.service"])
+        self.assertEqual(body["started"], ["cadger-engine-update-check.service"])
         st, body, _ = self.h.request("POST", "/api/v1/updates/check", {"target": "nope"})
         self.assertEqual(st, 400)
 
