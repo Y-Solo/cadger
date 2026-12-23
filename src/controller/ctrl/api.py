@@ -17,7 +17,7 @@ import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import engine, update
+from . import engine, library, update
 from . import proxy
 from .models import kv_error, set_key, valid_context, valid_file_name, valid_name, valid_vision
 
@@ -63,6 +63,10 @@ _ROUTES = {
     "/api/v1/models":            {"GET": "_models"},
     "/api/v1/model":             {"POST": "_select_model"},
     "/api/v1/models/fetch":      {"POST": "_fetch_model"},
+    "/api/v1/models/library":    {"GET": "_models_library"},
+    "/api/v1/models/library/download": {"POST": "_library_download"},
+    "/api/v1/models/library/delete": {"POST": "_library_delete"},
+    "/api/v1/updates/check":     {"POST": "_updates_check"},
     "/api/v1/settings":          {"GET": "_settings", "PUT": "_set_settings"},
     "/api/v1/config/export":     {"GET": "_config_export"},
     "/api/v1/config/import":     {"PUT": "_config_import"},
@@ -682,6 +686,113 @@ class Handler(BaseHTTPRequestHandler):
         self.ctx.idle.touch()
         op = self.ctx.controller.start_fetch(url, name, sha256, size)
         self._json(202, {"ok": True, "operation_id": op["id"], "operation": op})
+
+    # --- routes: model library and forced update checks ---------------------
+    def _models_library(self):
+        cfg = self.ctx.config
+        payload = library.library(cfg, self.ctx.engine(), self.ctx.models.read(),
+                                  self.ctx.controller.active_downloads())
+        payload["phase"] = self.ctx.phase()
+        self._json(200, payload)
+
+    def _library_download(self):
+        data = self._body_object()
+        if data is None:
+            return
+        ref = str(data.get("ref", "") or "").strip()
+        if not ref:
+            self._error(400, "bad_request", "ref is required (a reference from GET /models/library)")
+            return
+        vision = bool(data.get("vision", False))
+        cfg = self.ctx.config
+        name = self.ctx.engine()
+        models_cfg = self.ctx.models.read()
+        try:
+            specs, wanted_vision = library.download_specs(cfg, name, ref, vision=vision)
+        except library.LibraryError as exc:
+            self._error(404 if exc.code == "not_found" else 400, exc.code, str(exc))
+            return
+        if not specs:
+            self._error(409, "already_installed",
+                        "all the files of this model are already installed")
+            return
+        if ref in self.ctx.controller.active_downloads():
+            self._error(409, "busy", "this model is already being downloaded")
+            return
+        label = ref
+        for entry in library.library(cfg, name, models_cfg)["models"]:
+            if entry["ref"] == ref:
+                label = entry["name"]
+                break
+        self.ctx.idle.touch()
+        op = self.ctx.controller.start_model_download(ref, label, specs, vision=wanted_vision)
+        if op is None:
+            self._error(409, "busy", "this model is already being downloaded")
+            return
+        log.info("model download started -> %s (%s)", ref, ", ".join(s["name"] for s in specs))
+        self._json(202, {"ok": True, "operation_id": op["id"], "operation": op})
+
+    def _library_delete(self):
+        data = self._body_object()
+        if data is None:
+            return
+        ref = str(data.get("ref", "") or "").strip()
+        if not ref:
+            self._error(400, "bad_request", "ref is required (a reference from GET /models/library)")
+            return
+        delete_vision = bool(data.get("delete_vision", True))
+        if ref in self.ctx.controller.active_downloads():
+            self._error(409, "busy", "this model is being downloaded; wait for it to finish")
+            return
+        try:
+            result = library.delete_model(self.ctx.config, self.ctx.engine(),
+                                          self.ctx.models.read(), ref,
+                                          delete_vision=delete_vision)
+        except library.LibraryError as exc:
+            code = {"in_use": 409, "not_found": 404}.get(exc.code, 400)
+            self._error(code, exc.code, str(exc))
+            return
+        except OSError as exc:
+            self._error(500, "delete_failed", "cannot delete %s: %s" % (ref, exc))
+            return
+        self.ctx.idle.touch()
+        log.info("model deleted -> %s (%s)", ref,
+                 ", ".join(result["deleted"]) or "nothing on disk")
+        self._json(200, {"ok": True, "ref": ref, **result})
+
+    def _updates_check(self):
+        data = self._body_object()
+        if data is None:
+            return
+        target = str(data.get("target", "all") or "all").strip().lower()
+        if target not in ("all", "engine", "cadger"):
+            self._error(400, "bad_request", "target must be one of: all, engine, cadger")
+            return
+        units = []
+        if target in ("all", "engine"):
+            units.append("cadger-engine-update.service")
+        if target in ("all", "cadger"):
+            units.append("cadger-update.service")
+        host = self.ctx.controller.host
+        started, missing, failed = [], [], []
+        for unit in units:
+            if not host.unit_loaded(unit):
+                missing.append(unit)
+            elif host.start_unit(unit):
+                started.append(unit)
+            else:
+                failed.append(unit)
+        if not started:
+            if missing:
+                self._error(503, "not_installed",
+                            "%s is not installed; re-run the cadger installer" % ", ".join(missing))
+            else:
+                self._error(500, "start_failed", "cannot start %s" % ", ".join(failed))
+            return
+        self.ctx.idle.touch()
+        log.info("update check requested -> %s", ", ".join(started))
+        self._json(202, {"ok": True, "started": started, "missing": missing + failed,
+                         "note": "update check started; the update state changes when it finishes"})
 
     # --- routes: settings, restart, wake, host, doctor, operations ----------
     def _settings(self):

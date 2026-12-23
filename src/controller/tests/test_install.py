@@ -78,7 +78,10 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertIn('subject.user !== "cadger"', polkit)
         self.assertIn("cadger-engine-polystrata.service", polkit)
         self.assertIn("cadger-update-now.service", polkit)
-        self.assertNotIn("cadger-update.service\"", polkit)
+        # Forced update checks from the plugin start these two root oneshot units.
+        self.assertIn('"cadger-update.service"', polkit)
+        self.assertIn('"cadger-engine-update.service"', polkit)
+        self.assertNotIn("cadger-other.service", polkit)
         self.assertIn("inhibit-block-sleep", polkit)
         self.assertNotIn("isInGroup", polkit)
         self.assertNotIn("@@", polkit)

@@ -126,8 +126,10 @@ def env_file_text(paths, assets, backend="auto"):
 
 
 FIXED_POLKIT_UNITS = (
+    "cadger-engine-update.service",
     "cadger-engine-update-now.service",
     "cadger-engine-selftest.service",
+    "cadger-update.service",
     "cadger-update-now.service",
 )
 

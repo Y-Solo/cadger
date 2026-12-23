@@ -243,6 +243,87 @@ class Controller:
             result={"name": name, "path": dest, "bytes": result["bytes"],
                     "sha256": result["sha256"], "ref": "file:" + name})
 
+    # --- multi-file model library download (one background operation) -----
+    def active_downloads(self):
+        """References whose library download is still running."""
+        with self._lock:
+            return {op.get("name") for op in self._ops.values()
+                    if op.get("kind") == "model_download" and op.get("state") == "running"
+                    and op.get("name")}
+
+    def start_model_download(self, ref, label, specs, vision=False):
+        """Download every spec of a model offer; None when that ref is already downloading."""
+        specs = list(specs)
+        total = sum(s["size"] or 0 for s in specs) if specs and all(s.get("size") for s in specs) \
+            else None
+        with self._lock:
+            for existing in self._ops.values():
+                if existing.get("kind") == "model_download" \
+                        and existing.get("state") == "running" and existing.get("name") == ref:
+                    return None
+            op = self._new_op("model_download", name=ref, label=label, vision=bool(vision),
+                              files=[s["name"] for s in specs], bytes_done=0,
+                              bytes_total=total, message="downloading %s" % label)
+            self._publish_state()
+        thread = threading.Thread(target=self._run_model_download,
+                                  args=(op["id"], ref, specs, vision, total),
+                                  name="cadger-model-download", daemon=True)
+        thread.start()
+        return copy.deepcopy(op)
+
+    def _run_model_download(self, op_id, ref, specs, vision, total):
+        folder = engine.gguf_dir(self.config)
+        done_base = 0
+        last = {"at": 0.0}
+        try:
+            for spec in specs:
+                name = spec["name"]
+
+                def progress(done, total_now, base=done_base):
+                    now = time.monotonic()
+                    if now - last["at"] < 0.5 and total and done < total and total_now:
+                        return
+                    last["at"] = now
+                    seen = total or ((base + total_now) if total_now else None)
+                    self.update_operation(op_id, bytes_done=base + done, bytes_total=seen)
+
+                self.update_operation(op_id, message="downloading %s" % name)
+                result = download.download(spec["url"], os.path.join(folder, name),
+                                           sha256=spec.get("sha256") or None,
+                                           size=spec.get("size"), progress=progress)
+                done_base += result["bytes"]
+                self.update_operation(op_id, bytes_done=done_base, message="downloaded %s" % name)
+        except Exception as exc:  # noqa: BLE001 - the operation reports the failure
+            log.warning("model download %s failed: %s", ref, exc)
+            self.update_operation(op_id, state="failed", finished_at=_iso_now(),
+                                  message=str(exc))
+            return
+        selected = ""
+        try:
+            if not engine.model_selected(self.ctx.models.read()):
+                if ref.startswith("file:"):
+                    family, model = "file", ref[len("file:"):]
+                elif "/" in ref:
+                    family, model = ref.split("/", 1)
+                else:
+                    family, model = "file", ref
+                self.ctx.models.select(family, model, vision="yes" if vision else "no")
+                self.request_restart()
+                selected = ref
+                self.ctx.idle.touch()
+        except Exception as exc:  # noqa: BLE001 - the files are installed even if this fails
+            log.warning("downloaded model %s could not be auto-selected: %s", ref, exc)
+        log.info("model download %s done (%s, %d bytes)%s", ref,
+                 ", ".join(s["name"] for s in specs), done_base,
+                 " and selected" if selected else "")
+        self.update_operation(
+            op_id, state="done", finished_at=_iso_now(),
+            message=("%s downloaded and verified" % (specs[-1]["name"] if specs else ref))
+            + (" and selected" if selected else ""),
+            bytes_done=done_base, bytes_total=total or done_base,
+            result={"ref": ref, "files": [s["name"] for s in specs], "vision": bool(vision),
+                    "selected": selected})
+
     # --- requests from the API -------------------------------------------
     def request_wake(self):
         """Ask cadger to serve now. (False, code, message) when it cannot."""

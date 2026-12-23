@@ -16,8 +16,12 @@ import sys
 import time
 import urllib.request
 
-from . import download, models, provision, util
+from . import download, library, models, provision, util
 from .engine import validate_descriptor
+
+# Re-exported for callers and tests that imported them from the installer.
+offers = library.offers
+parse_spec = library.parse_spec
 from .layout import PACKAGE_DIR, Paths
 
 #: The release tree this installer runs from: `<tree>/src/controller/ctrl/install.py`
@@ -71,66 +75,11 @@ def human_size(raw):
     return "%.0f MB" % (value / 1e6)
 
 
-def parse_spec(spec):
-    """NAME|BYTES|SHA256|URL -> dict."""
-    parts = (spec or "").split("|")
-    while len(parts) < 4:
-        parts.append("")
-    return {"name": parts[0].strip(), "bytes": parts[1].strip(),
-            "sha": parts[2].strip(), "url": "|".join(parts[3:]).strip()}
-
-
 def url_host(url):
     try:
         return url.split("//", 1)[1].split("/", 1)[0]
     except IndexError:
         return url
-
-
-def offers(desc):
-    """The models an engine offers to download (MODEL_n_* blocks, legacy SUGGEST_*)."""
-    try:
-        count = int((desc.get("MODEL_COUNT") or "0").strip())
-    except ValueError:
-        count = 0
-    if count == 0 and (desc.get("SUGGEST_FILE") or "").strip():
-        count = 1
-    out = []
-    for n in range(1, count + 1):
-        def field(key):
-            value = (desc.get("MODEL_%d_%s" % (n, key)) or "").strip()
-            if not value and n == 1:
-                if key == "NAME":
-                    value = (desc.get("SUGGEST_FILE") or "").strip()
-                elif key == "SIZE":
-                    value = (desc.get("SUGGEST_SIZE") or "").strip()
-                elif key == "WHY":
-                    value = (desc.get("SUGGEST_WHY") or "").strip()
-            return value
-        ref = field("REF")
-        if not ref and n == 1 and (desc.get("SUGGEST_FILE") or "").strip():
-            ref = "file:" + desc["SUGGEST_FILE"].strip()
-        parts = []
-        k = 1
-        while True:
-            raw = (desc.get("MODEL_%d_PART_%d" % (n, k)) or "").strip()
-            if not raw and n == 1 and k == 1 and (desc.get("SUGGEST_FILE") or "").strip():
-                raw = "|".join((desc.get("SUGGEST_FILE", "").strip(),
-                                desc.get("SUGGEST_SIZE", "").strip(),
-                                desc.get("SUGGEST_SHA256", "").strip(),
-                                desc.get("SUGGEST_URL", "").strip()))
-            if not raw:
-                break
-            parts.append(parse_spec(raw))
-            k += 1
-        mmproj = parse_spec((desc.get("MODEL_%d_MMPROJ" % n) or "").strip()) \
-            if (desc.get("MODEL_%d_MMPROJ" % n) or "").strip() else None
-        if not ref and not parts:
-            continue
-        out.append({"index": n, "name": field("NAME") or ref, "size": field("SIZE"),
-                    "why": field("WHY"), "ref": ref or ("file:" + parts[0]["name"]),
-                    "parts": parts, "mmproj": mmproj})
-    return out
 
 
 # --- banner / args -------------------------------------------------------------
@@ -167,16 +116,18 @@ def parse_args(argv):
                         help="auto (default) | none")
     parser.add_argument("--download-model", dest="model_choice", action="store_const",
                         const="yes", default=None,
-                        help="download the engine's first offered model, no question")
+                        help="download the engine's first offered model (default: none - "
+                             "choose models from the Hermes plugin instead)")
     parser.add_argument("--no-download-model", dest="model_choice", action="store_const", const="no",
-                        help="never download a model (default with --yes)")
+                        help="no model download (the default; kept for compatibility)")
     parser.add_argument("--download-vision", dest="vision_choice", action="store_const",
                         const="yes", default=None,
-                        help="download the picture reader of a model that reads images")
+                        help="with --download-model, also download its picture reader")
     parser.add_argument("--no-download-vision", dest="vision_choice", action="store_const", const="no",
-                        help="never download the picture reader")
+                        help="no picture reader download (the default)")
     parser.add_argument("--no-wol", action="store_true", help="do not configure Wake-on-LAN")
-    parser.add_argument("--yes", "-y", action="store_true", help="unattended: never ask a question")
+    parser.add_argument("--yes", "-y", action="store_true",
+                        help="accepted for compatibility; the installer never asks a question")
     parser.add_argument("--dry-run", action="store_true", help="detect everything, change nothing")
     parser.add_argument("--no-restart", action="store_true",
                         help="update the files only; do not restart the controller "
@@ -338,87 +289,27 @@ def setup_wol(net, mgr):
     return ""
 
 
-# --- interactive questions --------------------------------------------------------
+# --- terminal helpers --------------------------------------------------------------
 def tty_available():
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def ask_timeout(args, existing):
+def install_idle_timeout(args, existing):
+    """The idle timeout to write: explicit flag, else the existing value, else default."""
     if args.idle_timeout is not None:
-        util.ok("idle power-off after %ss (from --idle-timeout)" % args.idle_timeout)
         return int(args.idle_timeout)
     default = existing.get("IDLE_TIMEOUT")
     if default is None or not str(default).strip().isdigit():
         default = str(DEFAULT_IDLE_TIMEOUT)
-    if args.yes or not tty_available():
-        util.ok("idle power-off after %ss (unattended; change later: PUT /api/v1/settings)"
-                % default)
-        return int(default)
-    while True:
-        try:
-            answer = input("  After how many seconds of inactivity (nobody logged in) should this "
-                           "PC gaming power itself off? 0 = never [%s]: " % default).strip()
-        except EOFError:
-            answer = ""
-        if not answer:
-            answer = default
-        if answer.isascii() and answer.isdigit():
-            util.ok("idle power-off after %ss" % answer)
-            return int(answer)
-        print("  Please answer with a whole number of seconds (0 = never).")
+    return int(default)
 
 
-def ask_models(args, offered):
-    if not offered:
-        return []
-    if args.model_choice == "yes":
-        return [offered[0]]
-    if args.model_choice == "no" or args.yes or not tty_available():
-        util.step("model: not downloaded (%s)" % (
-            "unattended" if args.yes else ("answered on the command line" if args.model_choice == "no"
-                                           else "no terminal to ask on")))
-        return []
-    print("\n  Models offered by this engine (optional - none is fine: an engine with none "
-          "fetches its own default on first start):")
-    for offer in offered:
-        vision = "  (reads pictures)" if offer["mmproj"] else ""
-        print("    %d) %s - %s - %s%s" % (offer["index"], offer["name"],
-                                          human_size(offer["size"]), offer["why"], vision))
-    while True:
-        try:
-            answer = input("  Download which? none, or numbers (e.g. 1 or 1 2) [none]: ").strip()
-        except EOFError:
-            answer = ""
-        if not answer or answer.lower() in ("none", "no", "n", "0"):
-            return []
-        picked, bad = [], False
-        for token in answer.replace(",", " ").split():
-            if token.isdigit():
-                offer = next((o for o in offered if o["index"] == int(token)), None)
-                if offer and offer not in picked:
-                    picked.append(offer)
-                    continue
-            bad = True
-        if not bad:
-            return picked
-        print("  Please answer none, or numbers from the list.")
-
-
-def ask_vision(args, selected):
-    offer = next((o for o in selected if o.get("mmproj")), None)
-    if offer is None:
-        return None
-    if args.vision_choice == "yes":
-        return offer
-    if args.vision_choice == "no" or args.yes or not tty_available():
-        return None
-    spec = offer["mmproj"]
-    try:
-        answer = input("  Download the picture reader too, so this model can read images? "
-                       "(%s, %s) [y/N]: " % (spec["name"], human_size(spec["bytes"]))).strip().lower()
-    except EOFError:
-        answer = ""
-    return offer if answer in ("y", "yes", "o", "oui") else None
+def install_downloads(args, offered):
+    """What to download at install time. Never asks: only explicit flags download."""
+    selected = [offered[0]] if (args.model_choice == "yes" and offered) else []
+    vision_offer = selected[0] if (selected and args.vision_choice == "yes"
+                                   and selected[0].get("mmproj")) else None
+    return selected, vision_offer
 
 
 # --- filesystem helpers -----------------------------------------------------------
@@ -775,9 +666,16 @@ def main(argv=None):
         util.info("state: %s, token: %s" % (paths.state_dir, paths.token_path))
         return 0
 
-    idle_timeout = ask_timeout(args, existing_settings)
-    selected = ask_models(args, offered)
-    vision_offer = ask_vision(args, selected)
+    idle_timeout = install_idle_timeout(args, existing_settings)
+    selected, vision_offer = install_downloads(args, offered)
+    if selected:
+        util.ok("model: %s will be downloaded (from --download-model)" % selected[0]["name"])
+        if vision_offer is not None:
+            util.ok("vision: %s will be downloaded (from --download-vision)"
+                    % vision_offer["mmproj"]["name"])
+    else:
+        util.info("model: none downloaded at install - open the cadger plugin in Hermes "
+                  "(Models) to download and choose one")
 
     util.step("Service account '%s'" % paths.account)
     account_new, group_new = provision.ensure_account(paths)
@@ -1015,7 +913,8 @@ def closing(paths, token, net, engine):
     sudo cadger-admin token-rotate        new token for the Hermes plugin
     cadger uninstall                      remove cadger (or sudo %s)
 """ % (token, api, wake_mac, (" on %s" % net["iface"]) if net.get("iface") else "",
-       engine, ref or "none yet - cadger model <ref>", paths.state_dir,
+       engine, ref or "none yet - open the Hermes cadger plugin > Models to download one",
+       paths.state_dir,
        GITHUB_PLUGIN_URL, GITHUB_PROVIDER_URL, paths.uninstall_bin))
 
 

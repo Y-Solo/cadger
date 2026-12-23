@@ -212,12 +212,36 @@ service and the (opt-in) update timers, the polkit rule, the CLI and `cadger-adm
 generates the token, optionally downloads a model, starts the controller and runs a first
 diagnostic.
 
-Useful flags: `--engine NAME`, `--engine-ref REF`, `--engine-image REF`,
-`--idle-timeout SECONDS` (`0` = never power off), `--poweroff-backend auto|none`,
-`--download-model` / `--no-download-model`, `--download-vision` /
-`--no-download-vision`, `--no-wol`, `--yes`, `--dry-run`, `--help`.
+**The installer never asks a question.** Defaults: idle power-off after 300 s, no model
+downloaded, automatic updates off, Wake-on-LAN configured. Open the cadger plugin in
+Hermes (Models and Settings) to download/choose/delete models and tune PolyStrata and
+cadger; the installer only prints the token and URLs. Useful flags (all optional):
+`--engine NAME`, `--engine-ref REF`, `--engine-image REF`, `--idle-timeout SECONDS`
+(`0` = never power off), `--poweroff-backend auto|none`, `--download-model` /
+`--download-vision` (unattended pre-download for automation only), `--no-wol`,
+`--yes` (compatibility no-op), `--dry-run`, `--help`.
 `--poweroff-backend none` only disables automatic power-off in the controller; the polkit
 rule stays because engine start/stop and the sleep inhibitor need it.
+
+### Model library and updates from the Hermes plugin
+
+- `GET /api/v1/models/library`: the descriptor's model offers (`MODEL_n_*`, with their
+  parts and picture reader `mmproj`) plus loose `.gguf` files in the store, with state
+  (`missing`, `partial`, `downloading`, `installed`, `active`), sizes and
+  `can_download` / `can_delete`.
+- `POST /api/v1/models/library/download` `{"ref": "file:…", "vision": true}`: background
+  operation (poll `GET /api/v1/operations/{id}`) downloading missing parts and the
+  picture reader, SHA-256 + size verified, resumable. If no model is selected yet, the
+  downloaded model is selected and the engine started automatically.
+- `POST /api/v1/models/library/delete` `{"ref": "file:…", "delete_vision": true}`:
+  removes the model files (never the active model: `409 in_use`), forgets its history
+  entry, and removes its `mmproj` only when no other installed offer uses it. Plain
+  file names inside `data/gguf` only.
+- `POST /api/v1/models/fetch` stays available for a custom URL (model or `mmproj`).
+- `POST /api/v1/updates/check` `{"target": "all"|"engine"|"cadger"}`: starts the root
+  update-check oneshot service(s) now (same ones the opt-in timers run); a ready update
+  installs at the next safe moment (engine not serving / power-off). The auto-update
+  switches stay on `PUT /api/v1/settings`.
 
 **Automatic updates are disabled by default** (`ENGINE_AUTO_UPDATE=off`,
 `CADGER_AUTO_UPDATE=off` in `/var/lib/cadger/settings.conf`). Enable them per

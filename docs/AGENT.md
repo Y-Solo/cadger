@@ -265,6 +265,29 @@ on `latest-cuda13`) and `cadger_auto_update` (cadger releases). **Both automatic
 updates are off by default**; `true` opts in, `false` disables. `proxy_port` is
 fixed at install (`/etc/cadger/cadger.env`), not settable here.
 
+### `GET /api/v1/models/library` · `POST /api/v1/models/library/download` · `POST /api/v1/models/library/delete`
+The model library: `{object: "model_library", engine, phase, active, models: [{ref,
+name, why, size, offered, installed, active, state, parts, vision, downloaded_bytes,
+total_bytes, can_download, can_delete}]}`. `offered` entries come from the descriptor's
+`MODEL_n_*` offers (parts + optional `mmproj` picture reader); loose `.gguf` files in
+the store are listed too (`offered: false`).
+- `download` `{"ref": "file:…", "vision": true|false}` → `202 {operation_id,
+  operation}` (kind `model_download`; poll `/operations/{id}` for `bytes_done`,
+  `bytes_total`, `message`, `state` and `result: {ref, files, vision, selected}`).
+  Downloads missing parts and the reader, verified; when no model was selected the
+  downloaded model is selected automatically (`result.selected`). `409 already_installed`
+  or `busy`, `404 not_found`.
+- `delete` `{"ref": "file:…", "delete_vision": true|false}` → `200 {ok, ref, deleted:
+  [names], kept_vision, errors}`. Refuses the active model (`409 in_use`), downloads in
+  progress (`409 busy`) and unknown/unsafe references; a `mmproj` shared by another
+  installed offer is kept.
+
+### `POST /api/v1/updates/check`
+`{"target": "all"|"engine"|"cadger"}` → `202 {ok, started: [unit…], missing, note}`.
+Starts the root `cadger-engine-update.service` and/or `cadger-update.service` oneshot
+(polkit allowlist); the update state (`engine_update` / `cadger_update`) changes when
+the check finishes. `503 not_installed` when the units are absent.
+
 ### `GET /api/v1/config/export` · `PUT /api/v1/config/import`
 Portable PC configuration profile (`cadger.pc-config`, version 1): `engine`,
 `settings {idle_timeout, engine, engine_auto_update, cadger_auto_update}`,

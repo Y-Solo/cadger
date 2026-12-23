@@ -188,6 +188,15 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
 - **Installer bootstrap**: `install.sh` verifies a remote release against the
   release `SHA256SUMS` and extracts only regular files/directories inside a
   temporary directory before running the installer.
+- **Model library**: downloads come from the engine descriptor's own offers (or an
+  explicit http(s) URL) and are SHA-256/size verified; deletion accepts only references
+  from the library, removes plain `.gguf` names inside `data/gguf`, refuses the active
+  model (`409 in_use`) and keeps a picture reader shared with another installed offer.
+- **Forced update checks**: `POST /api/v1/updates/check` starts only the two root
+  `cadger-engine-update.service` / `cadger-update.service` oneshot units, which are on
+  the exact polkit allowlist; the controller never runs root commands itself. A ready
+  update still installs only at a safe moment (engine not serving / power-off), with the
+  same verification and rollback as the automatic path.
 - **Configuration profiles**: `cadger-admin config export/import` is root-only
   and validates the whole profile before snapshotting every touched file
   (restored on failure). The token is excluded unless `--with-token` (file mode
