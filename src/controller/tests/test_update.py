@@ -30,6 +30,24 @@ class FakeResponse:
         return False
 
 
+class CandidateGuardTests(unittest.TestCase):
+    def test_candidate_from_a_moving_tag_is_allowed(self):
+        desc = {"IMAGE": "ghcr.io/y-solo/cadger-engine-polystrata",
+                "IMAGE_TAG": "latest-{flavor}", "FLAVOR_NVIDIA": "cuda13",
+                "FLAVOR_DEFAULT": "cuda13"}
+        with mock.patch.object(provision, "gpu_flavor_keys", return_value=["FLAVOR_NVIDIA"]):
+            self.assertEqual(provision.resolve_image(desc),
+                             "ghcr.io/y-solo/cadger-engine-polystrata:latest-cuda13")
+            tagged = "ghcr.io/y-solo/cadger-engine-polystrata:latest-cuda13@sha256:" + "b" * 64
+            self.assertTrue(update._candidate_allowed(desc, tagged))
+            # The digest-pinned spelling of the same repository remains accepted.
+            self.assertTrue(update._candidate_allowed(desc, NEW))
+            self.assertFalse(update._candidate_allowed(
+                desc, "ghcr.io/evil/cadger-engine-polystrata:latest-cuda13@sha256:" + "b" * 64))
+            self.assertFalse(update._candidate_allowed(
+                desc, "ghcr.io/y-solo/cadger-engine-polystrata:latest-cuda13@sha256:short"))
+
+
 class RegistryTests(unittest.TestCase):
     def test_digest_of_a_moving_tag_is_resolved_through_ghcr(self):
         seen = []

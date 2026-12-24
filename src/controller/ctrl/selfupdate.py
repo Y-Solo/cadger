@@ -678,10 +678,11 @@ def tick(paths, now=None, force_check=False, apply_only=False):
 
     def finish(result):
         # A manual-only request has nothing left to install: forget the marker so
-        # the timer does not keep checking once auto-updates are off.
+        # the timer does not keep checking once auto-updates are off. Always write:
+        # checked_at / last_error updates matter when auto-updates are on too.
         if manual and not auto and result.get("event") not in ("ready", "applied", "waiting_poweroff"):
             state.pop("manual", None)
-            write_state(paths, state)
+        write_state(paths, state)
         return result
 
     current = installed_version()

@@ -119,13 +119,16 @@ def _candidate_allowed(desc, ref):
     tag_ref = tracked_ref(desc)
     if not tag_ref or not ref:
         return False
-    base = tag_ref.split("@", 1)[0]
+    base = tag_ref.split("@", 1)[0]           # repo:tag when the descriptor follows a moving tag
     repo = base.rsplit(":", 1)[0] if ":" in base.rsplit("/", 1)[-1] else base
-    prefix = repo + "@sha256:"
-    if not ref.startswith(prefix):
-        return False
-    digest = ref[len(prefix):]
-    return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+    # latest_candidate keeps the tag before the digest (repo:tag@sha256:…), while
+    # digest-pinned records use repo@sha256:…; both belong to the same repository.
+    for prefix in (base + "@sha256:", repo + "@sha256:"):
+        if not ref.startswith(prefix):
+            continue
+        digest = ref[len(prefix):]
+        return len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest)
+    return False
 
 
 def _rejected_active(state):
@@ -396,7 +399,7 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         if manual and not auto and result.get("event") not in ("ready", "applied",
                                                                "waiting_poweroff"):
             state.pop("manual", None)
-            write_state(state_path, state, paths)
+        write_state(state_path, state, paths)
         return result
 
     built = util.read_kv(built_path(paths, engine))

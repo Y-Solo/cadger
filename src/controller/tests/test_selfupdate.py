@@ -254,6 +254,29 @@ class SelfUpdateTickTests(unittest.TestCase):
         with mock.patch.object(selfupdate, "controller_state", side_effect=AssertionError("API")):
             self.assertEqual(selfupdate.tick(self.paths, now=3000)["event"], "disabled")
 
+    def test_force_check_with_auto_on_records_checked_at_when_up_to_date(self):
+        self.settings("on")
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.9.0"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.9.0"}), \
+                mock.patch.object(selfupdate, "latest_release",
+                                  return_value={"version": "0.9.0", "tag": "v0.9.0", "assets": {}}):
+            result = selfupdate.tick(self.paths, now=5000, force_check=True)
+        self.assertEqual(result["event"], "up_to_date")
+        state = selfupdate.read_state(self.paths)
+        self.assertTrue(state.get("checked_at"), state)
+        # A failed check also records when it ran and why.
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.9.0"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.9.0"}), \
+                mock.patch.object(selfupdate, "latest_release",
+                                  side_effect=selfupdate.SelfUpdateError("GitHub down")):
+            result = selfupdate.tick(self.paths, now=9000, force_check=True)
+        self.assertEqual(result["event"], "check_failed")
+        state = selfupdate.read_state(self.paths)
+        self.assertTrue(state.get("checked_at"), state)
+        self.assertIn("GitHub down", state.get("last_error", ""))
+
     def test_manual_check_without_update_clears_the_marker(self):
         self.settings("off")
         with mock.patch.object(selfupdate, "installed_version", return_value="0.9.0"), \
