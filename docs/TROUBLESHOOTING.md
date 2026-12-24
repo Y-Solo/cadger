@@ -106,6 +106,9 @@ next boot; `POST /api/v1/restart` is a no-op that says so.
 `last_start`. The reference shape is engine-specific: `family/size` for
 PolyStrata catalogues, `file:<name>.gguf` for a file in the store. For a vision
 model, `VISION=yes` requires the picture reader (`mmproj-*.gguf`) in the store.
+Changing image reading (`VISION`) re-runs the model setup on the next start: the
+engine's recorded config has a vision section that disagrees with models.conf, so
+cadger drops it once and lets setup write the new setting.
 
 ## A benchmark fails
 
