@@ -30,7 +30,12 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertIsNotNone(first["mmproj"])
         self.assertEqual(first["mmproj"]["name"], "mmproj-BF16.gguf")
         self.assertEqual(len(second["parts"]), 1)
-        self.assertIsNone(second["mmproj"])
+        self.assertEqual(second["ref"], "file:Qwen3.6-35B-A3B-UD-IQ4_XS.gguf")
+        self.assertIsNotNone(second["mmproj"])
+        self.assertEqual(second["mmproj"]["name"], "mmproj-F16.gguf")
+        self.assertEqual(second["mmproj"]["bytes"], "899283584")
+        self.assertEqual(len(second["mmproj"]["sha"]), 64)
+        self.assertTrue(second["mmproj"]["url"].startswith("https://"))
 
     def test_offers_legacy_suggest_keys(self):
         desc = {"SUGGEST_FILE": "x.gguf", "SUGGEST_SIZE": "100", "SUGGEST_SHA256": "ab" * 32,

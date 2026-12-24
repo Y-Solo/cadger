@@ -243,6 +243,34 @@ class ControllerLifecycleTests(unittest.TestCase):
         # the sleep inhibitor is released once the engine is gone and the PC powers off
         self.assertFalse(self.h.power.kept[-1])
 
+    def test_a_running_download_holds_the_poweroff_and_restarts_the_idle_delay(self):
+        for kind in ("model_download", "fetch"):
+            with self.subTest(kind=kind):
+                h = Harness()
+                try:
+                    h.write("settings.conf", "IDLE_TIMEOUT=60\nENGINE=polystrata\n")
+                    h.set_ready(True)
+                    h.tick()
+                    h.tick()
+                    self.assertEqual(h.phase, "serving")
+                    controller = h.ctx.controller
+                    op = controller._new_op(kind, name="file:new.gguf")
+                    h.ctx.idle._last = time.monotonic() - 1000
+                    h.tick()               # idle delay elapsed, but the download is running
+                    self.assertEqual(h.phase, "serving")
+                    self.assertEqual(h.power.performs, 0)
+                    self.assertLess(h.ctx.idle.idle_seconds(), 5)
+                    controller.update_operation(op["id"], state="done")
+                    h.tick()               # the delay restarts from the end of the download
+                    self.assertEqual(h.phase, "serving")
+                    self.assertEqual(h.power.performs, 0)
+                    h.ctx.idle._last = time.monotonic() - 1000
+                    h.tick()               # nothing running anymore: power-off proceeds
+                    self.assertEqual(h.phase, "powering_off")
+                    self.assertEqual(h.power.performs, 1)
+                finally:
+                    h.close()
+
     def test_no_model_waits_in_idle_and_powers_off_when_idle(self):
         self.h.write("models.conf", "# nothing selected\n")
         self.h.write("settings.conf", "IDLE_TIMEOUT=1\nENGINE=polystrata\n")

@@ -84,6 +84,7 @@ class Controller:
         self._last_human = None
         self._said_busy = False
         self._said_update_wait = False
+        self._said_download_wait = False
         self._said_no_model = False
         self._said_no_unit = None
         self._ops = {}
@@ -250,6 +251,12 @@ class Controller:
             return {op.get("name") for op in self._ops.values()
                     if op.get("kind") == "model_download" and op.get("state") == "running"
                     and op.get("name")}
+
+    def downloads_running(self):
+        """True while a background model download (library offer or custom fetch) runs."""
+        with self._lock:
+            return any(op.get("kind") in ("model_download", "fetch")
+                       and op.get("state") == "running" for op in self._ops.values())
 
     def start_model_download(self, ref, label, specs, vision=False):
         """Download every spec of a model offer; None when that ref is already downloading."""
@@ -737,6 +744,17 @@ class Controller:
         limit = self.ctx.idle_limit()
         if limit <= 0:
             return False
+        if self.downloads_running():
+            # A running download is activity, even though its progress is only polled
+            # through GET routes (which do not touch the idle clock): hold the power-off
+            # until it ends, then start the idle delay again so the person has the full
+            # window to use what was just downloaded.
+            self.ctx.idle.touch()
+            if not self._said_download_wait:
+                log.info("power-off held: a download is still running")
+                self._said_download_wait = True
+            return False
+        self._said_download_wait = False
         idle = self.ctx.idle.idle_seconds()
         if idle <= limit:
             return False

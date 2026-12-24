@@ -276,7 +276,8 @@ the store are listed too (`offered: false`).
   `bytes_total`, `message`, `state` and `result: {ref, files, vision, selected}`).
   Downloads missing parts and the reader, verified; when no model was selected the
   downloaded model is selected automatically (`result.selected`). `409 already_installed`
-  or `busy`, `404 not_found`.
+  or `busy`, `404 not_found`. A running `model_download` or `fetch` operation holds the
+  idle power-off and restarts the idle countdown when it ends.
 - `delete` `{"ref": "file:…", "delete_vision": true|false}` → `200 {ok, ref, deleted:
   [names], kept_vision, errors}`. Refuses the active model (`409 in_use`), downloads in
   progress (`409 busy`) and unknown/unsafe references; a `mmproj` shared by another

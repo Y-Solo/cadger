@@ -244,7 +244,9 @@ rule stays because engine start/stop and the sleep inhibitor need it.
 - `POST /api/v1/models/library/download` `{"ref": "file:…", "vision": true}`: background
   operation (poll `GET /api/v1/operations/{id}`) downloading missing parts and the
   picture reader, SHA-256 + size verified, resumable. If no model is selected yet, the
-  downloaded model is selected and the engine started automatically.
+  downloaded model is selected and the engine started automatically. While a model
+  download or custom fetch runs, the idle power-off is held and the idle countdown
+  restarts when it ends (a long download is never cut by the auto power-off).
 - `POST /api/v1/models/library/delete` `{"ref": "file:…", "delete_vision": true}`:
   removes the model files (never the active model: `409 in_use`), forgets its history
   entry, and removes its `mmproj` only when no other installed offer uses it. Plain
