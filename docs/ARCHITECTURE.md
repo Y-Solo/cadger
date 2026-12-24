@@ -226,9 +226,9 @@ Routes and payloads are documented in [AGENT.md](AGENT.md). Design rules:
 | `/etc/cadger/api-token` | root:cadger 0640 | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | root 0644 | controller unit (enabled) |
 | `/etc/systemd/system/cadger-engine-update.{service,timer}` | root 0644 | opt-in engine update pass (timer enabled, disabled by settings) |
-| `/etc/systemd/system/cadger-engine-update-now.service` | root 0644 | pre-poweroff update hook (oneshot, controller-started) |
+| `/etc/systemd/system/cadger-engine-update-now.service`, `cadger-engine-update-check.service` | root 0644 | pre-poweroff update hook / on-demand "update now" (`--check --apply-now`, oneshot, controller-started) |
 | `/etc/systemd/system/cadger-engine-selftest.service` | root 0644 | rollback self-test (oneshot, on demand via API/CLI) |
-| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service`, `cadger-update-rollback.service` | root 0644 | opt-in cadger self-update pass, timer, pre-poweroff hook, OnFailure rollback |
+| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service`, `cadger-update-check.service`, `cadger-update-rollback.service` | root 0644 | opt-in cadger self-update pass, timer, pre-poweroff hook, on-demand "update now", OnFailure rollback |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | root 0644 | engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | root 0644 | the one privilege grant |
 | `/usr/local/lib/cadger/` | root 0644/0755 | Python package `ctrl/` + assets |

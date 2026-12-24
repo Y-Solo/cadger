@@ -76,21 +76,19 @@ cold boot takes minutes before the first token.
 curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/install.sh | sudo bash
 ```
 
-This downloads the latest release, installs cadger and asks two questions (idle timeout,
-which model to download now). It prints three things — keep them:
+This downloads the latest release and installs cadger **without asking any question**.
+It prints three things — keep them:
 
 - the **API token** (the LAN password; also the OpenAI API key),
 - the **API URL** (`http://<PC-IP>:8081`),
 - the **Wake-on-LAN MAC** of the wired NIC.
 
-Reboot once (or power off, then wake the PC by Wake-on-LAN): cadger is armed on the next
-cold boot. While you are logged in right after the install, it is retired — that is expected.
-
-Fully unattended install:
-
-```bash
-curl -fsSL https://github.com/Y-Solo/cadger/releases/latest/download/install.sh | sudo bash -s -- --yes --download-model
-```
+Defaults: auto power-off after 5 minutes, **no model downloaded yet**, automatic updates
+off. Nothing else to choose on the PC: models and settings are managed from the Hermes
+plugin. Reboot once (or power off, then wake the PC by Wake-on-LAN): cadger is armed on
+the next cold boot. While you are logged in right after the install, it is retired — that
+is expected. (Automation can still pre-download a model with
+`curl … | sudo bash -s -- --download-model`.)
 
 ### 2. On the NAS — in Hermes Agent
 
@@ -102,10 +100,23 @@ Hermes Desktop/Webapp: **Plugins → Install from URL**, paste each URL:
 | **cadger** — tools + live pane | `https://github.com/Y-Solo/cadger-hermes/tree/main/plugin` |
 | **cadger-provider** — model picker | `https://github.com/Y-Solo/cadger-hermes/tree/main/provider` |
 
-In **Settings → Plugins → cadger**, set the PC gaming **URL**, the **token** and the
-**Wake MAC**. For the provider plugin, paste the same token in Hermes' standard
-**Accounts / Auth** screen for the `cadger` provider (and set its **URL** too). Alternatively
-export `CADGER_URL` and `CADGER_TOKEN` in Hermes' environment.
+Then, in the profile you want to use (e.g. Comptabilité):
+
+1. On the plugin's page, enable **Runs in the app → cadger** (the pane/page switch is
+   off by default in Hermes) — the **cadger** entry then appears in the sidebar.
+2. In **Settings → Plugins → cadger**, set the PC gaming **URL**, the **token** and the
+   **Wake MAC**. For the provider plugin, paste the same token in Hermes' standard
+   **Accounts / Auth** screen for the `cadger` provider and set its **URL** too.
+3. Open **cadger** in the sidebar → **Modèles**: click **Télécharger** on the model you
+   want (tick **Inclure la lecture d’images** if it can read pictures). With no model
+   selected yet it becomes active automatically; otherwise click **Utiliser** when the
+   download is finished.
+4. Open **Réglages → Taille du contexte** and choose **64k** (Hermes requires at least
+   64 000 tokens; the engine's default is 32k, and the pane shows a warning until it is
+   raised). Everything else (extinction auto, MAJ auto, lecture d’images, cache KV, MTP,
+   VRAM…) has a sensible default and can be changed there later.
+
+The token and URL can also come from `CADGER_URL` / `CADGER_TOKEN` in Hermes' environment.
 
 ### 3. Schedule a task in Hermes
 
@@ -119,8 +130,9 @@ or the model picker, runs the task, and the PC powers off on its own.
   with explicit `503 {phase, retry_after, retryable}` when the engine is not serving.
 - **Hermes tools**: `cadger_status`, `cadger_wake`, `cadger_models`, `cadger_model`,
   `cadger_bench`, `cadger_logs`, `cadger_doctor`, `cadger_restart` — all async, non-blocking.
-- **A desktop pane** showing the live phase over SSE, with Wake, Restart, model selection,
-  benchmark buttons and logs.
+- **A desktop pane / page** in Hermes: simple by default (plain-language status, Wake
+  button, **Modèles** and **Réglages**), expert on demand (models, engine logs/restart,
+  benchmark, update states, manual **Mettre à jour maintenant**).
 - **Model picker** through the `cadger` model provider (live list while the PC serves,
   static fallback when it is off).
 - **Benchmark / auto-configuration** driven by the engine descriptor: `cadger bench quick`
@@ -296,8 +308,8 @@ invalid values are refused with a reason.
 | `/etc/cadger/cadger.env` | fixed controller plumbing (port, state dir, poweroff backend) |
 | `/etc/cadger/api-token` | Bearer token / OpenAI API key |
 | `/etc/systemd/system/cadger-controller.service` | the controller unit (enabled) |
-| `/etc/systemd/system/cadger-engine-update.{service,timer}`, `cadger-engine-update-now.service` | opt-in engine image update pass, timer, and pre-poweroff hook |
-| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service`, `cadger-update-rollback.service` | opt-in cadger self-update pass, timer, pre-poweroff hook and OnFailure rollback |
+| `/etc/systemd/system/cadger-engine-update.{service,timer}`, `cadger-engine-update-now.service`, `cadger-engine-update-check.service` | opt-in engine image update pass, timer, pre-poweroff hook, and on-demand "Mettre à jour maintenant" (check + immediate apply) |
+| `/etc/systemd/system/cadger-update.{service,timer}`, `cadger-update-now.service`, `cadger-update-check.service`, `cadger-update-rollback.service` | opt-in cadger self-update pass, timer, pre-poweroff hook, on-demand "Mettre à jour maintenant", and OnFailure rollback |
 | `/etc/containers/systemd/cadger-engine-<name>.container` | the engine quadlet (never enabled) |
 | `/etc/polkit-1/rules.d/50-cadger.rules` | the one privilege grant |
 | `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin`, `/usr/local/libexec/cadger-recovery` | Python package, CLI, root-only helper, standalone self-update recovery |
