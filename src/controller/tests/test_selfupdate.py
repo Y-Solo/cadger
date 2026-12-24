@@ -277,6 +277,51 @@ class SelfUpdateTickTests(unittest.TestCase):
         self.assertTrue(state.get("checked_at"), state)
         self.assertIn("GitHub down", state.get("last_error", ""))
 
+    def test_apply_now_downloads_and_installs_while_serving_then_verifies(self):
+        tree = os.path.join(self.paths.self_update_dir, "0.9.0", "extract", "cadger")
+        os.makedirs(tree, exist_ok=True)
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.8.2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.8.2"}), \
+                mock.patch.object(selfupdate, "latest_release",
+                                  return_value={"version": "0.9.0", "tag": "v0.9.0", "assets": {}}), \
+                mock.patch.object(selfupdate, "download_release", return_value=tree), \
+                mock.patch.object(selfupdate, "backup_installation"), \
+                mock.patch.object(selfupdate, "_run_installer",
+                                  return_value=mock.Mock(returncode=0, stdout="", stderr="")) as inst, \
+                mock.patch.object(os.path, "isdir", return_value=True):
+            result = selfupdate.tick(self.paths, now=1000, force_check=True, apply_now=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertFalse(result["deferred"])
+        self.assertEqual(inst.call_args.args[1], False)   # no --no-restart: restarts now
+        state = selfupdate.read_state(self.paths)
+        self.assertEqual(state["state"], "pending")
+        self.assertEqual(state["attempt_version"], "0.9.0")
+        self.assertNotIn("apply_now", state)
+        with mock.patch.object(selfupdate, "controller_state",
+                               return_value={"phase": "serving", "version": "0.9.0"}):
+            self.assertEqual(selfupdate.tick(self.paths, now=2000)["event"], "verified")
+
+    def test_apply_now_waits_out_a_benchmark_and_installs_on_the_next_pass(self):
+        selfupdate.write_state(self.paths, {"downloaded_version": "0.9.0", "tree": "/tmp/tree"})
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.8.2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "benchmarking", "version": "0.8.2"}):
+            result = selfupdate.tick(self.paths, now=1000, apply_now=True)
+        self.assertEqual(result["event"], "ready")
+        self.assertTrue(selfupdate.read_state(self.paths).get("apply_now"))
+        with mock.patch.object(selfupdate, "installed_version", return_value="0.8.2"), \
+                mock.patch.object(selfupdate, "controller_state",
+                                  return_value={"phase": "serving", "version": "0.8.2"}), \
+                mock.patch.object(selfupdate, "backup_installation"), \
+                mock.patch.object(selfupdate, "_run_installer",
+                                  return_value=mock.Mock(returncode=0, stdout="", stderr="")) as inst, \
+                mock.patch.object(os.path, "isdir", return_value=True):
+            result = selfupdate.tick(self.paths, now=2000)
+        self.assertEqual(result["event"], "applied")
+        self.assertFalse(result["deferred"])
+        self.assertEqual(inst.call_args.args[1], False)
+
     def test_manual_check_without_update_clears_the_marker(self):
         self.settings("off")
         with mock.patch.object(selfupdate, "installed_version", return_value="0.9.0"), \

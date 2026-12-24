@@ -23,8 +23,10 @@ State lives in `<state>/engines/<engine>.update` (JSON) and is exposed by the
 API/doctor so a rollback is visible instead of silent.
 """
 import json
+import logging
 import os
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
@@ -32,6 +34,8 @@ from . import provision, registry, util
 from .layout import INSTALLED_ASSETS, installed_version
 from .selfupdate import version_lt
 from .settings import auto_enabled
+
+log = logging.getLogger("ctrl.update")
 
 CHECK_INTERVAL = 3600.0
 # Failure is judged from real signals (supervisor `last_start=died`, the
@@ -218,6 +222,7 @@ def _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot):
         "verified_at": "", "failed_at": "", "failed_ref": "", "reason": "",
         "rejected_ref": "", "last_error": "",
     })
+    state.pop("apply_now", None)
     write_state(state_path, state, paths)
 
 
@@ -258,6 +263,8 @@ def rollback(paths, engine, state, state_path, now, reason):
         "available_ref": "", "pulled_ref": "",
     })
     state.pop("manual", None)
+    state.pop("available_base", None)
+    state.pop("apply_now", None)
     write_state(state_path, state, paths)
     return state
 
@@ -279,6 +286,8 @@ def _verify_pending(paths, engine, state, state_path, now, phase, boot):
         state.update({"state": "verified", "verified_at": _now_iso(now),
                       "available_ref": "", "pulled_ref": ""})
         state.pop("manual", None)
+        state.pop("available_base", None)
+        state.pop("apply_now", None)
         write_state(state_path, state, paths)
         return {"event": "verified"}
     if phase == "draining":
@@ -325,8 +334,50 @@ def _verify_pending(paths, engine, state, state_path, now, phase, boot):
     return {"event": "waiting", "phase": phase}
 
 
+def controller_restart(paths, timeout=10.0):
+    """Ask the controller (loopback, trusted) to restart its engine after apply-now."""
+    url = "http://127.0.0.1:%d/api/v1/restart" % paths.proxy_port
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        log.warning("cannot ask the controller to restart the engine: %s", exc)
+        return False
+
+
+def _await_engine_restart(paths, state, state_path, now, timeout=45.0):
+    """Wait until the controller has left `serving` for the restart we requested.
+
+    Marking `seen_starting` lets the normal verification accept the next serving
+    phase even when the whole restart fits between two timer passes.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        ctl = controller_state(paths) or {}
+        phase = str(ctl.get("phase") or "")
+        if phase in ("draining", "starting", "booting", "idle", "benchmarking"):
+            state["seen_starting"] = True
+            state["starting_at"] = _now_iso(now)
+            write_state(state_path, state, paths)
+            return True
+        if not phase:
+            return False
+        time.sleep(1.0)
+    return False
+
+
+def _apply_and_restart(desc, paths, engine, ref, commit, state, state_path, now, boot):
+    """apply-now while the engine serves: write the new image, then restart it."""
+    _apply_now(desc, paths, engine, ref, commit, state, state_path, now, boot)
+    if controller_restart(paths):
+        _await_engine_restart(paths, state, state_path, now)
+    return {"event": "applied", "ref": ref}
+
+
 def _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
-                       ref, commit):
+                       ref, commit, apply_now=False):
     try:
         pull(ref)
     except UpdateError as exc:
@@ -348,24 +399,29 @@ def _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
     fresh = controller_state(paths) or {}
     fresh_phase = str(fresh.get("phase") or "")
     fresh_boot = str(fresh.get("boot_id") or "")
-    if fresh_phase in APPLY_PHASES:
-        try:
+    try:
+        if fresh_phase in APPLY_PHASES:
             _apply_now(desc, paths, engine, ref, commit, state, state_path, now, fresh_boot)
-        except UpdateError as exc:
-            state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": ""})
-            write_state(state_path, state, paths)
-            return {"event": "apply_failed", "error": str(exc)}
-        return {"event": "applied", "ref": ref}
+            return {"event": "applied", "ref": ref}
+        if apply_now and fresh_phase in ("serving", "idle", "booting"):
+            return _apply_and_restart(desc, paths, engine, ref, commit, state, state_path,
+                                      now, fresh_boot)
+    except UpdateError as exc:
+        state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": ""})
+        write_state(state_path, state, paths)
+        return {"event": "apply_failed", "error": str(exc)}
     return {"event": "ready", "ref": ref}
 
 
-def tick(paths, engine, now=None, force_check=False, apply_only=False):
+def tick(paths, engine, now=None, force_check=False, apply_only=False, apply_now=False):
     """One automatic update pass (run by the timer and before power-off).
 
     `apply_only` (controller's pre-poweroff trigger) never queries the registry
     and never pulls: it only activates an update already downloaded and verified.
     Automatic engine updates are opt-in (`ENGINE_AUTO_UPDATE=on` in settings.conf);
     a pending update is still verified/rolled back even if the switch was turned off.
+    `force_check` is a manual check (works regardless of the switch/interval) and
+    `apply_now` installs the update immediately, restarting a serving engine.
     """
     now = time.time() if now is None else float(now)
     desc = util.read_kv(os.path.join(paths.engines_dir, "%s.conf" % engine))
@@ -373,6 +429,7 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         return {"event": "untracked"}
     state_path = update_path(paths, engine)
     state = read_state(state_path)
+    apply_now = bool(apply_now or state.get("apply_now"))
     auto = auto_enabled(os.path.join(paths.state_dir, "settings.conf"),
                         "ENGINE_AUTO_UPDATE")
     manual = bool(state.get("manual")) or (force_check and not auto)
@@ -394,11 +451,18 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         # this update was asked for so the power-off hook still applies it.
         state["manual"] = True
         write_state(state_path, state, paths)
+    if apply_now and not state.get("apply_now"):
+        # Persist the "install immediately" request so the next timer pass can
+        # finish it if this one stops at a transient phase (benchmarking).
+        state["apply_now"] = True
+        write_state(state_path, state, paths)
 
     def finish(result):
-        if manual and not auto and result.get("event") not in ("ready", "applied",
-                                                               "waiting_poweroff"):
+        event = result.get("event")
+        if manual and not auto and event not in ("ready", "applied", "waiting_poweroff"):
             state.pop("manual", None)
+        if event not in ("ready", "applied", "waiting_poweroff"):
+            state.pop("apply_now", None)
         write_state(state_path, state, paths)
         return result
 
@@ -407,6 +471,13 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
     rejected = _rejected_active(state)
     candidate = state.get("available_ref", "")
     if candidate == rejected or (candidate and not _candidate_allowed(desc, candidate)):
+        candidate = ""
+    if candidate and state.get("available_base", "") != current:
+        # Discovered against another installed image: stale (never a downgrade).
+        candidate = ""
+    if force_check:
+        # A manual check always asks the registry: cached state may predate the
+        # image the installer just built.
         candidate = ""
     if candidate and candidate != current:
         commit = state.get("available_commit", "")
@@ -423,10 +494,23 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
                     write_state(state_path, state, paths)
                     return finish({"event": "apply_failed", "error": str(exc)})
                 return {"event": "applied", "ref": candidate}
+            if apply_now and phase in ("serving", "idle", "booting"):
+                try:
+                    return _apply_and_restart(desc, paths, engine, candidate, commit, state,
+                                              state_path, now, boot)
+                except UpdateError as exc:
+                    state.update({"last_error": str(exc), "available_ref": "", "pulled_ref": "",
+                                  "checked_at": _now_iso(now)})
+                    write_state(state_path, state, paths)
+                    return finish({"event": "apply_failed", "error": str(exc)})
         elif not apply_only:
             return finish(_pull_verify_apply(desc, paths, engine, state, state_path, now, phase,
-                                            boot, candidate, commit))
+                                            boot, candidate, commit, apply_now=apply_now))
     if apply_only:
+        if state.get("manual") and not auto:
+            state.pop("manual", None)
+            state.update({"available_ref": "", "pulled_ref": "", "available_base": ""})
+            write_state(state_path, state, paths)
         return {"event": "nothing_pending"}
 
     if not force_check and now - _parse_iso(state.get("checked_at", "")) < CHECK_INTERVAL:
@@ -446,12 +530,16 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         write_state(state_path, state, paths)
         return finish({"event": "check_failed", "error": state["last_error"]})
     state.update({"checked_at": _now_iso(now), "available_ref": ref,
-                  "available_commit": commit, "available_min_cadger": min_cadger})
+                  "available_commit": commit, "available_min_cadger": min_cadger,
+                  "available_base": current})
     if state.get("rejected_ref") and rejected != state.get("rejected_ref"):
         # cadger changed since the reject: allow one retry of the same digest
         state.update({"rejected_ref": "", "rejected_version": ""})
     if ref == current or ref == rejected:
         state["last_error"] = ""
+        if ref == current:
+            state.update({"available_ref": "", "available_commit": "",
+                          "available_min_cadger": "", "available_base": "", "pulled_ref": ""})
         write_state(state_path, state, paths)
         return finish({"event": "up_to_date" if ref == current else "quarantined", "ref": ref})
     if min_cadger and version_lt(installed_version(), min_cadger):
@@ -459,7 +547,7 @@ def tick(paths, engine, now=None, force_check=False, apply_only=False):
         return finish({"event": "waiting_cadger", "version": min_cadger})
     write_state(state_path, state, paths)
     return finish(_pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
-                                     ref, commit))
+                                     ref, commit, apply_now=apply_now))
 
 
 def public_status(engines_dir, engine):

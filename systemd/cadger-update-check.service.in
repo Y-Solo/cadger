@@ -2,8 +2,8 @@
 #
 # Started on demand by the controller (POST /api/v1/updates/check). `--check`
 # ignores the hourly interval and works even when automatic cadger updates are
-# off; a downloaded release is installed at the next safe moment (engine not
-# serving / power-off) and verified like any other self-update.
+# off; `--apply-now` installs a found release immediately (the controller and
+# its engine restart, ~30 s) and verifies/rolls it back like any self-update.
 # =============================================================================
 [Unit]
 Description=cadger self-update check (manual)
@@ -14,6 +14,6 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=@@ENV_FILE@@
 ExecStartPre=/usr/local/libexec/cadger-recovery --verify-pending
-ExecStart=/usr/local/libexec/cadger-admin self-update --check
+ExecStart=/usr/local/libexec/cadger-admin self-update --check --apply-now
 Nice=19
 TimeoutStartSec=900

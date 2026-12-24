@@ -489,7 +489,8 @@ def _active_engine(paths):
     return (settings.get("ENGINE") or "polystrata").strip()
 
 
-def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False, drill=False):
+def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False, drill=False,
+                      apply_now=False):
     name = _active_engine(paths)
     if drill:
         try:
@@ -510,7 +511,8 @@ def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False,
         update.rollback(paths, name, state, state_path, time.time(), "manual rollback")
         ok("engine %s: previous image restored" % name)
         return 0
-    result = update.tick(paths, name, force_check=check, apply_only=at_poweroff)
+    result = update.tick(paths, name, force_check=check, apply_only=at_poweroff,
+                         apply_now=apply_now)
     event = result.get("event", "")
     if event in ("applied",):
         ok("engine %s: update applied (%s); it will be verified on next start"
@@ -537,13 +539,15 @@ def cmd_engine_update(paths, check=False, at_poweroff=False, rollback_now=False,
 
 
 # --- cadger self-update ---------------------------------------------------------
-def cmd_self_update(paths, check=False, at_poweroff=False, rollback_pending=False):
+def cmd_self_update(paths, check=False, at_poweroff=False, rollback_pending=False,
+                    apply_now=False):
     if rollback_pending:
         result = selfupdate.rollback_pending(paths)
         if result.get("event") == "rolled_back":
             fail("cadger: self-update ROLLED BACK automatically: %s" % result.get("reason", ""))
         return 0
-    result = selfupdate.tick(paths, force_check=check, apply_only=at_poweroff)
+    result = selfupdate.tick(paths, force_check=check, apply_only=at_poweroff,
+                             apply_now=apply_now)
     event = result.get("event", "")
     if event == "applied":
         ok("cadger %s: update installed%s" % (
@@ -773,6 +777,8 @@ def build_parser():
                        help="restore the previous engine image now")
     p_upd.add_argument("--drill", action="store_true",
                        help="run the automatic-rollback self-test on the serving engine")
+    p_upd.add_argument("--apply-now", action="store_true",
+                       help="with --check: install a found update immediately (restarts a serving engine)")
     p_add = eng_sub.add_parser("add", help="build/pull the engine image and write its quadlet")
     p_add.add_argument("name")
     p_add.add_argument("--ref", default="", help="source ref for a source-only engine")
@@ -785,6 +791,8 @@ def build_parser():
                         help="install an already downloaded release (controller hook)")
     p_self.add_argument("--rollback-pending", action="store_true",
                         help="roll back a pending self-update if the controller failed (OnFailure hook)")
+    p_self.add_argument("--apply-now", action="store_true",
+                        help="with --check: install a found release immediately (restarts the controller)")
     p_cfg = sub.add_parser("config", help="export/import a portable cadger configuration profile")
     cfg_sub = p_cfg.add_subparsers(dest="config_cmd")
     p_cexp = cfg_sub.add_parser("export", help="export the PC configuration as a JSON profile")
@@ -837,12 +845,13 @@ def main(argv=None):
             return cmd_engine_list(paths)
         if args.engine_cmd == "update":
             return cmd_engine_update(paths, check=args.check, at_poweroff=args.at_poweroff,
-                                     rollback_now=args.rollback, drill=args.drill)
+                                     rollback_now=args.rollback, drill=args.drill,
+                                     apply_now=args.apply_now)
         parser.parse_args(["engine", "--help"])
         return 2
     if args.cmd == "self-update":
         return cmd_self_update(paths, check=args.check, at_poweroff=args.at_poweroff,
-                               rollback_pending=args.rollback_pending)
+                               rollback_pending=args.rollback_pending, apply_now=args.apply_now)
     if args.cmd == "config":
         if args.config_cmd == "export":
             return cmd_config_export(paths, out=args.file, with_token=args.with_token,

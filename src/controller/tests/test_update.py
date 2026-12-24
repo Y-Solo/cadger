@@ -212,6 +212,65 @@ class UpdateTests(unittest.TestCase):
                 mock.patch.object(update, "controller_state", side_effect=AssertionError("API")):
             self.assertEqual(update.tick(self.paths, "e", now=5000)["event"], "disabled")
 
+    def test_apply_now_installs_immediately_while_serving_and_restarts_engine(self):
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "controller_restart", return_value=True) as restart, \
+                mock.patch.object(update, "_await_engine_restart") as await_restart:
+            result = update.tick(self.paths, "e", now=1000, force_check=True, apply_now=True)
+        self.assertEqual(result["event"], "applied")
+        self.assertEqual(self._built_ref(), NEW)
+        restart.assert_called_once()
+        await_restart.assert_called_once()
+        state = self._state()
+        self.assertEqual(state["state"], "pending")
+        self.assertEqual(state["attempt_ref"], NEW)
+        self.assertNotIn("apply_now", state)
+
+    def test_await_engine_restart_marks_seen_starting_when_controller_leaves_serving(self):
+        state = {"state": "pending"}
+        state_path = update.update_path(self.paths, "e")
+        phases = iter([{"phase": "serving"}, {"phase": "draining"}, {"phase": "starting"},
+                       {"phase": "serving"}])
+        with mock.patch.object(update, "controller_state", side_effect=lambda paths: next(phases)), \
+                mock.patch.object(update.time, "sleep"):
+            ok = update._await_engine_restart(self.paths, state, state_path, 1000, timeout=10)
+        self.assertTrue(ok)
+        self.assertTrue(state.get("seen_starting"))
+        self.assertTrue(state.get("starting_at"))
+        self.assertTrue(self._state().get("seen_starting"))
+
+    def test_stale_candidate_from_another_installed_image_is_never_applied(self):
+        # The installer built NEW while an old check had left OLD as candidate.
+        with open(update.built_path(self.paths, "e"), "w", encoding="utf-8") as fh:
+            fh.write("ref=%s\ncommit=\nimage=%s\n" % (NEW, IMAGE))
+        state_path = update.update_path(self.paths, "e")
+        update.write_state(state_path, {"state": "verified", "available_ref": OLD,
+                                        "pulled_ref": OLD, "manual": True}, self.paths)
+        with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
+            fh.write("ENGINE_AUTO_UPDATE=off\nCADGER_AUTO_UPDATE=off\n")
+        # Power-off hook: nothing valid to apply, so no downgrade and the marker is cleared.
+        with mock.patch.object(update, "controller_state", side_effect=AssertionError("API")):
+            result = update.tick(self.paths, "e", now=1000, apply_only=True)
+        self.assertEqual(result["event"], "nothing_pending")
+        self.assertEqual(self._built_ref(), NEW)
+        self.assertNotIn("manual", self._state())
+        # A forced check asks the registry, sees the current image and reports up to date.
+        update.write_state(state_path, {"state": "verified", "available_ref": OLD,
+                                        "pulled_ref": OLD, "available_base": OLD}, self.paths)
+        with mock.patch.object(update, "controller_state",
+                               return_value={"phase": "serving", "boot_id": "boot-1"}), \
+                mock.patch.object(update, "latest_candidate",
+                                  return_value={"ref": NEW, "commit": "b" * 40}) as cand:
+            result = update.tick(self.paths, "e", now=2000, force_check=True)
+        self.assertEqual(result["event"], "up_to_date")
+        cand.assert_called_once()
+        state = self._state()
+        self.assertTrue(state.get("checked_at"))
+        self.assertEqual(state.get("available_ref", ""), "")
+        self.assertEqual(state.get("pulled_ref", ""), "")
+        self.assertEqual(self._built_ref(), NEW)
+
     def test_manual_check_up_to_date_clears_marker(self):
         with open(os.path.join(self.paths.state_dir, "settings.conf"), "w", encoding="utf-8") as fh:
             fh.write("ENGINE_AUTO_UPDATE=off\nCADGER_AUTO_UPDATE=off\n")
@@ -254,7 +313,8 @@ class UpdateTests(unittest.TestCase):
 
     def test_at_poweroff_applies_a_downloaded_update_without_calling_the_controller(self):
         state_path = update.update_path(self.paths, "e")
-        update.write_state(state_path, {"available_ref": NEW, "pulled_ref": NEW}, self.paths)
+        update.write_state(state_path, {"available_ref": NEW, "pulled_ref": NEW,
+                                        "available_base": OLD}, self.paths)
         with mock.patch.object(update, "controller_state", side_effect=AssertionError("API called")):
             result = update.tick(self.paths, "e", now=1000, apply_only=True)
         self.assertEqual(result["event"], "applied")

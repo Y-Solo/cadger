@@ -239,10 +239,13 @@ rule stays because engine start/stop and the sleep inhibitor need it.
   file names inside `data/gguf` only.
 - `POST /api/v1/models/fetch` stays available for a custom URL (model or `mmproj`).
 - `POST /api/v1/updates/check` `{"target": "all"|"engine"|"cadger"}`: starts the root
-  `cadger-engine-update-check.service` / `cadger-update-check.service` oneshot(s) now.
-  They force a check even when automatic updates are off or checked less than an hour
-  ago; the downloaded update installs at the next safe moment (engine not serving /
-  power-off). The auto-update switches stay on `PUT /api/v1/settings`.
+  `cadger-engine-update-check.service` / `cadger-update-check.service` oneshot(s) now
+  (`cadger-admin … --check --apply-now`). They force a check even when automatic updates
+  are off or checked less than an hour ago, and **install a found update immediately**:
+  a serving engine (or the controller, for cadger itself) restarts for ~30 s, then the
+  update is verified and rolled back automatically if it does not come up. The
+  auto-update switches stay on `PUT /api/v1/settings`; automatic updates keep using
+  the safe power-off path.
 
 **Automatic updates are disabled by default** (`ENGINE_AUTO_UPDATE=off`,
 `CADGER_AUTO_UPDATE=off` in `/var/lib/cadger/settings.conf`). Enable them per

@@ -502,6 +502,7 @@ def apply_update(paths, state, defer_restart, now):
             "reason": "", "rejected_version": state.get("rejected_version", ""),
             "last_error": "",
         })
+        state.pop("apply_now", None)
         write_state(paths, state)
         backend = (util.read_kv(paths.env_file).get("CADGER_POWEROFF_BACKEND") or "").strip()
         try:
@@ -521,6 +522,7 @@ def apply_update(paths, state, defer_restart, now):
                           "failed_at": _now_iso(), "reason": reason,
                           "downloaded_version": "", "tree": ""})
             state.pop("manual", None)
+            state.pop("apply_now", None)
             write_state(paths, state)
             _cleanup_downloads(paths)
             raise SelfUpdateError(reason) from exc
@@ -544,6 +546,7 @@ def rollback(paths, state, now, reason):
                       "failed_at": _now_iso(now), "reason": reason,
                       "downloaded_version": "", "tree": ""})
         fresh.pop("manual", None)
+        fresh.pop("apply_now", None)
         write_state(paths, fresh)
         _cleanup_downloads(paths)
         return fresh
@@ -577,8 +580,9 @@ def _tick_apply_only(paths, state, now):
     candidate = state.get("downloaded_version", "")
     if not candidate or not version_lt(installed_version(), candidate) \
             or candidate == state.get("rejected_version"):
-        if state.get("manual") and not _enabled(paths):
+        if (state.get("manual") or state.get("apply_now")) and not _enabled(paths):
             state.pop("manual", None)
+            state.pop("apply_now", None)
             write_state(paths, state)
         return {"event": "nothing_pending"}
     try:
@@ -600,6 +604,7 @@ def _verify_pending_state(paths, state, now, ctl):
                           "failed_version": "", "reason": "",
                           "downloaded_version": "", "available_version": "", "tree": ""})
             fresh.pop("manual", None)
+            fresh.pop("apply_now", None)
             write_state(paths, fresh)
             _cleanup_downloads(paths)
         return {"event": "verified", "version": target}
@@ -647,16 +652,19 @@ def _verify_pending_state(paths, state, now, ctl):
     return {"event": "verifying", "version": target}
 
 
-def tick(paths, now=None, force_check=False, apply_only=False):
+def tick(paths, now=None, force_check=False, apply_only=False, apply_now=False):
     """One self-update pass.
 
     Automatic cadger updates are opt-in (CADGER_AUTO_UPDATE=on). A manual check
     (`force_check`, from POST /api/v1/updates/check -> cadger-update-check.service)
     works even when the switch is off: it marks the pending release `manual` so
     the timer / pre-power-off hook still installs it at the next safe moment.
+    `apply_now` installs a downloaded release immediately (restarting the
+    controller, and with it the engine) instead of waiting for power-off.
     """
     now = time.time() if now is None else float(now)
     state = read_state(paths)
+    apply_now = bool(apply_now or state.get("apply_now"))
     auto = _enabled(paths)
     manual = bool(state.get("manual")) or (force_check and not auto)
     enabled = auto or manual
@@ -675,13 +683,19 @@ def tick(paths, now=None, force_check=False, apply_only=False):
     if manual and not auto and not state.get("manual"):
         state["manual"] = True
         write_state(paths, state)
+    if apply_now and not state.get("apply_now"):
+        state["apply_now"] = True
+        write_state(paths, state)
 
     def finish(result):
         # A manual-only request has nothing left to install: forget the marker so
         # the timer does not keep checking once auto-updates are off. Always write:
         # checked_at / last_error updates matter when auto-updates are on too.
-        if manual and not auto and result.get("event") not in ("ready", "applied", "waiting_poweroff"):
+        event = result.get("event")
+        if manual and not auto and event not in ("ready", "applied", "waiting_poweroff"):
             state.pop("manual", None)
+        if event not in ("ready", "applied", "waiting_poweroff"):
+            state.pop("apply_now", None)
         write_state(paths, state)
         return result
 
@@ -716,14 +730,20 @@ def tick(paths, now=None, force_check=False, apply_only=False):
         return finish({"event": "idle"})
     if candidate == state.get("rejected_version"):
         return finish({"event": "idle"})
-    if phase not in APPLY_PHASES:
+    if phase not in APPLY_PHASES and not (apply_now and phase != "benchmarking"):
         return {"event": "ready", "version": candidate}
     defer = phase == "powering_off"
+    if apply_now and phase not in APPLY_PHASES:
+        defer = False           # install now and restart the controller (and engine)
     try:
         apply_update(paths, state, defer, now)
     except SelfUpdateError as exc:
-        if manual and not auto:
-            state.pop("manual", None)
-            write_state(paths, state)
+        # apply_update already recorded rolled_back / failed in the state file:
+        # clear the request markers on the fresh state, never overwrite it with
+        # this function's older in-memory copy.
+        fresh = read_state(paths)
+        fresh.pop("manual", None)
+        fresh.pop("apply_now", None)
+        write_state(paths, fresh)
         return {"event": "apply_failed", "error": str(exc)}
     return {"event": "applied", "version": candidate, "deferred": defer}

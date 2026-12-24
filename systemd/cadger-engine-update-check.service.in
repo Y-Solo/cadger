@@ -1,10 +1,10 @@
 # systemd/cadger-engine-update-check.service.in - manual "check now" for the engine image.
 #
-# Started on demand by the controller (POST /api/v1/updates/check) or by its
-# own timer service (cadger-engine-update.service), which runs the same pass
-# without --check. `--check` ignores the hourly interval and works even when
-# automatic engine updates are off: the update, once downloaded and verified,
-# is applied at the next safe moment (engine not serving / power-off).
+# Started on demand by the controller (POST /api/v1/updates/check). `--check`
+# ignores the hourly interval and works even when automatic engine updates are
+# off; `--apply-now` installs a found update immediately: the serving engine is
+# restarted (expect ~30 s without the LLM) and the update is verified/rolled
+# back like any other.
 # =============================================================================
 [Unit]
 Description=cadger engine update check (manual)
@@ -14,6 +14,6 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=@@ENV_FILE@@
-ExecStart=/usr/local/libexec/cadger-admin engine update --check
+ExecStart=/usr/local/libexec/cadger-admin engine update --check --apply-now
 Nice=19
 TimeoutStartSec=900

@@ -195,10 +195,11 @@ controller service, one quadlet per engine and a few files in `/usr/local` and
 - **Forced update checks**: `POST /api/v1/updates/check` starts only the two root
   `cadger-engine-update-check.service` / `cadger-update-check.service` oneshot units,
   which are on the exact polkit allowlist; the controller never runs root commands
-  itself. They run the same admin command with `--check`, ignore the hourly interval
-  and the auto-update switch for that one request, and mark the downloaded update as
-  manually requested so it installs at the next safe moment (engine not serving /
-  power-off) with the same verification and rollback as the automatic path.
+  itself. They run the same admin command with `--check --apply-now`, ignore the hourly
+  interval and the auto-update switch for that one request, and install a found update
+  immediately (the serving engine or the controller restarts, ~30 s), with the same
+  verification and automatic rollback as the automatic path. A stale cached candidate
+  from another installed image is never applied (no downgrade).
 - **Configuration profiles**: `cadger-admin config export/import` is root-only
   and validates the whole profile before snapshotting every touched file
   (restored on failure). The token is excluded unless `--with-token` (file mode
