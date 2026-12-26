@@ -19,8 +19,8 @@ class InstallHelpersTests(unittest.TestCase):
     def test_offers_of_polystrata(self):
         desc = install.read_descriptor(os.path.join(REPO_ROOT, "engines"), "polystrata")
         offers = install.offers(desc)
-        self.assertEqual(len(offers), 2)
-        first, second = offers
+        self.assertEqual(len(offers), 3)
+        first, second, third = offers
         self.assertEqual(first["index"], 1)
         self.assertEqual(first["ref"], "file:Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
         self.assertEqual(len(first["parts"]), 2)
@@ -36,6 +36,30 @@ class InstallHelpersTests(unittest.TestCase):
         self.assertEqual(second["mmproj"]["bytes"], "899283584")
         self.assertEqual(len(second["mmproj"]["sha"]), 64)
         self.assertTrue(second["mmproj"]["url"].startswith("https://"))
+        # Offer 3: the uncensored Qwen4 (Heretic v3, UD-Q4_K_XL). Its second shard and
+        # picture reader are the very files offer 1 already declares (same SHA-256).
+        self.assertEqual(third["index"], 3)
+        self.assertEqual(third["name"], "Qwen4 35B-A3B Uncensored (Heretic v3 Q4_K_XL)")
+        self.assertEqual(third["ref"], "file:Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf")
+        self.assertEqual([p["name"] for p in third["parts"]], [
+            "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
+            "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf",
+        ])
+        self.assertEqual([p["bytes"] for p in third["parts"]], ["24719106144", "11520258240"])
+        self.assertEqual([p["sha"] for p in third["parts"]], [
+            "527d0266c8b935641a1b0980345493968fd27f6e965b02260b4616108912f702",
+            "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        ])
+        self.assertTrue(all(p["url"].startswith(
+            "https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/resolve/main/")
+            for p in third["parts"]))
+        self.assertEqual(third["size"], "36239364384")
+        self.assertEqual(int(third["size"]), sum(int(p["bytes"]) for p in third["parts"]))
+        self.assertIsNotNone(third["mmproj"])
+        self.assertEqual(third["mmproj"]["name"], "mmproj-BF16.gguf")
+        self.assertEqual(third["mmproj"]["sha"], first["mmproj"]["sha"])
+        self.assertEqual(third["mmproj"]["bytes"], first["mmproj"]["bytes"])
+        self.assertEqual(third["parts"][1]["sha"], first["parts"][1]["sha"])
 
     def test_offers_legacy_suggest_keys(self):
         desc = {"SUGGEST_FILE": "x.gguf", "SUGGEST_SIZE": "100", "SUGGEST_SHA256": "ab" * 32,
