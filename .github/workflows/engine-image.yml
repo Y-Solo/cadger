@@ -52,12 +52,16 @@ jobs:
         id: release
         env:
           WANT_REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           if [ -n "$WANT_REF" ]; then
             tag="$WANT_REF"
           else
+            # Authenticated: the unauthenticated 60 req/h pool is shared by the
+            # GitHub-hosted runner IPs and made this step fail with HTTP 403.
             tag=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "User-Agent: cadger-engine-image" \
               "https://api.github.com/repos/${ENGINE_REPO}/releases/latest" |
               python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')
