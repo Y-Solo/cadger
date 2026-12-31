@@ -256,16 +256,46 @@ def detect_network():
     return {"iface": iface, "ip": ip, "mac": mac}
 
 
+def _record_nm_wol(paths, profile, original):
+    """Keep the profile's wake-on-lan value from before cadger changed it."""
+    path = os.path.join(paths.state_dir, "wol-nm.json")
+    data = {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if isinstance(loaded, dict):
+            data = loaded
+    except (OSError, ValueError):
+        pass
+    if profile in data:
+        return  # a reinstall keeps the value recorded before the first change
+    data[profile] = original
+    try:
+        uid, gid = provision.ids(paths)
+    except (KeyError, OSError):
+        uid = gid = None
+    util.write_atomic(path, json.dumps(data, indent=2, sort_keys=True) + "\n",
+                      mode=0o640, uid=uid, gid=gid)
+
+
 def setup_wol(net, mgr):
     util.step("Wake-on-LAN")
+    paths = Paths.from_env()
     if util.have("nmcli") and net.get("iface"):
         conn = util.output(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show",
                             net["iface"]]).splitlines()
         conn = conn[0].strip() if conn else ""
         if conn:
+            original = util.output(["nmcli", "-g", "802-3-ethernet.wake-on-lan",
+                                    "connection", "show", conn]).strip()
             res = util.run(["nmcli", "connection", "modify", conn, "802-3-ethernet.wake-on-lan",
                             "magic"], capture=True)
             if res.returncode == 0:
+                try:
+                    _record_nm_wol(paths, conn, original)
+                except OSError as exc:
+                    util.warn("could not record the original Wake-on-LAN setting of '%s': %s"
+                              % (conn, exc))
                 util.ok("Wake-on-LAN enabled on the NetworkManager profile '%s' (no file added)"
                         % conn)
                 util.run(["nmcli", "connection", "up", conn], capture=True, quiet=True)
@@ -274,7 +304,6 @@ def setup_wol(net, mgr):
     if not net.get("mac"):
         util.warn("no MAC address: cannot write the systemd-networkd Wake-on-LAN link")
         return ""
-    paths = Paths.from_env()
     if os.path.isdir(os.path.dirname(paths.wol_fallback)):
         text = ("[Match]\nMACAddress=%s\n\n[Link]\nNamePolicy=kernel database onboard slot path\n"
                 "MACAddressPolicy=persistent\nWakeOnLan=magic\n" % net["mac"])
@@ -367,9 +396,11 @@ def record_created(paths, created_marks, uid, gid):
     """What this install CREATED (as opposed to adopted), read by the uninstaller."""
     path = os.path.join(paths.state_dir, "created")
     old = util.read_text(path).splitlines()
-    kept = [line for line in old if line in ("account", "group") or line.startswith("caller=")]
+    # Keep every marker from an earlier install: account/group, but also the
+    # directories, CDI and pulled images cadger already owns.
+    kept = [line for line in old if line.strip()]
     for mark in created_marks:
-        if mark not in kept:
+        if mark and mark not in kept:
             kept.append(mark)
     caller = os.environ.get("SUDO_USER") or ""
     if caller and caller != "root" and not any(l.startswith("caller=") for l in kept):
@@ -388,6 +419,12 @@ def deploy_code(assets, paths):
     util.step("Installing the cadger package and commands")
     pkg_dst = os.path.join(paths.lib_dir, "ctrl")
     assets_dst = os.path.join(paths.lib_dir, "assets")
+    parent_marks = []
+    for directory in (paths.bin_dir, os.path.dirname(paths.lib_dir), paths.libexec_dir):
+        if directory and not os.path.exists(directory):
+            marker = "dir=%s" % directory
+            if marker not in parent_marks:
+                parent_marks.append(marker)
     os.makedirs(paths.lib_dir, exist_ok=True)
     stage = paths.lib_dir + ".new"
     util.rm(stage)
@@ -454,6 +491,11 @@ def deploy_code(assets, paths):
         util.write_atomic(path, text, mode=0o755)
     util.copy_file(os.path.join(assets, "tools", "cadger-recovery"),
                    paths.recovery_bin, mode=0o755)
+    if parent_marks:
+        try:
+            provision.add_created_marks(paths, parent_marks)
+        except OSError as exc:
+            util.warn("could not record created directories: %s" % exc)
     util.ok(paths.cadger_bin)
     util.ok("%s (sudo only), %s, %s" % (paths.admin_bin, paths.recovery_bin,
                                         paths.uninstall_bin))
@@ -655,10 +697,6 @@ def main(argv=None):
     else:
         util.warn("no supported GPU detected - the engine's default flavor will be used")
     net = detect_network()
-    if not args.no_wol and not dry:
-        setup_wol(net, mgr)
-    elif args.no_wol:
-        util.step("Wake-on-LAN: skipped on request")
 
     if dry:
         util.step("Dry run: nothing was changed.")
@@ -698,6 +736,11 @@ def main(argv=None):
 
     ensure_state(paths, assets)
     record_created(paths, marks, uid, gid)
+    if not args.no_wol:
+        # After ensure_state: setup_wol records the profile's original value there.
+        setup_wol(net, mgr)
+    else:
+        util.step("Wake-on-LAN: skipped on request")
     provision.ensure_cdi(paths, uid, gid)
     rec = provision.write_host_record(paths, uid, gid)
     if rec:

@@ -167,6 +167,10 @@ class UpdateTests(unittest.TestCase):
         with open(update.built_previous_path(self.paths, "e"), encoding="utf-8") as fh:
             self.assertIn(OLD, fh.read())
 
+    def test_pulled_engine_image_is_recorded_for_uninstall(self):
+        self._apply()
+        self.assertIn("image=%s" % NEW, provision.created_marks(self.paths))
+
     def test_check_pull_verify_apply_then_serving_marks_verified(self):
         self._apply()
         self.assertTrue(os.path.isfile(update.update_path(self.paths, "e")))

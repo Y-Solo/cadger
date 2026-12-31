@@ -402,6 +402,8 @@ class BuildEngineStagesTests(unittest.TestCase):
             self.assertEqual(len(self.builds), 1)
             self.assertNotIn("-f", self.builds[0])
             self.assertIn("ENGINE_IMAGE=" + pinned, self.builds[0])
+            # The base image was pulled by this build: uninstall must remove it.
+            self.assertIn("image=" + pinned, provision.created_marks(self.paths))
             self.builds.clear()
             provision.build_engine(REPO_ROOT, self.paths, "r", desc)
             self.assertEqual(self.builds, [])
@@ -412,6 +414,15 @@ class BuildEngineStagesTests(unittest.TestCase):
             provision.build_engine(changed, self.paths, "r", desc)
             self.assertEqual(len(self.builds), 1)
             self.assertIn("ENGINE_IMAGE=" + pinned, self.builds[0])
+
+    def test_preexisting_registry_base_image_is_not_recorded_as_owned(self):
+        desc = {"NAME": "r", "IMAGE": "ghcr.io/o/e:cu13@sha256:abc"}
+        pinned = "ghcr.io/o/e:cu13@sha256:abc"
+        self.images.add(pinned)
+        with self._stack(), mock.patch("ctrl.provision.resolve_image", return_value=pinned):
+            provision.build_engine(REPO_ROOT, self.paths, "r", desc)
+        self.assertEqual(len(self.builds), 1)
+        self.assertNotIn("image=" + pinned, provision.created_marks(self.paths))
 
     def test_source_fingerprint_covers_every_build_input(self):
         base = provision._source_fingerprint("v1", "c", "Dockerfile", ["--build-arg", "A=1"], "pkg")

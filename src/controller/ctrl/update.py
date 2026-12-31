@@ -379,11 +379,14 @@ def _apply_and_restart(desc, paths, engine, ref, commit, state, state_path, now,
 def _pull_verify_apply(desc, paths, engine, state, state_path, now, phase, boot,
                        ref, commit, apply_now=False):
     try:
-        pull(ref)
+        pulled = pull(ref)
     except UpdateError as exc:
         state.update({"last_error": str(exc), "pulled_ref": ""})
         write_state(state_path, state, paths)
         return {"event": "pull_failed", "error": str(exc)}
+    if pulled:
+        # Only images cadger itself pulled are marked for removal by uninstall.
+        provision.record_pulled_image(paths, ref)
     try:
         verify_image(ref)
     except UpdateError as exc:

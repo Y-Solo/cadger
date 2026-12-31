@@ -72,6 +72,65 @@ def ids(paths, account=None, group=None):
     return pw.pw_uid, gr.gr_gid
 
 
+# --- ownership markers -------------------------------------------------------
+# Everything cadger creates as opposed to adopts is recorded in <state>/created,
+# so the uninstaller removes only what cadger itself brought. Markers are plain
+# `key=value` lines; the legacy markers are `account`, `group` and `caller=<user>`.
+def created_marks(paths):
+    return [line for line in util.read_text(os.path.join(paths.state_dir, "created")).splitlines()
+            if line.strip()]
+
+
+def add_created_marks(paths, marks):
+    """Append ownership markers to <state>/created, idempotently."""
+    marks = [mark for mark in marks if mark]
+    if not marks:
+        return
+    kept = created_marks(paths)
+    changed = False
+    for mark in marks:
+        if mark not in kept:
+            kept.append(mark)
+            changed = True
+    if not changed:
+        return
+    try:
+        uid, gid = ids(paths)
+    except (KeyError, OSError):
+        uid = gid = None
+    util.write_atomic(os.path.join(paths.state_dir, "created"),
+                      "\n".join(kept) + ("\n" if kept else ""),
+                      mode=0o640, uid=uid, gid=gid)
+
+
+def record_pulled_image(paths, ref):
+    """Remember an engine base image cadger pulled, so uninstall removes it."""
+    ref = (ref or "").strip()
+    if not ref:
+        return
+    try:
+        add_created_marks(paths, ["image=%s" % ref])
+    except OSError as exc:
+        util.warn("could not record pulled image %s: %s" % (ref, exc))
+
+
+def record_podman_cache(paths):
+    """Remember Podman's blob cache when cadger's first build created it."""
+    if paths.root:
+        return
+    cache_dir = "/var/lib/containers/cache"
+    cache_file = os.path.join(cache_dir, "blob-info-cache-v1.sqlite")
+    marks = []
+    if not os.path.isdir(cache_dir):
+        marks.append("podman_cache_dir=%s" % cache_dir)
+    if not os.path.isfile(cache_file):
+        marks.append("podman_cache_file=%s" % cache_file)
+    try:
+        add_created_marks(paths, marks)
+    except OSError:
+        pass
+
+
 # --- templates ---------------------------------------------------------------
 def controller_unit_text(assets, paths, python_bin):
     text = _read_asset(assets, "systemd/cadger-controller.service.in")
@@ -298,7 +357,22 @@ def ensure_cdi(paths, uid=0, gid=0):
     recorded_path = os.path.join(paths.state_dir, "gpu.driver")
     if os.path.isfile(paths.cdi_file) and util.read_text(recorded_path).strip() == driver and driver:
         return False
-    os.makedirs(os.path.dirname(paths.cdi_file), exist_ok=True)
+    cdi_dir = os.path.dirname(paths.cdi_file)
+    dir_existed = os.path.isdir(cdi_dir)
+    file_existed = os.path.isfile(paths.cdi_file)
+    os.makedirs(cdi_dir, exist_ok=True)
+    marks = []
+    if not file_existed:
+        marks.append("cdi_file=%s" % paths.cdi_file)
+    if not dir_existed:
+        marks.append("cdi_dir=%s" % cdi_dir)
+    if marks:
+        # Record before running nvidia-ctk so a failed generation it wrote is
+        # still removed by uninstall; pre-existing files/dirs are never marked.
+        try:
+            add_created_marks(paths, marks)
+        except OSError as exc:
+            util.warn("could not record CDI ownership: %s" % exc)
     result = util.run(["nvidia-ctk", "cdi", "generate", "--output=%s" % paths.cdi_file])
     if result.returncode != 0 or not os.path.isfile(paths.cdi_file):
         util.warn("could not generate the CDI specification - the GPU may be invisible to containers")
@@ -427,6 +501,8 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
         os.chmod(paths.build_dir, 0o700)
     except OSError:
         pass
+    # Before any `podman` call below: the first one may create the blob cache.
+    record_podman_cache(paths)
 
     resolved = (image_override or "").strip() or resolve_image(desc)
     tracked = (desc.get("IMAGE_TAG") or "").strip()
@@ -527,6 +603,11 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
         _podman("tag", image, previous, capture=True, quiet=True)
     stage = _stage_supervisor(assets, paths)
     util.step("Wrapping the engine image with cadger's supervisor")
+    if not base_ref.startswith("localhost/") and not image_exists(base_ref):
+        # The wrapper build's FROM will pull this base image. Record it first so
+        # even a failed build that already pulled it is cleaned up by uninstall;
+        # an image that was already local is not cadger's and is left alone.
+        record_pulled_image(paths, base_ref)
     _build("--build-arg", "ENGINE_IMAGE=%s" % base_ref, "-t", image, stage)
     _record_built(built_path, ref, commit, image, paths,
                   supervisor=supervisor_fp, source=source_fp, base=base_ref)

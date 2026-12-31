@@ -651,13 +651,71 @@ def cmd_restart(paths):
 # --- uninstall -----------------------------------------------------------------
 def _created_marks(paths):
     lines = util.read_text(os.path.join(paths.state_dir, "created")).splitlines()
-    marks = set(l for l in lines if l in ("account", "group"))
+    marks = set(line for line in lines if line.strip())
     caller = next((l.split("=", 1)[1] for l in lines if l.startswith("caller=")), "")
     return marks, caller
 
 
+def _mark_values(marks, prefix):
+    return sorted(mark[len(prefix):] for mark in marks if mark.startswith(prefix))
+
+
+def _read_wol_profiles(paths):
+    path = os.path.join(paths.state_dir, "wol-nm.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items()}
+
+
+def _etc_backup_path(paths, name):
+    return os.path.join(paths.root, "etc", name) if paths.root else os.path.join("/etc", name)
+
+
+def _purge_backup_entry(path, account):
+    """Drop the `account:` line shadow-utils left in a passwd-/group- backup file."""
+    try:
+        info_stat = os.stat(path)
+        text = util.read_text(path)
+    except OSError:
+        return False
+    lines = text.splitlines(True)
+    kept = [line for line in lines if line.split(":", 1)[0] != account]
+    if len(kept) == len(lines):
+        return False
+    try:
+        util.write_atomic(path, "".join(kept), mode=stat.S_IMODE(info_stat.st_mode),
+                          uid=info_stat.st_uid, gid=info_stat.st_gid)
+    except OSError:
+        return False
+    return True
+
+
+def _remove_empty_dir(path):
+    if not os.path.isdir(path) or os.path.islink(path):
+        return False
+    try:
+        os.rmdir(path)
+    except OSError:
+        info("kept %s (not empty)" % path)
+        return False
+    info("removed %s" % path)
+    return True
+
+
 def cmd_uninstall(paths, keep_data=False):
     marks, created_caller = _created_marks(paths)
+    owned_images = _mark_values(marks, "image=")
+    created_dirs = _mark_values(marks, "dir=")
+    cdi_files = _mark_values(marks, "cdi_file=")
+    cdi_dirs = _mark_values(marks, "cdi_dir=")
+    cache_files = _mark_values(marks, "podman_cache_file=")
+    cache_dirs = _mark_values(marks, "podman_cache_dir=")
+    wol_profiles = _read_wol_profiles(paths)
     caller = os.environ.get("SUDO_USER") or ""
     if not caller or caller == "root":
         caller = created_caller or "root"
@@ -712,6 +770,19 @@ def cmd_uninstall(paths, keep_data=False):
         for image in images.splitlines():
             if image.startswith("localhost/cadger-engine-"):
                 util.run(["podman", "rmi", image], capture=True, quiet=True)
+        for ref in owned_images:
+            result = util.run(["podman", "rmi", ref], capture=True, quiet=True)
+            if result.returncode != 0:
+                # An untagged build layer may still depend on it; force removes
+                # the image cadger pulled together with those cadger layers.
+                result = util.run(["podman", "rmi", "-f", ref], capture=True, quiet=True)
+            if result.returncode == 0:
+                info("removed pulled engine image %s" % ref)
+    for path in cache_files:
+        if os.path.isfile(path) and util.rm(path):
+            info("removed %s" % path)
+    for path in cache_dirs:
+        _remove_empty_dir(path)
     if os.path.isdir(paths.build_dir):
         util.rm(paths.build_dir)
     for path in (paths.controller_unit, paths.update_unit, paths.update_now_unit,
@@ -729,6 +800,13 @@ def cmd_uninstall(paths, keep_data=False):
         util.rm(paths.wol_fallback)
         info("removed %s" % paths.wol_fallback)
         util.run(["udevadm", "control", "--reload"], capture=True, quiet=True)
+    for path in cdi_files:
+        if os.path.isfile(path) and util.rm(path):
+            info("removed %s (CDI specification)" % path)
+    for path in cdi_dirs:
+        _remove_empty_dir(path)
+    for path in sorted(created_dirs, key=len, reverse=True):
+        _remove_empty_dir(path)
     util.run(["systemctl", "daemon-reload"], capture=True, quiet=True)
     util.run(["systemctl", "reset-failed"], capture=True, quiet=True)
 
@@ -743,15 +821,46 @@ def cmd_uninstall(paths, keep_data=False):
     if "account" in marks:
         if util.have("userdel"):
             util.run(["userdel", paths.account], capture=True, quiet=True)
-        if "group" in marks and util.have("groupdel"):
-            util.run(["groupdel", paths.group], capture=True, quiet=True)
         ok("account '%s' removed" % paths.account)
+        # userdel leaves its own backup copies (passwd-, shadow-) with the entry.
+        for name in ("passwd-", "shadow-"):
+            path = _etc_backup_path(paths, name)
+            if _purge_backup_entry(path, paths.account):
+                info("removed '%s' from %s" % (paths.account, path))
     else:
         info("the '%s' account was not created by cadger (or the marker is gone): leaving it"
              % paths.account)
-    info("note: Wake-on-LAN set on a NetworkManager profile is left on; revert with:")
-    info("      nmcli connection modify <profile> 802-3-ethernet.wake-on-lan default")
-    info("note: %s (CDI) was left in place" % paths.cdi_file)
+    if "group" in marks:
+        if util.have("groupdel"):
+            util.run(["groupdel", paths.group], capture=True, quiet=True)
+        for name in ("group-", "gshadow-"):
+            path = _etc_backup_path(paths, name)
+            if _purge_backup_entry(path, paths.group):
+                info("removed '%s' from %s" % (paths.group, path))
+    if wol_profiles:
+        if util.have("nmcli"):
+            for profile, original in sorted(wol_profiles.items()):
+                value = original or "default"
+                result = util.run(["nmcli", "connection", "modify", profile,
+                                   "802-3-ethernet.wake-on-lan", value],
+                                  capture=True, quiet=True)
+                if result.returncode == 0:
+                    info("restored Wake-on-LAN on NetworkManager profile '%s' (wake-on-lan=%s)"
+                         % (profile, value))
+                else:
+                    warn("could not restore Wake-on-LAN on profile '%s'; set it back with: "
+                         "nmcli connection modify %s 802-3-ethernet.wake-on-lan %s"
+                         % (profile, profile, value))
+        else:
+            for profile, original in sorted(wol_profiles.items()):
+                warn("nmcli not found: set Wake-on-LAN back on profile '%s' to '%s'"
+                     % (profile, original or "default"))
+    elif util.have("nmcli"):
+        info("note: Wake-on-LAN set on a NetworkManager profile is left on; revert with:")
+        info("      nmcli connection modify <profile> 802-3-ethernet.wake-on-lan default")
+    if not cdi_files and not cdi_dirs and os.path.exists(paths.cdi_file):
+        info("note: %s (CDI) was left in place (not created by cadger)" % paths.cdi_file)
+    info("note: existing systemd journal entries mentioning cadger are kept by journald")
     return 0
 
 

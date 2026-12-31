@@ -317,8 +317,12 @@ invalid values are refused with a reason.
 | `/usr/local/lib/cadger/`, `/usr/local/bin/cadger`, `/usr/local/libexec/cadger-admin`, `/usr/local/libexec/cadger-recovery` | Python package, CLI, root-only helper, standalone self-update recovery |
 
 `cadger uninstall` (or `sudo ./uninstall.sh` from a checkout; `KEEP_DATA=1` / `--keep-data`
-to back the model store up first) removes all of it; the Wake-on-LAN setting on a
-NetworkManager profile and `/etc/cdi/nvidia.yaml` are left in place and reported.
+to back the model store up first) removes all of it: the engine images cadger pulled
+(including the GHCR base image), the directories it created under `/usr/local`, the CDI
+spec it generated and the `passwd-`/`group-` backup entries `userdel`/`groupdel` leave
+behind; a NetworkManager Wake-on-LAN value cadger changed is restored to the one it had
+before. Anything that pre-existed cadger (an image, a CDI spec, a directory) is left in
+place.
 
 ## CLI (on the PC gaming, no root)
 
