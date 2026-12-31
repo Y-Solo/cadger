@@ -322,7 +322,7 @@ to back the model store up first) removes all of it: the engine images cadger pu
 spec it generated and the `passwd-`/`group-` backup entries `userdel`/`groupdel` leave
 behind; a NetworkManager Wake-on-LAN value cadger changed is restored to the one it had
 before. Anything that pre-existed cadger (an image, a CDI spec, a directory) is left in
-place.
+place. See [CHANGELOG.md](CHANGELOG.md) for the history.
 
 ## CLI (on the PC gaming, no root)
 
