@@ -3,6 +3,19 @@
 All notable changes to cadger are documented here. Releases follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.16] - 2026-12-31
+
+### `uninstall` also removes orphaned build layers from interrupted installs
+
+If an install is interrupted after it pulled the engine base image (a lost
+connection, a power cut, a killed process), the `podman build` can leave an
+orphaned `<none>` build layer behind — roughly the size of the engine image,
+with nothing tagging it. `uninstall` now records, at the start of cadger's
+first build, the set of image IDs already present (`<state>/images-before`),
+and at `uninstall` it force-removes only the dangling (`<none>`) layers that
+were *not* there before cadger built. A dangling layer belonging to another
+tool, or any image that pre-existed cadger, is left untouched.
+
 ## [0.9.15] - 2026-12-31
 
 ### `uninstall` now removes what cadger actually created

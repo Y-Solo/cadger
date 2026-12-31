@@ -131,6 +131,33 @@ def record_podman_cache(paths):
         pass
 
 
+def record_pre_existing_images(paths):
+    """Snapshot the image IDs present before cadger's first build.
+
+    A build interrupted partway can leave orphaned `<none>` build layers that
+    nothing tags or references. Recording the IDs that existed before cadger
+    ever pulled or built lets the uninstaller drop those orphaned layers while
+    never touching an image (or a dangling layer of another tool) that was
+    already there. Written once, at the first build.
+    """
+    if paths.root:
+        return
+    path = os.path.join(paths.state_dir, "images-before")
+    if os.path.exists(path):
+        return
+    out = util.output(["podman", "images", "--format", "{{.ID}}"])
+    image_ids = sorted({line.strip() for line in out.splitlines() if line.strip()})
+    try:
+        uid, gid = ids(paths)
+    except (KeyError, OSError):
+        uid = gid = None
+    try:
+        util.write_atomic(path, "\n".join(image_ids) + ("\n" if image_ids else ""),
+                          mode=0o640, uid=uid, gid=gid)
+    except OSError:
+        pass
+
+
 # --- templates ---------------------------------------------------------------
 def controller_unit_text(assets, paths, python_bin):
     text = _read_asset(assets, "systemd/cadger-controller.service.in")
@@ -501,8 +528,11 @@ def build_engine(assets, paths, engine, desc, engine_ref="", image_override="",
         os.chmod(paths.build_dir, 0o700)
     except OSError:
         pass
-    # Before any `podman` call below: the first one may create the blob cache.
+    # Before any `podman` call below: the first one may create the blob cache,
+    # and the set of images present before cadger pulled/built is what uninstall
+    # uses to tell cadger's orphaned build layers from everything else.
     record_podman_cache(paths)
+    record_pre_existing_images(paths)
 
     resolved = (image_override or "").strip() or resolve_image(desc)
     tracked = (desc.get("IMAGE_TAG") or "").strip()

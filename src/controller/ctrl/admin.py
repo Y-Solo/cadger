@@ -695,6 +695,16 @@ def _purge_backup_entry(path, account):
     return True
 
 
+def _read_pre_images(paths):
+    """Image IDs present before cadger's first build; None if unknown."""
+    path = os.path.join(paths.state_dir, "images-before")
+    try:
+        lines = util.read_text(path).splitlines()
+    except OSError:
+        return None  # never recorded: be conservative and touch nothing
+    return {line.strip() for line in lines if line.strip()}
+
+
 def _remove_empty_dir(path):
     if not os.path.isdir(path) or os.path.islink(path):
         return False
@@ -716,6 +726,7 @@ def cmd_uninstall(paths, keep_data=False):
     cache_files = _mark_values(marks, "podman_cache_file=")
     cache_dirs = _mark_values(marks, "podman_cache_dir=")
     wol_profiles = _read_wol_profiles(paths)
+    pre_images = _read_pre_images(paths)
     caller = os.environ.get("SUDO_USER") or ""
     if not caller or caller == "root":
         caller = created_caller or "root"
@@ -778,6 +789,19 @@ def cmd_uninstall(paths, keep_data=False):
                 result = util.run(["podman", "rmi", "-f", ref], capture=True, quiet=True)
             if result.returncode == 0:
                 info("removed pulled engine image %s" % ref)
+        if pre_images is not None:
+            # An install that was interrupted after the pull leaves orphaned
+            # <none> build layers. Remove those that cadger's build created
+            # (not present before cadger's first build); never a dangling image
+            # of another tool, and nothing when the snapshot is missing.
+            dangling = util.output(["podman", "images", "-a", "--filter", "dangling=true",
+                                    "--format", "{{.ID}}"]).splitlines()
+            for image_id in dangling:
+                image_id = image_id.strip()
+                if image_id and image_id not in pre_images:
+                    res = util.run(["podman", "rmi", "-f", image_id], capture=True, quiet=True)
+                    if res.returncode == 0:
+                        info("removed orphaned build layer %s" % image_id)
     for path in cache_files:
         if os.path.isfile(path) and util.rm(path):
             info("removed %s" % path)

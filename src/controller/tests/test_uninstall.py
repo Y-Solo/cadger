@@ -219,6 +219,35 @@ class UninstallCleanupTests(unittest.TestCase):
             self.assertNotIn("cadger", text)
             self.assertIn("root", text)
 
+    def test_orphaned_build_layers_are_removed_but_preexisting_dangling_kept(self):
+        # cadger recorded which images existed before its first build.
+        with open(os.path.join(self.paths.state_dir, "images-before"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("PREEXISTING_IMG\n")
+        calls = []
+        owned = self.owned_image
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        def fake_output(cmd, **kwargs):
+            if cmd[:2] == ["podman", "images"] and "dangling=true" in cmd:
+                return "ORPHAN1\nPREEXISTING_IMG\n"
+            if cmd[:2] == ["podman", "images"]:
+                return "localhost/cadger-engine-polystrata:latest"
+            return ""
+
+        with mock.patch.object(admin.util, "have", return_value=True), \
+                mock.patch.object(admin.util, "run", side_effect=fake_run), \
+                mock.patch.object(admin.util, "output", side_effect=fake_output):
+            self.assertEqual(admin.cmd_uninstall(self.paths), 0)
+        # The orphaned layer cadger's interrupted build left is removed...
+        self.assertIn(["podman", "rmi", "-f", "ORPHAN1"], calls)
+        # ...but a dangling image that pre-existed cadger is left alone.
+        self.assertNotIn(["podman", "rmi", "-f", "PREEXISTING_IMG"], calls)
+        self.assertTrue(owned)  # (self.owned_image is still referenced)
+
     def test_purge_backup_entry_preserves_mode_and_ownership(self):
         path = os.path.join(self.root, "etc", "shadow-")
         with open(path, "w", encoding="utf-8") as fh:
